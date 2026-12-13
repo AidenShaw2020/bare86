@@ -1,0 +1,152 @@
+# Velocity9x for the wyseDOS WGPU channel
+
+This is a modified **Velocity9x 0.44.0** build, `wysedos-g5k`, for Windows 98
+on wyseDOS. It adds an Intel Gen8 backend through the monitor's virtual WGPU
+render channel. The display remains the emulated VGA/VBE adapter.
+
+- Upstream: <https://github.com/michaeldale/velocity9x>
+- Base commit: `d70d0424828806882019e2c89d2366934c21ff28`
+- License: GNU GPL version 3; retain the included third-party `NOTICES.TXT`.
+- This fork is independently packaged and is not an official upstream release.
+
+The driver ZIP contains the complete unpacked Windows package, license,
+provenance and `SRC.ZIP` with corresponding modified sources. A separate
+source ZIP is also provided. `SHA256SUMS.txt` records archive hashes; each
+driver package has its own `SHA256.TXT` manifest.
+
+The source archive includes source, headers, tools, tests, build scripts and
+documentation text and required upstream test reference fixtures. Other
+historical captures and upstream release binaries are omitted. It contains no Microsoft DDK, Windows files, game assets or private
+rig evidence. Building requires Open Watcom v2 and a separately obtained
+Windows 98 DDK; see the archive's `docs/BUILDING.md`.
+
+Read [INSTALL.TXT](INSTALL.TXT) for installation and recovery. The firmware
+installer supplies this package under `C:\DRIVERS\VELOCITY`; installing
+Windows and choosing its display driver remain separate steps.
+
+Direct3D, Windows Glide and OpenGL share WGPU. DOS Glide continues to use the
+virtual Voodoo2 path. Native pixel/regression tests and particular games have
+been checked; universal API compatibility and a sustained 30 FPS are not
+claimed. Benchmark recordings document their actual settings and measurement
+method separately from capture frame rate.
+
+## Bare86 portable WGPU development build
+
+Set `WATCOM` to an Open Watcom v2 snapshot directory and run
+`build-bare86-wgpu.ps1 -WorkDir <new directory>` with PowerShell and Git.
+The script applies `bare86-wgpu.patch` to the supplied source archive,
+uses Bare86's WGPU wire header and builds `velocity9x/build/ddraw-hal/v9xhal.dll`
+inside the chosen directory. This is the 32-bit DirectDraw HAL component.
+Test it with the matching existing driver components in a disposable Windows
+98 image with Bare86's `--render-rectangles` payload option. The renderer
+uses the capabilities reported by the selected backend. Unsupported draws
+use the existing software rasterizer.
+
+When the backend advertises direct resident presentation, the HAL can
+present an exclusive RGB565 flip chain from the GPU. Bare86 offers this mode only after preparing the OSD and software scanout
+resources. If setup fails, the driver continues to use firmware scanout.
+
+## DirectDraw rectangles
+
+When the native WGPU device advertises coherent rectangle commands, the
+HAL submits validated 16- and 32-bit color fills, linear 16-bit depth fills,
+and same-format 16- or 32-bit SRCCOPY as synchronous rectangles. Both copy
+surfaces must be in video memory and have equal source and destination
+rectangle sizes. The native renderer checks both complete VRAM spans
+before it writes and publishes the completion fence. Overlapping spans,
+other pixel formats, and rejected commands use the existing CPU fallback.
+The WGPU rectangle path runs on the host CPU and also works when triangle
+draws use a GPU backend.
+A runtime with the WGPU texture batch capability receives up to eight
+textured triangles per synchronous submission, in original draw order.
+The large-batch capability raises the limit to 24. The HAL allocates the
+list from the process heap and uses individual draws if allocation fails.
+A rejected list is replayed through the existing single-triangle path.
+A runtime without the base batch capability receives single draws.
+
+
+## Direct3D alpha test
+
+The portable adapter exposes eight alpha comparisons and packed alpha
+textures. Draws with supported state submit the comparison and its 8-bit
+reference to WGPU. ARGB1555 and ARGB4444 can supply filtered texel alpha
+under MODULATEALPHA. The existing guest rasterizer handles alpha-test
+draws when the host device cannot accept the command.
+
+## Direct3D texture addressing
+
+The portable Direct3D path accepts a wrap mode on one texture axis and
+clamp on the other. The driver preserves signed clamp coordinates through
+interpolation and uses the matching WGPU mode when available. The guest CPU
+sampler implements the same modes, including the bilinear boundary.
+
+The tested Windows 98 Direct3D runtime reports independent U/V addressing
+to the probe with its DDI 6 setting. The existing per-program setting is
+`PROGRAM.EXE=6` under `[Velocity9x.Direct3DDdi]` in `SYSTEM.INI`.
+
+In the Windows 98 QEMU probe, the first DirectDraw session reported legacy
+texture address capabilities with DDI 6 configured before boot. After the
+probe reopened DirectDraw, both independent address modes reported the
+capability, matched pixel readback, and completed their WGPU commands.
+
+## Resident RGB565 render targets
+
+The Direct3D HAL can retain an exclusive offscreen RGB565 render target on the
+WGPU backend across textured draw descriptors when the backend advertises the
+resident-window capability. The HAL checks that it owns the offscreen target,
+that the target does not overlap visible or retiring scanout, and that no CPU
+lock is outstanding. It synchronizes the window before flip, lock, blit, CPU
+fallback, clear, render-target changes, and GDI or exclusive-mode handoffs.
+
+If supported by the backend, opaque and Gouraud-shaded RGB565 triangles
+with optional diffuse alpha can join textured draws in the same resident window.
+All pixels become visible when the HAL synchronizes the window.
+
+Backends without the capability and draws outside the supported render state
+use the synchronous path. A rejected resident draw can be retried after
+synchronization. If synchronization fails, the HAL disables resident transport
+for that session and the affected operation reports an error.
+
+## Completed presentations
+
+The Bare86 WGPU driver publishes a 32-bit completed primary-flip counter at
+aperture byte offset `0x095c`. Read it together with the following DWORD
+at `0x0960` and require the `VFC1` signature (`0x31434656`). The counter
+advances once when the scanout confirms a pending flip or when the driver
+knows that the programmed start address takes effect immediately. Timeouts
+and loss of scanout leave the counter unchanged.
+
+Take two snapshots during the same driver session and divide the unsigned
+32-bit counter delta by the elapsed host monotonic seconds. A QEMU test can
+read the backing aperture at the start and end of the stable scene without
+dumping screenshots. Keep the renderer, mode, workload and CPU topology in
+the result. This counter covers primary flips handled by this HAL. A
+workload using copies through DirectDraw or another renderer needs its own
+presentation measurement.
+
+Use `native/tests/measure_velocity_flips.py` with the exact QEMU name and
+the physical address of the RAM backing the WGPU aperture.
+
+The optional `bare86-present-probe.patch` adds `/fps` to the bundled
+Velocity9x Direct3D diagnostic. Apply it from the extracted `velocity9x`
+directory and run `scripts/build-d3d32-probe.ps1` with Open Watcom configured.
+Copy the resulting `build/d3d32-probe/V9XD32.EXE` to a read-only test ISO.
+
+Run `V9XD32.EXE /fps` in Windows 98. It draws a moving Gouraud triangle
+and clears the back buffer on each 640×480 RGB565 frame. Each counted frame
+must pass DirectDraw `Flip` and `GetFlipStatus`. The report in
+`C:\V9XDIAG\V9XD32.TXT` records the application count, driver-handled and
+declined flips, forced idle completions, and the guest clock interval. Use
+the `Presentation` line and require `Result=FPS-PASS`. Divide the completed
+frame count minus one by the elapsed guest time in seconds. Mark this as a
+guest-clock result and identify the actual renderer.
+
+To measure wall time in QEMU, start `native/tests/measure_present_wall.py`
+before launching the probe. Supply the QMP port, exact QEMU name and an
+8×8 sample inside the guest viewport near its top-left corner. Add `--enter`
+to launch a verified Run dialog through the same QMP connection. Use
+`--point 200 152` for a 640×480 guest centered in 1024×768. The probe holds
+a magenta baseline, then starts the alternating red/green workload. The
+cyan frame marks the last measured presentation. The host tool reports the
+time bounds between the two transitions. Divide the frame count minus one
+by each bound to obtain the corresponding FPS range.

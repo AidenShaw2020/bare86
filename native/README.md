@@ -1,0 +1,827 @@
+# Native Bare86
+
+Bare86 supplies native UEFI and legacy BIOS entry points for x86-64 and IA-32. Both use the shared software x86 interpreter and PC device model. The UEFI entry loads its assets before `ExitBootServices`. The BIOS entry loads the same assets through INT 13h. The runtime uses its own interrupt table, a host PIT clock and software VGA.
+
+The host runtime owns the physical devices and presents a stable virtual PC
+to DOS and Windows. The guest's legacy device drivers keep using the virtual
+PC interfaces, including ATA, VGA and NE2000, while Bare86 selects the host
+drivers for the actual controllers.
+
+The x86-64 runtime probes Intel VT-x/EPT and AMD-V/NPT at startup.
+To try guest execution with hardware virtualization, build the payload with
+`payload.py --guest-hardware`. The original `--guest-svm` spelling remains
+accepted. If the CPU or firmware cannot provide the requested backend, the
+guest starts through the software CPU. The Intel runtime is experimental and
+stops at a guest exit it cannot handle. Use the default software backend for
+ordinary startup until the hardware path is qualified.
+
+The software backend supports both x86-64 and IA-32 hosts. Virtual 8086 mode
+can assist 16-bit real-mode workloads under an IA-32 host. It cannot run
+a protected-mode Windows kernel and is unavailable while the host is in
+64-bit mode.
+
+The guest SeaBIOS receives ACPI 1.0 tables through the shared PC model. Guest ACPI, including its PM timer and SCI, is independent of the firmware used to start Bare86.
+
+By default the display worker uses a separate physical core when one is
+available. For a system with one core and SMT, pass `--smt-display` to
+`payload.py` to allow the display worker on the guest CPU's sibling thread.
+Use this option to compare performance on shared-core systems.
+
+Pass `--fast-host-timing` to `payload.py` to try the guarded TSC clock and
+4 ms PS/2 polling while that clock is active. Bare86 re-anchors the TSC after a long sampling interval
+when the independent ACPI PM timer confirms it within the bounded recovery
+window. Bare86 checks the two clocks during normal use and
+switches to PIT if the clock becomes unreliable. If the initial calibration
+succeeds and the guard rejects TSC during startup, Bare86 retries calibration
+once before releasing host workers. Systems without a usable ACPI I/O PM
+timer use PIT. Before releasing audio or display workers, Bare86
+checks that the participating logical processors report invariant TSC and
+that their timestamps agree within the configured skew limit. Each worker
+needs two matching samples from eight probes. A timed-out probe is omitted,
+and an out-of-bounds timestamp fails qualification immediately. If
+qualification fails, all workers use PIT. For the NT5 guest profile with fast host timing,
+a halted guest CPU advances at the host clock rate. Active Sound Blaster PCM
+also uses that rate while DMA is supplying an active audio output. A 100 ms
+grace period spans short gaps between refills.
+
+The serial log records why TSC calibration, runtime checks, or cross-core
+qualification failed. For runtime disagreements it includes the TSC and
+ACPI PM intervals in hexadecimal microseconds.
+
+Pass `--x86-translate` to `payload.py` to try the experimental x86-to-x86
+translator. It caches short register-only blocks of MOV, arithmetic and
+bitwise instructions, CMP, TEST and NOP. It also supports selected ALU
+instructions with immediate operands. The interpreter handles instruction
+fetch, unsupported instructions, faults and hardware interactions. The
+option enables direct access to guest RAM for eligible MOV loads and
+memory INC and DEC operations. The shared decoder and page permission
+checks handle device memory, page boundaries and faults. The option is off
+by default.
+Use `--x86-translate-profile` to log five-second instruction counts, a
+sample of the most frequent first opcode bytes, and counts by operation
+and operand type for opcode FF and x87 opcodes D8, D9 and DD. D9 register
+forms are reported by exact ModR/M byte. With generated blocks active, each window
+also reports dispatch outcomes, compiler scans and re-scans, ready block
+evictions, reused executions, and occupied positive and negative slots.
+The profiling option also works with the interpreter alone. For isolated
+comparisons, repeat the option `--x86-experiment` with the values `blocks`,
+`mov` or `rmw` to activate individual paths. The existing `--x86-translate`
+option enables all three.
+
+## Build
+
+Run these commands from the Bare86 checkout in Git Bash. Set `LLVM` to the directory containing Clang, lld-link and ld.lld when they are installed outside `C:/Program Files/LLVM/bin`.
+
+```sh
+git clone --branch 7.0.0 --depth 1 https://github.com/uACPI/uACPI.git work/uacpi-7.0.0
+./native/build.sh all
+```
+
+The build pins uACPI 7.0.0. Set `BARE86_UACPI_DIR` if you keep its clean checkout elsewhere. Outputs go to `efi/build/native-laptop/`. The BIOS and UEFI image packagers, installer and firmware updaters all use these same runtimes. For UEFI, stage the architecture-matched `BOOTX64.EFI` or `BOOTIA32.EFI` under `EFI/BOOT/` on a FAT image. The build produces unsigned EFI applications. Place a guest payload named `BARE86.PAK` at the root of that image. For BIOS, create a raw test disk image with `native/bios-image.py`, passing the target architecture and the same payload.
+
+```sh
+python native/payload.py efi/build/native-laptop/dos.pak --disk path/to/guest.img
+python native/bios-image.py ia32 efi/build/native-laptop/bios32.img --payload efi/build/native-laptop/dos.pak
+```
+
+The payload builder uses the ROMs in `disks/386` by default. `--ram-mib` sets the amount of RAM offered to the guest PC, from 4 to 256 MiB. An inline disk is loaded fully into RAM. For larger disks, build with `--ide-companions` and supply virtual IDE images on primary slave and optional secondary master. The companion backend reads ATA sectors and keeps guest writes in RAM until shutdown.
+
+Use `--ahci-companion` or `--nvme-companion` for a single guest disk on the first compatible SATA port or active NVMe namespace. Both native drivers accept 512-byte and 4096-byte logical blocks and present 512-byte ATA sectors to the guest. AHCI batches up to 16 KiB per command and splits a read when the covering host blocks exceed that limit. NVMe groups reads within 4 KiB pages. Native backing currently supports disk images up to 2 TiB. The guest uses 48-bit ATA commands above the 28-bit addressing limit. The native runtime reads the source and retains guest writes in RAM. In QEMU, pass the matching `--storage ahci` or `--storage nvme` along with `--companion`. Use `--ahci-companions` to expose the first two compatible SATA disks in scan order, with the second as guest ATA drive 0x81 when present. A recognized settings disk is skipped. To model the two disks in QEMU, use `--storage ahci --companion` with the system image and `--games` with the second raw image. With `--nvme-companions` the first two compatible namespaces in PCI and namespace order serve those two roles. In QEMU, use `--storage nvme` with both images. Dual AHCI disks and dual NVMe namespaces can use different logical block sizes. The QEMU IDE disk model on AHCI is limited to 512-byte logical blocks. The AHCI 4Kn command geometry has host-fixture coverage and awaits real-controller qualification.
+
+`--usb-companion` provides the same guest disk through USB mass storage over xHCI, with EHCI fallback for directly connected high-speed devices and UHCI or OHCI fallback for full-speed devices. It selects the first ready SCSI Bulk-Only logical unit with 512-byte or 4096-byte blocks. For SuperSpeed disks, xHCI reads each bulk endpoint companion and applies its burst size. Bare86 groups up to 16 KiB of requested sectors per SCSI read on this path. On xHCI the disk can sit behind USB 2 hubs. UHCI can select a disk behind full-speed hubs, group up to 16 KiB per SCSI read and serve a keyboard on another root port. OHCI accepts direct disks and disks behind full-speed hubs, with up to 8 KiB per read and a keyboard on a different root port. For 512-byte logical sectors, three consecutive requests can trigger read-ahead within the existing 8 KiB buffer and device capacity. For OHCI disks with 512-byte blocks, a bounded 256 KiB backing-sector cache can also serve repeated reads. It caches only completed commands. Before returning cached sectors or a cached page, Bare86 rechecks the OHCI hub route. A disconnected route fails the read even if a hub interrupt has not arrived. Command failures invalidate the sector cache. A failed read-ahead disables it for the current attachment and falls back to the requested sectors after any needed transport recovery. On the selected hub route, OHCI checks the port after an interrupt status notification or a watchdog timeout. A missing or failed notification endpoint uses regular control polling. After a data-stage stall, xHCI, EHCI, UHCI and OHCI clear Bulk IN and retrieve the status for that command. If the first status attempt stalls, they clear Bulk IN and try to retrieve the same status once more. Invalid status or a second status stall can trigger the full Bulk-Only reset and one retry of the read-only command. A valid short result cannot satisfy a full block read. For full-speed Bulk-Only devices behind a high-speed hub, xHCI also sends Clear TT Buffer to the hub before clearing the halted device endpoint. The translated recovery sequence has a host simulation test. The QEMU hub recovery tests use full-speed hubs without a transaction translator. Use `--storage usb` with `--companion` in QEMU and pass `--ehci-model usb-ehci` to exercise the EHCI path. For UHCI storage, pass `--uhci-model piix3-usb-uhci` and optionally `--uhci-hubs 2`. For OHCI, use `--ohci` and optionally `--ohci-hubs 2`.
+
+Use `--floppy` or `--hdd` to select an explicit inline media type. Use `--atapi-cd` for a read-only ATAPI drive. Bare86 first tries a PATA drive on the host secondary slave, then looks for a native SATA AHCI optical drive if no PATA optical drive is present. It appears on the guest secondary master. Use `--usb-cd` to expose a read-only USB Bulk-Only optical drive that reports 2048-byte blocks on the same guest ATAPI channel. USB optical can share a payload with an inline, IDE, SATA or NVMe guest disk. With `--usb-cd --usb-companion`, Bare86 can select disk and optical LUNs on the same USB Bulk-Only interface or on separate controller families. A single xHCI or EHCI controller can service separate Bulk-Only interfaces for the guest disk and optical drive. OHCI can also serve independent storage devices when they use different root ports, including separate hub branches. EHCI supports directly connected high-speed devices and hands low- and full-speed devices to available companions. After reconnecting a USB optical drive, use Disk Manager to eject the old guest disc and insert the new one. The guest boot disk remains tied to its initial attachment. UHCI can serve independent storage devices when they use different root ports, including separate hub branches.
+
+Use `--fdc-floppy` to mount drive 0 on the host's internal PC floppy controller as guest A:. Bare86 reads requested sectors into RAM and keeps guest writes in RAM until eject. Choose `--fdc-floppy-write` to write directly to an already formatted diskette. Bare86 checks write protection and reads back each written sector. This route uses 512-byte MFM sectors. Standard tested capacities are 160, 180, 320, 360, 640 and 720 KiB, plus 1.2 MB, 1.44 MB and 2.88 MB. It also accepts extra-sector formats such as 1,680 KiB DMF. The drive and controller must support the diskette's recording density.
+
+Use `--usb-floppy` for a removable USB diskette using UFI or transparent SCSI over Bulk-Only Transport. xHCI, OHCI, UHCI and high-speed EHCI also support UFI over Control/Bulk/Interrupt. The floppy must have 512-byte sectors and a recognized image geometry. Common sizes include 160, 180, 320, 360, 640, 720, 1200, 1440 and 2880 KiB. Linear extended formats already supported by the guest floppy controller, including DMF and 82-track 1722 KiB, are also accepted. Bare86 mounts it as guest A: and keeps guest writes in a RAM snapshot until eject. Use an explicit `--hdd` for a separate inline hard disk.
+
+Win+F12 opens the Disk Manager to resume the guest, insert and eject configured floppy and optical media, or restart once with a floppy, hard disk or CD-ROM first in the guest BIOS boot order. Eject and insert in Disk Manager when replacing an optical disc so the guest sees its new capacity and media-change status.
+
+Win+F11 opens Settings. Use Tab to switch between sound and input, and the arrow keys to select and adjust a setting. Settings controls guest sound devices, master and per-source volume, pointer speed and vertical inversion. Both menus pause the guest while open.
+
+Pass `--large-disk-overlay` to reserve 32 MiB for changes to external guest
+disks. Use `--disk-overlay-mib 64` or `--disk-overlay-mib 128` for installations
+with more guest disk activity. These options share capacity across the
+attached guest hard disks and reserve additional RAM for bookkeeping.
+The default is 8 MiB per disk. For ordinary companion disks, changes are
+temporary and the external backing is read-only.
+
+For durable guest writes through PATA, make a new raw copy with the Bare86
+identity sector and enable it in the guest payload:
+
+```sh
+python native/persistent-ide-image.py guest.raw work/guest-persistent.img
+python native/payload.py work/persistent-ide.pak --ide-companions --persistent-ide
+```
+
+In QEMU, attach the prepared copy as the primary slave (IDE index 1) with
+snapshot mode disabled for that disk. Bare86 checks the identity and image
+size, exposes the original geometry to the guest, and flushes each written
+sector. A missing or malformed identity prevents startup when persistence
+is requested. The optional secondary disk still uses its RAM overlay. The
+durable mode currently covers PATA with 512-byte sectors and an image of
+less than 128 GiB. Keep a separate copy of the prepared disk before using
+it with another emulator or accepting guest filesystem changes.
+
+For durable SATA or NVMe guest writes, prepare a copy with the actual logical
+block size of the companion drive and use the matching payload source:
+
+```sh
+python native/persistent_image.py guest.raw work/guest-sata.img
+python native/payload.py work/persistent-sata.pak --ahci-companion --persistent-disk
+python native/persistent_image.py guest.raw work/guest-nvme.img --block-size 4096
+python native/payload.py work/persistent-nvme.pak --nvme-companion --persistent-disk
+```
+
+Attach the prepared copy as the primary companion with snapshot mode disabled
+for that disk. The identity occupies a native block beyond the guest's original
+capacity. Bare86 checks its contents, capacity and logical block size before
+starting the guest. The guest still sees 512-byte sectors. AHCI flushes the
+drive after a write and NVMe requests Force Unit Access. On 4 KiB drives a
+512-byte update retains the other bytes in the native block. With two
+companions the secondary disk continues to use the RAM overlay.
+
+A USB Bulk-Only guest disk uses the same prepared image and
+`payload.py --usb-companion --persistent-disk`. Bare86 writes through the
+selected xHCI, EHCI, UHCI, or OHCI controller. It acknowledges a write only
+after the drive completes SYNCHRONIZE CACHE and does not automatically retry
+a write whose completion was lost.
+
+For persistent OSD settings, build the guest payload with `--settings-disk` and create a dedicated image using `python native/settings-image.py work/settings.img`. In QEMU, attach the image as a dedicated NVMe namespace with 512-byte logical blocks, to a SATA AHCI port, or to the IDE secondary slave (index 3) or secondary master (index 2). For a dedicated SATA disk or NVMe namespace with 4096-byte logical blocks, create the settings image with `--block-size 4096`. Each record occupies the first 512 bytes of its own native block. Press Enter to save in Settings. If no settings disk is found or multiple copies are present, changes apply for the current session. The guest and settings disks can use separate AHCI ports or NVMe namespaces.
+
+`--audio` enables the shared PCM mixer on a detected analog HDA or Intel ICH ACĂ˘â‚¬â„˘97 output.
+
+`--display-audio` tries stereo 48 kHz, 16-bit PCM on an already active HDMI
+or DisplayPort HDA endpoint with a compatible ELD. If firmware supplied
+monitor EDID, the sink manufacturer and product must match it. Pass both
+audio options to allow analog fallback. With a settings disk, the SOUND tab in
+Win+F11 can select a configured output, disable host audio, or restore automatic
+routing. Saved changes apply when Bare86 next boots. Native HDA codec setup uses the
+standard CORB and RIRB DMA queues. The immediate interface is used if the queues
+cannot be initialized and their DMA has stopped. With no compatible digital
+sink or active analog fallback at boot, Bare86 waits for a compatible sink
+on any initialized HDA controller. While playing, it keeps the current pin
+until the sink is lost or becomes incompatible. It then mutes the output,
+continues servicing Sound Blaster PCM, and tries the original pin, eligible
+pins on that controller, then other HDA controllers. Before switching
+controllers it prepares independent DMA buffers and waits for the old
+stream to stop. An active analog fallback remains selected. A local QEMU
+model checks HDMI and DisplayPort packets, stereo slots, stream handoff and
+recorded PCM. Physical display-link audio still needs qualification.
+
+`--ethernet` bridges the guest NE2000 to a supported Intel 82540EM, 82544GC,
+82545EM, 82574L, 82576, I210/I211 copper or I219-LM/V adapter, an Intel PRO/100 PCI adapter,
+an AMD PCnet PCI adapter, or a Realtek RTL8139, RTL8111B/8168B (MAC revision
+17), RTL8111CP/8168CP (revisions 18, 23 and 24), RTL8111C/8168C (revisions
+19–22), RTL8111D/8168D (revisions 25 and 26), RTL8111E/8168E (revisions
+32–34), RTL8111F/8168F (revisions 35 and 36), RTL8111G/8168G (revisions 40
+and 42), or RTL8111H/8168H (revision 46). The D profiles apply the bundled
+PHY firmware when the ROM signature matches. E, F, G and H use bundled
+revision-specific firmware with bounded polling. G and H use OCP.
+See `native/firmware/REALTEK-NOTICE` for provenance and redistribution terms.
+The Realtek gigabit profiles have QEMU PCI-model coverage. Physical adapters
+await qualification.
+The Intel I219-LM/V profile supports the Sunrise Point MAC family at
+8086:156f/1570/15b7/15b8/15b9/15d7/15d8/15e3/15d6/0d53/0d55. It expects
+a firmware-initialized copper PHY. For firmware-managed ultra-low-power
+states it requests PHY wake and waits for acknowledgement before touching
+the MAC or its DMA rings. It restores the prior request bits on timeout and
+leaves an existing management request untouched. Host PHY reset restrictions
+still apply. On a software-owned PHY the driver probes for sleep even without
+a firmware status indication. It switches back to in-band access, verifies
+the PHY reset and fresh NVM configuration indication, and applies the active
+bank's supported PHY settings when the board requires software configuration.
+The PHY wake page uses indirect writes under a temporary access gate.
+The driver restores the gate after a write failure while it owns the PHY.
+It declines attachment on unreadable or unsupported required settings.
+The local QEMU fixture checks both ownership paths with the 82574L packet
+engine. Physical I219 adapters and other MAC families await qualification.
+The Atheros L1E path supports AR8121, AR8113 and AR8114 at PCI ID 1969:1026.
+The local QEMU L1E register model verifies PHY initialization, both receive
+pages, transmit DMA and link recovery on BIOS and UEFI, IA-32 and x86-64.
+FreeDOS HTTP and Windows 2000 ICMP pass through the guest NE2000 bridge.
+The physical Eee PC 901 adapter still needs validation.
+When no supported PCI adapter attaches, the same option can bridge the guest
+to a USB CDC ECM, CDC NCM, RNDIS or ASIX AX88772 adapter on xHCI. Connect the USB adapter
+before boot. The same adapter can reconnect without changing the guest MAC.
+CDC NCM uses NTB16 with CRC disabled. RNDIS uses the classic Ethernet
+encapsulation and the adapter's current MAC address. Both can receive multiple
+frames in a single USB transfer. Bare86 uses the first matching configuration
+advertised by the adapter. Devices with a supported status endpoint can report
+carrier loss and restoration while USB remains connected.
+SuperSpeed ECM, NCM and RNDIS use the USB endpoint companion descriptors.
+The RTL8152 vendor path supports USB ID 0bda:8152 with chip revision 0x4800
+at full and high speed. It reads the adapter MAC and polls negotiated carrier.
+RTL8153B revisions 0x6000 and 0x6010 (USB ID 0bda:8153) can also use the vendor
+protocol at full, high and SuperSpeed. Standard CDC configurations take precedence.
+Revision 0x6010 uses the pinned RTL8153B USB and PLA firmware from linux-firmware,
+with the original Realtek licence in the firmware directory. The vendor path
+keeps firmware that reports the bundled version or newer.
+RTL8153A revisions 0x5c10, 0x5c20 and 0x5c30 select their corresponding
+RTL8153A USB, PLA and PHY firmware from the same distribution.
+
+Vendor-mode ASIX AX88179, AX88178A and compatible Cypress, D-Link, Sitecom,
+Samsung, Lenovo, Belkin, Toshiba, MCT and Allied Telesis adapters share the
+xHCI Ethernet bridge. Their vendor interfaces must advertise ff/ff/00.
+It supports USB full-speed, high-speed and SuperSpeed, validates receive batch
+metadata and polls the negotiated Ethernet speed and carrier.
+When a transmit request arrives while the host link is down, the DP8390
+transmitter completes and reports carrier loss in its status register.
+Frames reach the wire again once the host link returns. The QEMU link-cycle fixture is
+`python native/tests/check.py ethernet bios x64 WORK --ethernet-link-cycle`.
+The RTL8139 revision 0x20 can use its C+ DMA descriptors, with legacy mode
+for earlier revisions or when the C+ enable bits cannot be set.
+For RTL8139C+ in QEMU, add `--nic-model rtl8139`.
+For AMD PCnet in QEMU, add `--nic-model pcnet`.
+For Intel PRO/100 ARP testing, select i82557b, i82559er, i82562 or i82801.
+The QEMU eepro100 model does not update its PHY link bit with set_link.
+
+`--guest-profile nt5` selects the experimental Windows NT 5 profile for the
+software CPU. It presents a Pentium III and paces the guest clock at one eighth
+of wall time after the paged kernel starts. This gives the interpreter more
+instruction time between guest timer events during Windows initialization.
+The profile also enables bus-master DMA for the guest virtual PIIX3 ATA hard disks. The guest BIOS and legacy drivers can still use PIO. ATAPI optical uses PIO.
+
+`--usb-keyboard` enables USB HID boot keyboard input. Bare86 uses xHCI when it initializes successfully and otherwise tries a UHCI controller for keyboard and mouse input. Its key events use the guest PS/2 keyboard and the native menu shortcuts. `--usb-mouse` delivers relative movement and the three boot-protocol buttons through the guest PS/2 mouse. One xHCI controller can serve a keyboard, mouse and disk simultaneously. UHCI scans the two root ports of each initialized PCI controller, up to eight controllers, and follows up to five full-speed hub tiers. It can attach boot input and access the selected USB boot disk through the same hub. The QEMU input tests exercise two hub tiers. A keyboard and a mouse can use separate UHCI controllers, and a connected standby device can take over when the active device of its class is removed. PCI OHCI supports boot keyboards and mice on root ports and up to five full-speed hub tiers. Boot input and the selected USB boot disk can share a hub. The QEMU input tests exercise two hub tiers. A halted input endpoint gets one recovery attempt before another valid report. Bare86 clears endpoint halt, restarts with DATA0 and releases held keys or buttons. USB boot input can attach and reconnect while the guest runs. xHCI supports USB 2 hub routes up to five downstream tiers, with a twelve-slot controller limit. The same xHCI controller can serve the selected boot disk behind a hub. High-speed Bulk-Only storage on xHCI and EHCI uses SCSI reads up to 4 KiB. The guest disk is selected at startup. On a chipset with companion controllers, an active EHCI storage controller retains the high-speed disk while handing low- and full-speed root-port input to its UHCI companions. xHCI, UHCI and OHCI can negotiate a relative mouse report with a vertical wheel. They fall back to the three-byte boot mouse report for unsupported layouts. The guest sees the wheel through IntelliMouse PS/2. xHCI initializes SuperSpeed hubs at 5 Gb/s, powers their downstream ports, and can reset a port and construct the child's route. Hub interrupt reports identify the changed ports for USB 2 and SuperSpeed. Slow polling checks otherwise idle hubs, and the previous polling cadence resumes if the notification endpoint fails. A local QEMU SuperSpeed hub model with usable downstream ports verifies Bulk-Only reads and RAM-overlay writes at a 5 Gb/s link speed, with 512-byte and 4096-byte logical sectors. BIOS and UEFI pass on IA-32 and x86-64, with up to five hub tiers in the test matrix. Removing the disk or a parent hub rejects subsequent guest reads. MS-DOS file copy and Windows 2000 login also pass behind two SuperSpeed hubs. xHCI reads each port protocol's advertised speed identifiers and separates the controller-specific slot value from the USB transfer speed used to configure endpoints. A local QEMU variant verified 12 Mb/s keyboard reconnection and 5 Gb/s storage with remapped identifiers behind hubs. For hubs that advertise a SuperSpeedPlus BOS capability, xHCI also reads the extended status after port reset to identify the negotiated lane rate and count. It selects a matching controller speed ID or uses the legacy 5 Gb/s ID so the controller can resolve the actual link during addressing. A local QEMU model verifies 10 and 20 Gb/s slot selection and storage reads. Physical link throughput, other downstream device classes, SuperSpeedPlus isochronous endpoints and UAS remain open.
+
+`--usb-audio` prefers compatible xHCI playback devices for the analog route. Bare86 can discover full-speed USB Audio Class 1 on a root port or along a USB 2 hub route. It plays 48 kHz stereo 16-bit PCM and can select that rate when the endpoint reports a compatible range and supports frequency control.
+
+USB Audio Class 2 playback supports full-speed, high-speed and SuperSpeed Type I stereo PCM with a directly connected Clock Source or a path through Clock Selectors and Clock Multipliers. Bare86 checks the current input before trying other inputs on a writable selector. It reads each multiplier ratio and works back from the 48 kHz stream to an exact source rate. When the source supports that rate and can be changed, Bare86 sets the required rate and reads it back. It checks clock validity when the source exposes that control. If activation fails, Bare86 restores previous settings while the device is still responding. The 16-bit mixer also feeds three- and four-byte PCM subslots with zero-filled low bits. High-speed and SuperSpeed playback support service intervals from 125 µs to 1 ms. On SuperSpeed, xHCI uses the companion descriptor to reserve the maximum payload per interval independently of the maximum packet size.
+
+Asynchronous playback in either class supports a separate explicit feedback endpoint. Full-speed feedback uses three-byte Q10.14 values. High-speed and SuperSpeed feedback use four-byte Q16.16 values per microframe. Bare86 limits packet lengths to the endpoint capacity. It uses nominal packet lengths before valid feedback and after three seconds without valid feedback. UAC2 implicit feedback uses the sample count from an associated isochronous PCM input in the same audio function, with a matching Terminal clock entity. Bare86 adjusts the output rate when the two endpoints have different service intervals. A local QEMU SuperSpeed hub model and a synthetic Class 2 DAC verify 48 kHz stereo over two 5 Gb/s hubs, including explicit feedback, reconnect and a boot disk sharing the hub. Windows 2000 Sound Recorder played a 12-second stereo WAV from an ATAPI CD. Captured USB PCM verifies the intended left-only, right-only and stereo passages on BIOS x86-64 and UEFI IA-32. The UEFI test attached the DAC after the login screen responded. SuperSpeedPlus isochronous companions and physical DAC qualification remain open.
+
+Automatic mode tries enabled HDMI/DisplayPort audio first. The analog route also supports HDA and AC97 if no compatible USB output is present at boot. When startup finds no active audio output and analog USB is enabled, the first compatible DAC can start playback after boot. An active USB route resumes playback when a compatible DAC reconnects. Guest SB16 DMA continues silently during the gap. For a Class 1 WAV capture in QEMU use `native/tests/check.py speaker bios x64 WORK --audio-model usb --seconds 12`. The same QEMU fixture accepts `--xhci-hubs` to exercise a hub route.
+
+`--voodoo2` adds a virtual 12 MiB 3dfx Voodoo2, using the portable software
+rasterizer. It reserves another 112 MiB of host memory. The virtual card
+takes over the same framebuffer when a guest enables its video output.
+When the display has a separate physical core, it can render alternating
+Voodoo2 scanlines between display refreshes.
+
+With `--experimental-gen8`, the virtual Voodoo2 can also try Intel
+Cherryview after its first buffer swap. Before attaching, Bare86 renders a
+flat and a point-textured triangle. It checks RGB565, Z16, pixel counters
+and untouched pixels, including two distinct texels from a nonzero mip level.
+Color, depth and decoded textures use private GPU buffers. Supported
+draws that can reject fragments also report the first failed test to a
+separate private buffer. This includes local point-sampled and bilinear
+textures with affine coordinates. Bare86 uses the CPU's mip-level calculation
+and evaluates texel coordinates with integer arithmetic in the shader. Startup exercises depth, chroma,
+both alpha tests, a textured chroma edge one fixed-point unit before
+a texel boundary, and bilinear sampling with a gradient-selected mip. Bare86 checks returned coverage and counts before
+copying back color or depth. Rejecting W-buffer draws use an integer depth
+calculation that startup checks at the W = 1 boundary. Local perspective
+draws with fragment rejection use exact CPU-prepared coordinates and span
+LOD; the GPU performs sampling and fragment tests. Constant W = 1 uses the
+integer coordinate planes directly. TMU1 pass-through and combined
+texturing use the same exact coordinates and integer texture combiner,
+including trilinear mip blending. Startup verifies the odd-mip blend.
+Textured RGB and alpha modulation can also run with fragment rejection.
+Startup verifies two modulated texels and the alpha-test boundary.
+Fragment rejection also supports RGB565 framebuffer blending and the
+auxiliary alpha plane. Fog can use a constant, Z, iterated alpha,
+the integer W coordinate or a W-indexed table. Startup checks color
+and alpha blending with rejected neighbors and both W-based fog modes.
+The patterned 8x4 stipple mask can reject fragments before depth tests.
+Startup checks the masked RGB565 and auxiliary writes against known pixels.
+Rotating stipple follows triangle raster order and persists across draw and
+linear-framebuffer commands. Cherryview receives a phase for each covered
+scanline and validates its reject results before publishing framebuffer data. Overlapping color and auxiliary ranges, differing
+pitches, and oversized sample tables use the CPU for these draws. A failed submission
+replays the draw and leaves later draws on the CPU. The adapter has been
+checked with a simulated device fault and the CPU fallback in QEMU.
+Physical Cherryview validation and throughput measurements remain open.
+
+`--render-rectangles` exposes a portable WGPU feature for bounded RGB565 and
+XRGB8888 fills and copies in guest VGA memory. The guest can discover it
+through the WGPU feature register. The default workspace is 1 MiB.
+`--wgpu-memory-mib 64` enables the same 64 MiB workspace capacity as the
+WyseDOS default. The supported workspace sizes are 1, 32, 64 and 128 MiB.
+The workspace is reserved from host RAM and exposed through a dedicated PCI
+BAR. WGPU uses a separate 8 MiB VGA framebuffer at every workspace size.
+With a settings disk, the GPU tab in Win+F11 can disable WGPU or choose a
+workspace up to the capacity reserved in the boot image. Save with Enter.
+This takes effect the next time Bare86 itself boots.
+The native CPU backend publishes each fence after writing pixels. The opt-in
+`--wgpu-smp` option can share large draws with an idle display worker on a
+separate physical core. With no such core, the bootstrap processor draws
+all rows. The display worker does not assist from the bootstrap core's
+SMT sibling. Commands use
+surface geometry and offsets. The NT5 WinVBE miniport and WDM owner can route
+eligible DirectDraw fills and copies through this feature with an uncached
+aperture. The device's portable path takes priority. A confirmed refusal
+before submission allows the Gen8 path on guests that support its cache
+instructions, or WinVBE's software fallback on other guests.
+
+QEMU's secondary `virtio-gpu-gl-pci` adapter can also execute 32-bit color
+fills up to 64 by 64 pixels through VirGL. Bare86 qualifies the queue with a
+fenced color and alpha readback before using it. Each successful draw copies
+the completed pixels to guest memory before the WGPU fence is published.
+Other rectangle operations and failed qualification use the CPU backend.
+VirtIO VGA can provide the BIOS display and the VirGL control queue at
+the same time when firmware leaves that queue uninitialized. Bare86 leaves
+queues owned by the active firmware display alone.
+
+The same adapter runs flat RGB565 and XRGB8888 triangles with bounding boxes
+up to 64 by 64 pixels. Synchronous opaque flat and affine textured draws
+can use a separate target up to 128 by 128 when their shader arithmetic
+is exact. The fragment shaders apply WGPU's pixel-center and top-left
+rules and return a coverage mask with the rendered color.
+It samples affine and perspective-correct clamped textures with power-of-two
+dimensions up to 256 by 256. Point sampling supports both coordinate modes.
+Bilinear sampling supports affine coordinates and follows WGPU rounding.
+The source can be RGB565, XRGB8888, ARGB8888, ARGB1555 or ARGB4444.
+The GPU samples RGBA, and Bare86 uses the portable rules for Gouraud
+modulation, fragment rejection, blending and Z16 when the draw requires
+them. A changed texture is uploaded inline in the same VirGL stream as
+its draw. An unchanged expanded texture reuses the existing GPU copy.
+Windows resident draws can retain up to eight sampled textures on the GPU.
+Bare86 checks the guest source bytes on each use, including writes to a
+texture at the same address. It queues replacement uploads before their
+draws and retains the original upload path if host memory is unavailable.
+A WGPU texture batch validates every descriptor before drawing. The base
+capability allows eight records and the large-batch capability allows 24.
+VirGL places eligible draws that share a texture in separate
+viewports of one GPU surface. It stacks their pixel bounds and reads back
+only the bounding rectangle of the batch. Draws with a common destination
+can share one viewport when they use no depth or blending and any texture
+modulation uses constant color. Alpha-tested draws can use the shared
+viewport when vertex alpha is constant. The shader discards failing
+fragments, preserving the previous GPU color. Bare86 copies the covered
+pixels after readback. Compatible RGB565 source-over batches seed one
+shared destination with its existing color. Each draw uses a private GPU
+copy of the destination columns the draw may sample, combines texture and
+constant diffuse alpha, and quantizes the result to RGB565. The destination is
+read only after the last draw. Other batches keep separate viewports for
+ordered CPU color and Z16 composition before the shared WGPU fence.
+
+A guest that negotiates resident color can reserve an RGB565 window with
+BEGIN, submit compatible blends with DRAW, and publish its pixels with
+END. The VirGL window can cover up to 1024 by 1024 pixels. Large affine
+textured draws can remain resident when a common power of two reduces the
+edge numerators and area exactly within the shader's integer range. The
+coverage bias is applied after reduction. DRAW acknowledges queued work
+and leaves the completion fence at its prior value. END waits for the GPU and writes the completed color
+and fence. Use END before presenting, reading or writing the window, or
+submitting an ordinary WGPU operation. A rejected DRAW leaves earlier
+accepted work intact. If END reports device loss, the guest can replay
+the window from its original framebuffer pixels. Velocity9x negotiates
+resident color on compatible DirectDraw targets and uses END before
+returning the surface to a CPU caller or presenting it through the VGA path.
+
+Run `python native/tests/check.py render_rect bios x64 <work> --virgl`
+with a QEMU build that supports SDL/OpenGL to require virtual GPU execution
+and check color, depth, rejected pixels, pitch padding and WGPU fences.
+Use `--virgl-vga` to require visible VGA output on the same virtual card. The
+primary VirtIO VGA profile passed under BIOS and UEFI on IA-32 and x86-64.
+
+The same payload exposes a separately negotiated WGPU triangle command. It
+draws RGB565 or XRGB8888 triangles with pixel-center coverage. Backends can
+advertise Gouraud shading and interpolated Z16 depth independently. Gouraud
+commands supply RGB888 at each vertex. For RGB565 surfaces, the backend
+interpolates the full colors before quantizing the result. The device validates
+surface spans and publishes the fence after color and depth writes complete.
+The reference backend runs on the host CPU. The NT5 WinVBE Direct3D HAL
+advertises the negotiated features for in-bounds, untextured draws. With depth
+control, the driver supports linear Z16 surfaces, depth clears, all eight
+compare modes and optional depth writes.
+
+The device can also advertise the textured triangle command. It samples one
+RGB565 or XRGB8888 texture using perspective-correct coordinates, nearest
+or bilinear filtering and edge clamp. The sample can replace the diffuse
+color or modulate it. Textured draws can use Z16 and Gouraud shading. WinVBE
+advertises these opaque texture formats when WGPU negotiates support.
+WinVBE advertises repeat addressing when the device supports it. Repeating
+draws accept signed coordinates and preserve tile crossings through
+perspective interpolation. Both axes must use the same address mode.
+The native backend also advertises a separate straight-ARGB8888 texture alpha
+feature. It filters alpha alongside RGB and blends the result over RGB565 or
+XRGB8888. Separate features enable ARGB1555 and ARGB4444 textures and
+repeated UV on both axes, including filtering across the seam. Independently
+negotiated fragment blending supports interpolated vertex alpha, optionally
+multiplied by texture alpha, and multiplicative destination color for
+lightmaps. A separate additive blend feature adds alpha-weighted source
+RGB to the destination with saturation. WinVBE supports source-alpha
+blending over the destination and source-alpha additive blending when the
+device reports those capabilities. WinVBE exposes ARGB8888 textures when
+the device reports texture alpha, plus ARGB1555 and ARGB4444 when it
+also reports packed texture alpha. The combine mode selects vertex alpha,
+texture alpha, or their product before straight-alpha blending. WinVBE
+also exposes the negotiated alpha comparison. The alpha test compares
+against an 8-bit reference before writing color or depth. It can run
+with or without blending.
+
+The optional `--experimental-gen8` payload setting tries the Intel
+Cherryview renderer on IA-32 or x86-64. It searches PCI display functions for
+Intel 22b0 through 22b3 with enabled memory decoding and bus mastering, a
+usable MMIO BAR below 4 GiB, and sufficient GGTT space. On first use of
+each surface format, it verifies a private draw including color, uncovered
+pixels and row padding. A mismatch keeps that surface format on the CPU.
+The renderer handles flat or Gouraud triangles in RGB565 or XRGB8888, with
+affine or perspective textures using edge clamp or repeat and nearest or
+bilinear filtering. The triangle bounding box and the texture may each be
+up to 1024 by 1024 pixels. Private staging uses the actual row width
+rounded to 64 bytes. Constant-depth draws can test against a private Z16
+surface in Tile-Y layout. All comparison modes and read-only depth are
+supported. The adapter copies back color and writable depth after the
+GPU completion marker. At first use for each color format, a private 4x4 draw sequence
+checks color and depth readback for every comparison and for read-only depth.
+A mismatch keeps constant-depth draws in that format on the CPU. With varying
+depth, eligible Gouraud and textured draws use Gen8 shading and the
+portable renderer's integer depth test. Its coverage rules still apply.
+The CPU shades any covered pixel missing from the GPU result. Perspective
+texturing interpolates weighted UV and reciprocal W, then divides before
+sampling. A private first-use image tests point samples and uncovered pixels.
+A mismatch keeps perspective textures on the CPU. For supported blend
+modes, Gen8 shades RGB into a private image and the CPU applies the WGPU
+coverage, Z16, alpha and destination-blend rules. This includes diffuse
+and texture alpha, additive blending and multiplication. Alpha filtering
+and interpolation keep WGPU's integer rounding. Color, depth and texture
+surfaces can share a pitch and occupy disjoint columns of the guest heap.
+The CPU renderer also handles missing hardware and GPU failures. Host
+fixtures cover submission staging and encoded sampler state. QEMU verifies
+the CPU fallback. Pixel equivalence and throughput on physical Cherryview
+remain unqualified.
+
+## Installation from BIOS or UEFI
+
+Build both targets and generate installer media with the guest payload to install.
+
+```sh
+python native/install-image.py work/bare86-installer.img --payload efi/build/native-laptop/dos.pak --installer
+python native/tests/check_install.py bios ia32 work/bare86-installer.img work/test-bios-install
+```
+
+The default installer starts on BIOS with EDD disk services, UEFI IA-32 or
+UEFI x64. With `--installer`, the default `--sector-size auto` packages two
+target layouts on a single USB image. The installer selects the layout that
+matches the destination's logical sector size. A 512e drive reports 512 bytes.
+A native 4Kn drive reports 4096 bytes. The source USB uses 512-byte logical
+sectors.
+
+Use the same image to check a 4Kn installation in QEMU.
+
+```sh
+python native/tests/check_install.py uefi x64 work/bare86-installer.img work/test-4kn-install --controller nvme --sector-size 4096
+```
+
+In QEMU, use a separate disposable target image. Select the listed BIOS drive
+or UEFI device path and press Y to confirm. A new installation needs a writable
+whole disk with enough space, a zeroed installation region and a zeroed last
+sector. The installer writes an unbootable progress marker first, checks the
+image checksum and reads back each write before publishing the MBR. The UEFI
+path flushes the marker, the staged image and the published MBR. BIOS uses EDD
+readback. Disconnect the installer image and boot the installed disk.
+
+If writing stops after the marker was verified, boot the same installer again
+and select the entry marked **resume**. The marker must match the validated
+bundle and target geometry. The installer checks the entire region, skips
+chunks that already match, and rejects sectors containing data outside the
+bundle. The test option `--case resume` injects a QEMU write error and verifies
+a successful retry and cold boot.
+
+The QEMU installer check accepts `--controller nvme` with either UEFI
+architecture. It tests the install and boots the target with fresh UEFI
+variables and the installer media disconnected.
+
+### Update an existing UEFI installation
+
+Build both architectures and generate a separate upgrade image.
+
+```sh
+python native/install-image.py work/bare86-upgrade.img --upgrade
+```
+
+Start that image in UEFI and choose the existing Bare86 EFI partition.
+The updater checks its guest payload and both current Bare86 boot files.
+It stages and verifies both replacement files before activating them and
+keeps the previous files as B86IA32.BAK and B86X64.BAK. If interrupted after
+the previous file was moved aside, start the same upgrade image and choose
+the entry marked **resume**. A matching journal permits it to finish the
+rename.
+
+To restore the previous pair, boot the same upgrade image and choose the
+Bare86 partition marked **rollback available**. Press **R**, then **Y**.
+The installer verifies and stages both archived files before restoring them.
+It preserves the installed guest payload and archives the pair it replaces.
+If rollback is interrupted, start the same upgrade image, select **resume**
+and press **R**, then **Y** to finish the rollback. You can apply the update
+again with **Y** once rollback is complete.
+
+### Update an existing BIOS installation
+
+Build both architectures and create a separate BIOS update image.
+
+```sh
+python native/install-image.py work/bare86-bios-upgrade.img --bios-upgrade
+```
+
+Boot the update media in BIOS mode. Select the Bare86 target disk, press **U**
+to stage both runtimes supported by that installation, then press **Y** to
+confirm. The updater requires a 512-byte EDD target and free unpartitioned
+space after its last partition. It preserves the original guest payload and
+changes the boot sector only after verifying the complete staged slot.
+
+If staging is interrupted, boot the same update media and confirm **U** again
+to resume. The original boot remains active until the new slot is published.
+Choose **R** and confirm **Y** to restore the previous verified bootstrap.
+Remove the update media before rebooting into Bare86.
+
+### Update an offline BIOS disk image
+
+Build both architectures and disconnect the disk image from QEMU.
+
+```sh
+python native/bios-upgrade.py work/bare86-test.img
+```
+
+The BIOS image updater requires a regular 512-byte-sector Bare86 MBR image and
+free unpartitioned space after its last partition. It preserves the original
+partitions and guest payload, and writes the new BIOS runtimes, a copy of the
+payload and the previous bootstrap in that free space. The stage-only command
+keeps the previous runtime active. Repeat with the same build to resume an
+interrupted staging write and activate it after readback. Rollback restores
+the preceding bootstrap. Each different update stages a separate copy.
+The relocated BIOS loader requires EDD.
+
+## Graphics performance measurements
+
+For GPU comparisons, report completed presentations divided by measured wall
+time. Prefer the guest application counter, a completed display-driver flip,
+or a Voodoo2 buffer change, as appropriate to the workload. Record the scene,
+resolution, renderer that actually ran, core and thread layout, and test
+duration. A menu-only run samples the menu with no race launch. Keep load and
+menu-transition times as separate results.
+
+If only QEMU screen captures are available, `tests/measure_scanout.py` samples
+a guest viewport through QMP. It reports a lower bound for visible frame
+changes, including capture cadence. Use the same `--capture-hz` limit in each
+comparison and record the achieved cadence. QMP captures can slow
+rendering, so collect renderer counters in a separate window without
+captures. Identical presentations and frames between samples are invisible
+to this method. A CPU fallback in QEMU is a software baseline. Measure
+hardware acceleration on a qualified GPU.
+
+For the Windows 98 Direct3D HAL baseline, use the Velocity9x
+[/fps probe](../drivers/windows9x/velocity9x/README.md#completed-presentations).
+Report completed flips per second using the host monotonic interval in addition
+to the guest-clock result. Record the guest video memory, WGPU workspace size
+and whether the payload requested GPU acceleration. A hardware result needs
+evidence of completed GPU rendering within the timed workload. Record the
+share of draws completed by the GPU and by CPU fallback when the counters
+are available.
+
+Use four cores with one thread per core for the routine NFS menu check.
+Sample the same stable 640x480 menu before launching a race, with 64 MiB WGPU
+and 8 MiB VGA. Report the visible-change rate and the sample rate when the game
+does not expose a completed-presentation counter. Compare the same scene,
+settings and measurement window across builds.
+
+## Bare86 driver CD
+
+On Windows, install Python with pycdlib and Open Watcom v2, and set
+`WATCOM` to the Open Watcom directory. PowerShell and Git must be on PATH.
+Run from the repository root with a new output filename.
+
+```powershell
+python native/driver-cd.py work/bare86-drivers.iso
+```
+
+The CD contains the DOS USB and PS/2 mouse drivers and the Windows 98
+Velocity9x display package with the Bare86 WGPU HAL. The build verifies
+the DOS ISO 9660 and Windows Joliet views. Use `--nt-media` with an
+NT5 driver ISO from `tools/installer/make_nt5_package.py` to include
+the Windows 2000/XP x86 package and its source.
+
+Attach the ISO to a payload built with `--atapi-cd`. In QEMU, pass the
+ISO to `native/smoke.py --cd`. After booting the guest OS, open the CD's
+`README.TXT` before installing the relevant driver.
+
+In Windows 98, start with the standard PCI VGA adapter active. In Device
+Manager, update the display adapter, choose Have Disk and select the
+`VELOCITY` directory on the CD. Select Velocity9x VBE-generic display
+for the Bare86 virtual adapter. Restart Windows, then choose High Color
+(16 bit) for Direct3D. The Bare86 payload must have WGPU enabled for
+acceleration. When testing with a RAM disk overlay, keep Bare86 running
+during the guest restart so Windows can use the installation it just wrote.
+
+For the Windows 2000/XP x86 package, open an Administrator command prompt
+in the CD's `NT5` directory. Run `NTINST.EXE --install` for the WGPU bridge
+and `NTINST.EXE --display` for the display driver. Restart Windows after
+both installations. The new display driver registers the OpenGL ICD.
+`NT5/README.TXT` describes driver selection and VGA recovery.
+
+
+## QEMU checks
+
+Build a single local image for legacy BIOS and both UEFI architectures with
+`install-image.py`. Under BIOS, it selects the x86-64 runtime when the
+processor supports long mode and uses the IA-32 runtime otherwise. The EFI
+System Partition contains both UEFI loaders. To build with one BIOS runtime
+only, pass `--bios-arch ia32` or `--bios-arch x64`. This builds a new file on the
+development machine and provides the boot media layout for the installer.
+
+```sh
+python native/install-image.py work/bare86.img --payload efi/build/native-laptop/dos.pak
+python native/smoke.py bios ia32 work/check-bios --boot-image work/bare86.img
+python native/smoke.py uefi x64 work/check-uefi --boot-image work/bare86.img
+```
+
+```sh
+python native/smoke.py bios ia32 work/bios32 --payload efi/build/native-laptop/dos.pak
+python native/smoke.py uefi x64 work/uefi-smt --payload efi/build/native-laptop/dos.pak \
+    --cpu max,vendor=GenuineIntel --smp 4,sockets=1,cores=2,threads=2 \
+    --expect "Bare86: display on APIC 2"
+```
+
+For a readiness-only check, add `--ready-exit`. The test captures the screen and exits once the required serial messages and any `--expect` markers arrive. `--seconds` is the timeout in this mode. Logs and captures remain in the test directory, and generated media is cleared. Set `BARE86_KEEP_TEST_IMAGES=1` to retain media for diagnosis.
+
+The IA-32 BIOS check defaults to a Pentium III CPU model. The IA-32 UEFI check uses IA-32 OVMF. The script creates a new working directory with the virtual boot disk, serial log and framebuffer capture. Use `--companion` and `--games` with regular raw image files to exercise the companion path. QEMU opens each as a backing file of a disposable overlay.
+
+Bare86 detects CPU topology through ACPI and CPUID and starts eligible application processors with INIT/SIPI. An active host audio output gets the first available separate physical core. The display worker gets a different core when available. If HDA starts after boot, it can take a spare physical core while the existing display worker continues. Where all physical cores already have roles, the bootstrap processor handles the new audio output. The bootstrap processor runs the guest, handles input and produces PCM for the output worker. The HDA worker has three staged periods at 48 kHz, providing up to 32 ms of mixed samples while the bootstrap processor is busy. If this queue briefly empties, the worker can wait to refill a retired period within the controller FIFO and period safety margin. The controller's DMA position buffer tells the audio worker when to sample the link-position register. Each refill uses a live link position. The bootstrap processor checks progress and the worker returns to register polling if the position buffer fails to advance. It also runs any role that has no dedicated core. SMT siblings and surplus CPUs stay parked when there is no independent worker for them.
+
+The start screen uses `native/assets/bare86-splash.png` after firmware handoff on linear framebuffers. Run `python native/assets/convert.py` with Pillow to regenerate the embedded pixel data and pass `--capture-splash` to `smoke.py` to capture the screen.
+
+The native runtime supports linear GOP or VBE video, legacy BIOS VGA text fallback and polled PS/2 input. When firmware supplies monitor EDID through UEFI GOP or BIOS VBE/DDC, Bare86 validates and exposes it to the guest VGA BIOS. The guest reads the base block and up to one valid extension. The startup output is selected by firmware. See [hardware and guest compatibility](hardware.md) for device coverage and qualification. The host framebuffer supports both 32-bit RGB/BGR and packed RGB565/BGR565. BIOS VBE prefers 1024x768 and 32-bit color when available at that resolution. UEFI GOP accepts matching packed pixel masks.
+
+Use the payload option `--native-display-mode` to try an 800x600 host mode after firmware handoff on QEMU Standard VGA. Use a guest desktop resolution of 800x600 or smaller to fit this host mode. Bare86 keeps the firmware mode when the backend cannot be selected, and restores it if the programmed mode fails register readback. On mobile Intel 945GM/GME/GSE graphics, this option reports the VGA and LVDS routes recorded by firmware over serial. For exclusive analog VGA on either pipe it can set 800x600 at the VESA 60 Hz nominal timing. It requires the monitor to advertise that mode over DDC and the sole active linear BGRX plane to feed that pipe and match the firmware framebuffer address, pitch and dimensions. Framebuffer compression and the panel fitter must be inactive. It checks the programmed registers and a frame transition before enabling the DAC, and verifies restoration if programming fails. On a verified LVDS-only route it can center an 800x600 image with the panel-native signal. The active pipe must match the EDID or VBT timing and use a full-screen linear BGRX plane B with the panel fitter off. The change is armed and checked at vertical blank, with the original plane window restored if verification fails. Panel clocks, timings and power remain under firmware configuration. The report includes the display pipe, source size, transmitted active area and panel fitter state. Active VGA denotes an enabled signal path. Bare86 also tries VGA DDC when the monitor bus is idle. If firmware EDID is missing or invalid, a valid VGA EDID can reach the guest when VGA is the sole enabled output and its source geometry matches the firmware framebuffer. A stable powered LVDS panel can provide a preferred detailed timing over the default panel DDC bus. Its EDID can reach the guest for a matching LVDS-only route if firmware EDID is missing. When panel EDID has no usable digital preferred timing, the display probe can compare the current panel timing against a validated firmware Video BIOS Table (VBT). The loaders check the Intel ACPI OpRegion, with a matching legacy video ROM fallback under BIOS. The report compares active area, total timing, sync intervals and the nominal pixel clock. It decodes supported fixed and VBT-described spread-spectrum reference clocks using the selected pipe B divisor and validates sync against the programmed blanking interval. VBT timing stays host-side.
+
+With `--display-audio`, supported Intel Skylake, Kaby Lake, Amber Lake,
+Coffee Lake, Whiskey Lake and Comet Lake display controllers can identify
+the firmware scanout's current external HDMI, DVI or single-stream
+DisplayPort link. Bare86 matches the live primary plane to the framebuffer.
+A laptop panel on an independent pipe can stay active. When the external
+link is identified, HDA also checks that the sink's ELD matches its link
+type. A supported Intel display codec on the chipset HDA controller routes
+DDI B, C and D to their respective codec pins. For these codecs, Bare86
+requests all display pins and converters before scanning the widget tree,
+preserving the codec's other settings. Stereo PCM follows the live
+connector even when another monitor has the same ELD or the firmware EDID
+describes the previously selected monitor. Other codecs and routes use the
+ELD-based selection. Digital sound waits while a known link is idle or DisplayPort trains,
+and stays muted on DVI. For an external DisplayPort with an unambiguous
+VBT AUX mapping, Bare86 polls the sink's DPCD revision. After a successful
+reply, two timeouts or negative replies mute digital sound until the sink
+answers again. Bare86 also compares the sink's configured lane count
+with the selected transcoder and, when the DPLL is identified and locked,
+checks the port's configured width and rate. It checks clock recovery, equalization,
+symbol lock and interlane alignment. Two confirmed lane faults mute
+digital sound. A trained status restores it. Busy channels, deferred
+replies and incomplete lane reports preserve the current state.
+At guest startup, an active external DisplayPort with a verified
+AUX channel can supply the guest EDID over I2C-over-AUX. On supported
+Intel Core graphics with a Sunrise Point or Cannon Point compatible
+chipset, an active external HDMI on DDI B through D can supply EDID over
+the south display GPIO bank when the firmware table identifies a unique
+DDC bus. Bare86 skips an active GMBUS transaction and restores the
+previous bus selection after a read. Both paths validate
+the base block and reads the first extension when advertised. If the
+extension cannot be verified, Bare86 publishes the base block alone.
+If the base block cannot be verified or the route changes during the
+read, the existing firmware EDID path remains available. Bare86 reads
+the display state and leaves mode programming and DisplayPort training
+to firmware.
+
+The DisplayPort training module implements fixed-rate SST recovery with
+bounded clock recovery and equalization. A GPU backend must quiesce the
+exclusive output and supply source control and bounded AUX transfers.
+The receiver revision selects the clock-recovery retry limit. Earlier
+receivers can continue past ten attempts while their voltage requests
+change, and five failed polls at the same voltage stop either path.
+The module verifies normal signalling before resuming the output and
+verifies restoration of the saved receiver settings when recovery fails.
+The Intel Gen9 source operations handle an already quiesced external
+DDI B through D at RBR, HBR or HBR2. They verify the locked clock and use
+initialized firmware signal level entries within the saved boost class.
+QEMU EFI fixtures exercise these operations with models of the GPU
+registers and receiver. With `--native-display-mode`, the runtime tries
+recovery once after two confirmed lane faults on a supported direct SST
+output. A fresh trained report or a confirmed disconnect rearms it.
+Bare86 checks for a single active primary plane without a cursor,
+scaler or framebuffer compression, saves its
+configuration, and waits for a frame before stopping the pipe and
+transcoder. It restores the configuration after training or rollback.
+If restoration cannot be verified, Bare86 disables further automatic
+attempts on that port.
+
+On Radeon Tonga and Fiji (DCE10) and Polaris 10, 11 and 12 (DCE11),
+Bare86 can follow the firmware framebuffer
+through the active graphics plane, CRTC and digital encoders to the
+selected HDMI or single-stream DisplayPort output. It requires a unique
+route with a matching linear surface, pitch, dimensions and byte order.
+The existing digital audio path still checks the sink's ELD and now
+selects the GPU's sibling PCI audio function on this route. DVI and
+DisplayPort MST stay silent. The reader uses firmware-configured scanout.
+When the firmware provides an ATOM video BIOS for the selected PCI device,
+Bare86 uses the active encoder's hot-plug line to identify its HDMI or
+DisplayPort connector and read the connector's DDC descriptor. Bare86 checks
+UEFI PCI I/O and ACPI VFCT, with a matching PCI subsystem required for the
+legacy BIOS shadow ROM. For HDMI, a matching ATOM GPIO-I2C assignment
+allows Bare86 to read EDID over an idle DCE10 DDC pad. It restores the
+firmware's GPIO settings after the read. DisplayPort SST uses AUX when the
+DDC pad is already in AUX mode and the enabled AUX engine and digital
+encoder agree on the hot-plug line. Bare86 checks the receiver over DPCD
+and reads its EDID using I2C over AUX. Both paths use the firmware EDID if
+the live read fails. Supported Radeon HDA codecs report the link, monitor
+identity and stereo PCM capabilities through AMD codec commands. Bare86
+matches the EDID identity when available and requires a unique eligible
+pin on the GPU's audio function. A live HDMI or DisplayPort audio formatter
+can identify the exact pin even when monitors report the same identity.
+Bare86 mutes an invalid selector or a pin shared by more than one active
+formatter. On mapped Radeon DisplayPort outputs,
+Bare86 also checks source training and the receiver's lane status. A
+confirmed link fault mutes audio until the receiver reports aligned lanes.
+On a mapped DisplayPort route, Bare86 can initialize the audio timestamps
+and enable stereo transmission through a qualified HDA pin. It uses
+firmware audio clocks when available. If DTO1 is unused, Bare86 can
+initialize it on Tonga and Fiji from the ATOM GPU PLL frequency and the live DP reference
+divider when spread spectrum is absent and no other output uses the audio
+clock. A mapped 8-bit HDMI route uses a qualified DTO0 pixel clock to
+set 48 kHz audio clock regeneration and start stereo packets. If DTO0
+is unused, Bare86 can measure the active fixed-timing progressive CRTC
+against the host clock over two intervals and initialize the audio
+clock. It waits for the measurements to agree and checks the clock
+while playback is active. The formatter and clock are released on
+mode or ownership changes. Bare86 restores the settings it owns when
+playback stops.
+
+The device fixtures boot disposable guest media in QEMU:
+
+```sh
+python native/tests/check.py optical bios ia32 work/test-optical
+python native/tests/check.py vbe uefi x64 work/test-vbe
+python native/tests/check.py edid bios ia32 work/test-edid
+python native/tests/check.py voodoo2 uefi x64 work/test-voodoo2
+python native/tests/check.py speaker uefi x64 work/test-speaker
+python native/tests/check.py sb16 bios ia32 work/test-sb16 --audio-model ac97
+python native/tests/check_hda_display.py x64 work/test-display-audio
+python native/tests/check.py ethernet uefi x64 work/test-ethernet
+python native/tests/check.py acpi bios ia32 work/test-acpi
+python native/tests/check.py ata_dma uefi x64 work/test-guest-ata-dma
+python native/tests/check.py usb_keyboard uefi x64 work/test-usb-keyboard
+python native/tests/check.py usb_mouse bios ia32 work/test-usb-mouse
+python native/tests/check.py usb_mouse bios ia32 work/test-usb-mouse-hotplug --mouse-hotplug --xhci-model nec-usb-xhci
+python native/tests/check.py usb_mouse bios ia32 work/test-uhci-mouse --mouse-hotplug --uhci-model piix3-usb-uhci
+python native/tests/check.py usb_hotplug bios ia32 work/test-uhci-hub-input --uhci-model piix3-usb-uhci --uhci-input-hubs 2
+python native/tests/check.py storage uefi x64 work/test-uhci-hub-disk --uhci-model piix4-usb-uhci --uhci-input-hubs 2 --storage-model usb --usb-keyboard-with-storage
+python native/tests/check.py usb_mouse uefi x64 work/test-uhci-split --uhci-split --uhci-model piix4-usb-uhci
+python native/tests/check.py usb_mouse uefi x64 work/test-mixed-usb --mixed-usb-input uhci-keyboard
+python native/tests/check.py usb_hotplug bios ia32 work/test-ohci-keyboard --ohci
+python native/tests/check_settings.py bios ia32 work/test-settings --settings-index 3
+python native/tests/check_settings.py bios x64 work/test-settings-wgpu --wgpu
+python native/tests/check_settings.py bios ia32 work/test-settings-ahci --settings-controller ahci --with-ahci-guest
+python native/tests/check.py usb_mouse uefi x64 work/test-ohci-mouse --ohci --mouse-hotplug
+python native/tests/check.py usb_hotplug uefi ia32 work/test-xhci-hubs --xhci-hubs 4
+python native/tests/check.py storage bios x64 work/test-xhci-hub-disk --storage-model usb --xhci-hubs 2 --usb-keyboard-with-storage
+python native/tests/check.py storage bios ia32 work/test-ehci-companion --storage-model usb --ehci-model ich9-usb-ehci1 --ehci-companion
+python native/tests/check.py storage bios ia32 work/test-ahci --storage-model ahci
+python native/tests/check.py storage uefi x64 work/test-nvme --storage-model nvme --nvme-block-size 4096
+python native/tests/check.py storage uefi x64 work/test-usb-disk --storage-model usb --usb-keyboard-with-storage
+python native/tests/check.py storage bios ia32 work/test-ehci-disk --storage-model usb --ehci-model usb-ehci
+python native/tests/check.py storage bios ia32 work/test-high-lba --storage-model ahci --large-disk
+```
+
+## Laptop power
+
+Bare86 uses the same firmware on desktops and notebooks. It detects battery,
+AC adapter and lid facilities in the host ACPI namespace at startup and shows
+**Laptop power** in Disk Manager when these facilities are present. An ACPI
+guest on a notebook can see battery, power source and lid transitions. Desktop
+guests receive the standard ACPI tables. Unavailable readings
+are reported as unknown.
+
+Bare86 supports port-mapped and firmware-reserved memory-mapped embedded
+controllers. For devices marked as shared, Bare86 uses the firmware global lock
+when it can validate the FACS and PM1 registers. Closing the lid can dim an
+identified ACPI video panel or the verified Intel mobile 945 LVDS scanout,
+and reopening restores the previous brightness.
+
+On a supported host, **Laptop power** also offers **Enter — Suspend host**.
+Press **L** in the same panel to enable or disable sleep on lid close for the
+current session. It starts off. A reopen followed by a close is required for
+another lid-triggered sleep. Power or a firmware-supported wake source resumes
+the same guest.
+
+The current host S3 implementation requires validated legacy ACPI wake
+registers, a reserved wake page, and the software guest CPU. On QEMU Bochs
+Standard VGA it restores the active linear framebuffer mode, including native
+800x600. With native display enabled, a verified Intel 945 LVDS-only panel can
+resume if firmware preserves the graphics aperture mapping, panel power, and
+pipe timing. Bare86 checks the live scanout after firmware wake and restores
+the centered 800x600 plane at vertical blank if firmware reverted it to
+full-screen. Intel 945 reset and physical-panel qualification remain open.
+Host S3 restores supported AHCI,
+NVMe, xHCI, direct high-speed EHCI mass storage, OHCI and UHCI Bulk-Only
+storage and boot HID, and analog audio I/O. USB qualification includes an
+EHCI disk alongside a UHCI companion keyboard and a full-speed disk behind
+a hub routed to UHCI. The supported Ethernet path covers Intel 82540EM,
+82544GC and 82545EM on PCI, 82574L and 82576 on PCI Express, Realtek
+RTL8139 in legacy and C+ modes, and RTL8111/RTL8168 B, G40, G42 and H46.
+The guest NE2000 state survives wake while the host
+adapter restores its DMA rings. QEMU verifies traffic before and after each
+wake and link recovery after a virtual disconnect. Other active DMA paths, hardware guest CPUs,
+other native display controllers and graphics acceleration profiles remain outside the current
+S3 eligibility checks. Optional guarded TSC timing can run before suspend.
+After wake the host clock resumes from its retained time using the PIT. QEMU verifies the menu and
+lid policy across BIOS and UEFI. Physical suspend/resume remains unqualified.

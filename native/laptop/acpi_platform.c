@@ -1,0 +1,264 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Bootstrap-CPU callbacks for the polled laptop ACPI prototype. */
+#include "acpi_platform.h"
+#include "pci_host.h"
+#include "x86.h"
+#include <stdlib.h>
+#include <uacpi/kernel_api.h>
+#include <uacpi/uacpi.h>
+
+typedef struct {
+    uint16_t base;
+    unsigned size;
+} IoRange;
+
+/* Accessed only by the bootstrap CPU. No SCI or ACPI worker threads yet. */
+static const BareBoot *platform_boot;
+
+bool bare_laptop_acpi_load(const BareBoot *boot)
+{
+    if (!boot->rsdp || platform_boot)
+        return false;
+    platform_boot = boot;
+    if (uacpi_initialize(UACPI_FLAG_NO_ACPI_MODE | UACPI_FLAG_BAD_CSUM_FATAL) == UACPI_STATUS_OK) {
+        bare_laptop_acpi_prepare_global_lock(boot);
+        if (uacpi_namespace_load() == UACPI_STATUS_OK)
+            return true;
+    }
+    uacpi_state_reset();
+    platform_boot = NULL;
+    return false;
+}
+
+uacpi_status uacpi_kernel_get_rsdp(uacpi_phys_addr *address)
+{
+    if (!platform_boot)
+        return UACPI_STATUS_NOT_FOUND;
+    *address = platform_boot->rsdp;
+    return UACPI_STATUS_OK;
+}
+
+void *uacpi_kernel_map(uacpi_phys_addr address, uacpi_size size)
+{
+    if (!platform_boot || !size || address < 0x400 || address > UINT32_MAX || size - 1 > UINT32_MAX - address)
+        return UACPI_MAP_FAILED;
+    if (platform_boot->firmware == BARE_BIOS && address == platform_boot->rsdp && size <= 36)
+        return (void *)(uintptr_t)address;
+    for (unsigned i = 0; i < platform_boot->range_count; ++i) {
+        const BareSpan span = platform_boot->ranges[i].span;
+        if (address >= span.base && address - span.base < span.size && size <= span.size - (address - span.base))
+            return (void *)(uintptr_t)address;
+    }
+    return UACPI_MAP_FAILED;
+}
+
+void uacpi_kernel_unmap(void *address, uacpi_size size)
+{
+    (void)address;
+    (void)size;
+}
+
+void uacpi_kernel_log(uacpi_log_level level, const uacpi_char *line)
+{
+    if (level <= UACPI_LOG_WARN)
+        bare_serial(line);
+}
+
+void *uacpi_kernel_alloc(uacpi_size size)
+{
+    return malloc(size);
+}
+
+void uacpi_kernel_free(void *memory)
+{
+    free(memory);
+}
+
+uacpi_u64 uacpi_kernel_get_nanoseconds_since_boot(void)
+{
+    return bare_time_us() * 1000;
+}
+
+static void stall(uint64_t usec)
+{
+    const uint64_t start = bare_time_us();
+    while (bare_time_us() - start < usec)
+        cpu_pause();
+}
+
+void uacpi_kernel_stall(uacpi_u8 usec)
+{
+    stall(usec);
+}
+
+void uacpi_kernel_sleep(uacpi_u64 msec)
+{
+    stall(msec * 1000);
+}
+
+uacpi_handle uacpi_kernel_create_semaphore(uacpi_u32 initial_units)
+{
+    uacpi_u32 *units = malloc(sizeof(*units));
+    if (units)
+        *units = initial_units;
+    return units;
+}
+
+void uacpi_kernel_free_semaphore(uacpi_handle handle)
+{
+    free(handle);
+}
+
+uacpi_status uacpi_kernel_wait_for_semaphore(uacpi_handle handle, uacpi_u16 timeout)
+{
+    uacpi_u32 *units = handle;
+    if (*units) {
+        --*units;
+        return UACPI_STATUS_OK;
+    }
+    if (timeout == UINT16_MAX)
+        return UACPI_STATUS_INTERNAL_ERROR;
+    stall((uint32_t)timeout * 1000);
+    return UACPI_STATUS_TIMEOUT;
+}
+
+void uacpi_kernel_signal_semaphore(uacpi_handle handle)
+{
+    uacpi_u32 *units = handle;
+    if (*units != UINT32_MAX)
+        ++*units;
+}
+
+uacpi_thread_id uacpi_kernel_get_thread_id(void)
+{
+    return (uacpi_thread_id)(uintptr_t)1;
+}
+
+uacpi_interrupt_state uacpi_kernel_disable_interrupts(void)
+{
+    uintptr_t flags;
+#ifdef __x86_64__
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+#else
+    __asm__ volatile ("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
+#endif
+    return flags;
+}
+
+void uacpi_kernel_restore_interrupts(uacpi_interrupt_state flags)
+{
+    if (flags & (1u << 9))
+        __asm__ volatile ("sti" ::: "memory");
+}
+
+uacpi_handle uacpi_kernel_create_spinlock(void)
+{
+    /* With one ACPI thread and no interrupt handlers, IRQ masking suffices. */
+    return (uacpi_handle)(uintptr_t)1;
+}
+
+void uacpi_kernel_free_spinlock(uacpi_handle lock) { (void)lock; }
+
+uacpi_cpu_flags uacpi_kernel_lock_spinlock(uacpi_handle lock)
+{
+    (void)lock;
+    return uacpi_kernel_disable_interrupts();
+}
+
+void uacpi_kernel_unlock_spinlock(uacpi_handle lock, uacpi_cpu_flags flags)
+{
+    (void)lock;
+    uacpi_kernel_restore_interrupts(flags);
+}
+
+uacpi_handle uacpi_kernel_create_work_item(void) { return (uacpi_handle)(uintptr_t)1; }
+void uacpi_kernel_free_work_item(uacpi_handle item) { (void)item; }
+
+void uacpi_kernel_schedule_work(uacpi_work_type type, uacpi_handle item,
+                                uacpi_work_handler handler, uacpi_handle context)
+{
+    (void)type;
+    (void)item;
+    handler(context);
+}
+
+uacpi_status uacpi_kernel_wait_for_work_completion(void) { return UACPI_STATUS_OK; }
+
+uacpi_status uacpi_kernel_handle_firmware_request(uacpi_firmware_request *request)
+{
+    if (request->type == UACPI_FIRMWARE_REQUEST_TYPE_BREAKPOINT)
+        return UACPI_STATUS_OK;
+    bare_serial("Bare86: ACPI firmware reported a fatal request\n");
+    return UACPI_STATUS_INTERNAL_ERROR;
+}
+
+uacpi_status uacpi_kernel_io_map(uacpi_io_addr base, uacpi_size size, uacpi_handle *handle)
+{
+    if (!size || base > UINT16_MAX || size - 1 > UINT16_MAX - base)
+        return UACPI_STATUS_INVALID_ARGUMENT;
+    IoRange *range = malloc(sizeof(*range));
+    if (!range)
+        return UACPI_STATUS_OUT_OF_MEMORY;
+    *range = (IoRange){(uint16_t)base, (unsigned)size};
+    *handle = range;
+    return UACPI_STATUS_OK;
+}
+
+void uacpi_kernel_io_unmap(uacpi_handle handle) { free(handle); }
+
+uacpi_status uacpi_kernel_pci_device_open(uacpi_pci_address device, uacpi_handle *handle)
+{
+    if (device.segment || device.device >= 32 || device.function >= 8)
+        return UACPI_STATUS_NOT_FOUND;
+    uint32_t address = 0x80000000u | ((uint32_t)device.bus << 16) |
+                       ((uint32_t)device.device << 11) | ((uint32_t)device.function << 8);
+    if ((uint16_t)bare_pci_read((BarePci){address}, 0) == UINT16_MAX)
+        return UACPI_STATUS_NOT_FOUND;
+    *handle = (uacpi_handle)(uintptr_t)address;
+    return UACPI_STATUS_OK;
+}
+
+void uacpi_kernel_pci_device_close(uacpi_handle handle) { (void)handle; }
+
+static bool fits(uacpi_size offset, unsigned size, unsigned width)
+{
+    return offset < size && width <= size - offset;
+}
+
+#define WIDTH_ACCESS(bits, type, input, output) \
+uacpi_status uacpi_kernel_io_read##bits(uacpi_handle handle, uacpi_size offset, type *value) \
+{ \
+    const IoRange *range = handle; \
+    if (!fits(offset, range->size, sizeof(type))) \
+        return UACPI_STATUS_INVALID_ARGUMENT; \
+    *value = input(range->base + offset); \
+    return UACPI_STATUS_OK; \
+} \
+uacpi_status uacpi_kernel_io_write##bits(uacpi_handle handle, uacpi_size offset, type value) \
+{ \
+    const IoRange *range = handle; \
+    if (!fits(offset, range->size, sizeof(type))) \
+        return UACPI_STATUS_INVALID_ARGUMENT; \
+    output(range->base + offset, value); \
+    return UACPI_STATUS_OK; \
+} \
+uacpi_status uacpi_kernel_pci_read##bits(uacpi_handle handle, uacpi_size offset, type *value) \
+{ \
+    if (!fits(offset, 256, sizeof(type)) || offset % sizeof(type)) \
+        return UACPI_STATUS_INVALID_ARGUMENT; \
+    out32(0xcf8, (uint32_t)(uintptr_t)handle | (offset & 0xfc)); \
+    *value = input(0xcfc + (offset & 3)); \
+    return UACPI_STATUS_OK; \
+} \
+uacpi_status uacpi_kernel_pci_write##bits(uacpi_handle handle, uacpi_size offset, type value) \
+{ \
+    if (!fits(offset, 256, sizeof(type)) || offset % sizeof(type)) \
+        return UACPI_STATUS_INVALID_ARGUMENT; \
+    out32(0xcf8, (uint32_t)(uintptr_t)handle | (offset & 0xfc)); \
+    output(0xcfc + (offset & 3), value); \
+    return UACPI_STATUS_OK; \
+}
+
+WIDTH_ACCESS(8, uacpi_u8, in8, out8)
+WIDTH_ACCESS(16, uacpi_u16, in16, out16)
+WIDTH_ACCESS(32, uacpi_u32, in32, out32)

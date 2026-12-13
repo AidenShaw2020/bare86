@@ -1,0 +1,18 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef BARE86_MEDIA_H
+#define BARE86_MEDIA_H
+
+#include "boot.h"
+
+enum { BARE_MEDIA_PRIMARY, BARE_MEDIA_SECONDARY, BARE_MEDIA_OPTICAL, BARE_MEDIA_USB_FLOPPY, BARE_MEDIA_FDC_FLOPPY, BARE_MEDIA_COUNT };
+
+bool bare_media_init(const BareBoot *boot);
+bool bare_s3_pata_disks_suspend(void);
+bool bare_s3_pata_disks_resume(void);
+void bare_s3_pata_optical_suspend(void);
+void bare_s3_pata_optical_resume(void);
+const char *bare_media_name(unsigned slot);
+bool bare_media_floppy(void);
+const char *bare_media_floppy_name(void);
+
+#endif

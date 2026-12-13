@@ -1,0 +1,1285 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "framebuffer.h"
+#include "display.h"
+#include "render_gen8.h"
+#include "render_universal.h"
+#include "render_virgl.h"
+#include "gpu3d.h"
+#include "render.h"
+#include "acpi.h"
+#include "config_save.h"
+#include "cpu_profile.h"
+#include "edid.h"
+#include "ehci.h"
+#include "ethernet.h"
+#include "hid_keymap.h"
+#include "host_audio.h"
+#include "ide.h"
+#include "x86.h"
+#include "x86_translate.h"
+#include "media.h"
+#include "floppy_host.h"
+#include "laptop/service.h"
+#include "laptop/suspend.h"
+#include "ohci.h"
+#include "osd.h"
+#include "payload.h"
+#include "pc.h"
+#include "settingsui.h"
+#include "settings.h"
+#include "smp.h"
+#include "storage_pci.h"
+#include "svm.h"
+#include "vmx_guest.h"
+#include "uikeys.h"
+#include "uhci.h"
+#include "xhci.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum {
+    SURFACE_WIDTH = 1024, SURFACE_HEIGHT = 768,
+    VOODOO_FRAME_PIXELS = 1920 * 1200,
+    PCM_CLOCK_GRACE_US = 100000
+};
+static uint32_t surface[SURFACE_WIDTH * SURFACE_HEIGHT];
+static uint32_t *voodoo_frame;
+static Voodoo2State *voodoo_helper;
+static bool voodoo_helper_worked;
+static int surface_width = SURFACE_WIDTH;
+static int surface_height = SURFACE_HEIGHT;
+static BareSpan rom;
+static BareSpan video_rom;
+bool g_bare_vga_worker;
+static bool guest_paused;
+static bool guest_powered_off;
+static uint64_t pause_started, paused_time;
+static uint64_t paced_host_origin, paced_guest_eighths;
+static bool paced_clock, paced_wall_rate;
+
+enum {
+    MENU_RESUME, MENU_RESET, MENU_FLOPPY, MENU_CD,
+    MENU_BOOT_FLOPPY, MENU_BOOT_DISK, MENU_BOOT_CD, MENU_POWER, MENU_ROWS, MENU_SETTINGS
+};
+static unsigned menu_row;
+static uint16_t next_boot_order;
+static uint32_t *menu_surface;
+static const BareFramebuffer *menu_framebuffer;
+static const char *menu_status;
+
+void wyse_log_write(const char *text, size_t size)
+{
+    char line[129];
+    while (size) {
+        size_t part = size < sizeof(line) - 1 ? size : sizeof(line) - 1;
+        memcpy(line, text, part);
+        line[part] = 0;
+        bare_serial(line);
+        size -= part;
+        text += part;
+    }
+}
+
+_Noreturn void wyse_fatal(const char *message)
+{
+    bare_serial("Bare86 fatal: ");
+    bare_serial(message);
+    bare_serial("\n");
+    bare_halt();
+}
+
+static bool guest_clock_lock;
+
+static void guest_clock_acquire(void)
+{
+    while (__atomic_test_and_set(&guest_clock_lock, __ATOMIC_ACQUIRE))
+        cpu_pause();
+}
+
+static void guest_clock_release(void)
+{
+    __atomic_clear(&guest_clock_lock, __ATOMIC_RELEASE);
+}
+
+uint64_t time_us_64(void)
+{
+    guest_clock_acquire();
+    const uint64_t elapsed = (guest_paused ? pause_started : bare_time_us()) - paused_time;
+    uint64_t result = elapsed;
+    if (paced_clock && elapsed >= paced_host_origin) {
+        const uint64_t delta = elapsed - paced_host_origin;
+        result = (paced_guest_eighths + (paced_wall_rate ? delta << 3 : delta)) >> 3;
+    }
+    guest_clock_release();
+    return result;
+}
+
+uint32_t time_us_32(void) { return (uint32_t)time_us_64(); }
+uint32_t get_uticks(void) { return time_us_32(); }
+int get_core_num(void) { return (int)bare_cpu_slot(); }
+uint32_t get_uticks_fast(void) { return get_uticks(); }
+
+/* The optional 3D accelerator uses its portable renderer on Bare86. */
+void *voodoo2_platform_alloc_exec(size_t size) { (void)size; return NULL; }
+void voodoo2_platform_free_exec(void *pointer, size_t size) { (void)pointer; (void)size; }
+
+void sleep_us(uint32_t us)
+{
+    uint64_t deadline = bare_time_us() + us;
+    while (bare_time_us() < deadline)
+        cpu_pause();
+}
+
+void sleep_ms(uint32_t ms)
+{
+    while (ms--)
+        sleep_us(1000);
+}
+
+void wyse_udelay(uint32_t us) { sleep_us(us); }
+int32_t __fast_mul(int32_t a, int32_t b) { return (int32_t)((int64_t)a * b); }
+
+uint64_t wyse_epoch_seconds(void)
+{
+    return 946684800 + time_us_64() / 1000000;
+}
+
+int load_rom(void *memory, const char *filename, uword address, int backward)
+{
+    BareSpan image = strcmp(filename, "bios.bin") == 0 ? rom : video_rom;
+    if (!image.size || (backward && image.size > address) ||
+        (!backward && image.size > 0x100000u - address))
+        return 0;
+    if (backward)
+        address -= (uword)image.size;
+    memcpy((uint8_t *)memory + address, (const void *)(uintptr_t)image.base, (size_t)image.size);
+    return (int)image.size;
+}
+
+/* A BSP copy avoids rewriting unchanged pixels through the device aperture.
+ * The display worker keeps its existing path and never touches this shadow. */
+typedef struct {
+    const BareFramebuffer *framebuffer;
+    uint32_t pixels[SURFACE_WIDTH * SURFACE_HEIGHT];
+    uint8_t valid[SURFACE_WIDTH * SURFACE_HEIGHT / 8];
+} BareFramebufferShadow;
+
+static BareFramebufferShadow *framebuffer_shadow;
+
+static bool framebuffer_pixel_changed(BareFramebufferShadow *shadow, unsigned position, uint32_t pixel)
+{
+    const unsigned mask = 1u << (position & 7);
+    uint8_t *valid = &shadow->valid[position >> 3];
+    if ((*valid & mask) && shadow->pixels[position] == pixel)
+        return false;
+    shadow->pixels[position] = pixel;
+    *valid |= (uint8_t)mask;
+    return true;
+}
+
+static void present_surface(const BareFramebuffer *fb, const uint32_t *pixels,
+                            int x, int y, int width, int height)
+{
+    if (x < 0 || y < 0 || width <= 0 || height <= 0 ||
+        x >= surface_width || y >= surface_height ||
+        (unsigned)x >= fb->width || (unsigned)y >= fb->height)
+        return;
+    if (width > surface_width - x)
+        width = surface_width - x;
+    if (height > surface_height - y)
+        height = surface_height - y;
+    if ((unsigned)width > fb->width - (unsigned)x)
+        width = (int)(fb->width - (unsigned)x);
+    if ((unsigned)height > fb->height - (unsigned)y)
+        height = (int)(fb->height - (unsigned)y);
+
+    BareFramebufferShadow *shadow = framebuffer_shadow;
+    if (shadow && shadow->framebuffer != fb)
+        shadow = NULL;
+    unsigned position = (unsigned)(y * surface_width + x);
+    const uint32_t *source = pixels + position;
+    if (bare_pixel_bytes(fb->format) == 2) {
+        volatile uint16_t *target =
+            (void *)(uintptr_t)(fb->span.base + (uint64_t)y * fb->stride_bytes + (unsigned)x * 2);
+        for (int row = 0; row < height; ++row) {
+            for (int column = 0; column < width; ++column) {
+                const uint32_t color = bare_pack_color(fb->format, source[column]);
+                if (!shadow || framebuffer_pixel_changed(shadow, position + (unsigned)column, color))
+                    target[column] = (uint16_t)color;
+            }
+            position += (unsigned)surface_width;
+            source += surface_width;
+            target += fb->stride_bytes / 2;
+        }
+        return;
+    }
+    volatile uint32_t *target =
+        (void *)(uintptr_t)(fb->span.base + (uint64_t)y * fb->stride_bytes + (unsigned)x * 4);
+    for (int row = 0; row < height; ++row) {
+        for (int column = 0; column < width; ++column) {
+            uint32_t color = source[column];
+            if (fb->format == BARE_PIXELS_RGBX)
+                color = (color & 0xff00) | ((color >> 16) & 255) | ((color & 255) << 16);
+            if (!shadow || framebuffer_pixel_changed(shadow, position + (unsigned)column, color))
+                target[column] = color;
+        }
+        position += (unsigned)surface_width;
+        source += surface_width;
+        target += fb->stride_bytes / 4;
+    }
+}
+
+static unsigned vga_snapshot_dirty = 1;
+
+static void present(void *opaque, int x, int y, int width, int height)
+{
+    present_surface(opaque, surface, x, y, width, height);
+    __atomic_store_n(&vga_snapshot_dirty, 1, __ATOMIC_RELEASE);
+}
+
+bool bare_voodoo_scanout(PC *pc, int *full_update)
+{
+    static unsigned previous_width, previous_height;
+    unsigned width, height;
+    bool updated;
+    if (!voodoo_frame ||
+        !voodoo2_frame_update(pc->voodoo2, voodoo_frame, VOODOO_FRAME_PIXELS,
+                              &width, &height, *full_update || !previous_width, &updated)) {
+        if (previous_width) {
+            previous_width = previous_height = 0;
+            memset(surface, 0, (size_t)surface_width * surface_height * sizeof(*surface));
+            pc->redraw(pc->redraw_data, 0, 0, surface_width, surface_height);
+            *full_update = 1;
+        }
+        return false;
+    }
+    if (!updated)
+        return true;
+
+    unsigned output_width = width, output_height = height;
+    if (output_width > (unsigned)surface_width) {
+        output_height = height * (unsigned)surface_width / width;
+        output_width = (unsigned)surface_width;
+    }
+    if (output_height > (unsigned)surface_height) {
+        output_width = output_width * (unsigned)surface_height / output_height;
+        output_height = (unsigned)surface_height;
+    }
+    unsigned x = ((unsigned)surface_width - output_width) / 2;
+    unsigned y = ((unsigned)surface_height - output_height) / 2;
+    bool resized = width != previous_width || height != previous_height;
+    if (resized)
+        memset(surface, 0, (size_t)surface_width * surface_height * sizeof(*surface));
+
+    for (unsigned row = 0; row < output_height; ++row) {
+        const uint32_t *source = voodoo_frame + (row * height / output_height) * width;
+        uint32_t *target = surface + (y + row) * (unsigned)surface_width + x;
+        if (width == output_width)
+            memcpy(target, source, width * sizeof(*target));
+        else
+            for (unsigned col = 0; col < output_width; ++col)
+                target[col] = source[col * width / output_width];
+    }
+    previous_width = width;
+    previous_height = height;
+    if (resized || *full_update)
+        pc->redraw(pc->redraw_data, 0, 0, surface_width, surface_height);
+    else
+        pc->redraw(pc->redraw_data, (int)x, (int)y, (int)output_width, (int)output_height);
+    return true;
+}
+
+static void display_idle(void)
+{
+    const bool assisted = bare_render_helper();
+    if (voodoo_helper && voodoo2_helper_poll(voodoo_helper))
+        __atomic_store_n(&voodoo_helper_worked, true, __ATOMIC_RELEASE);
+    else if (!assisted)
+        cpu_pause();
+}
+
+static bool boot_medium_present(unsigned row)
+{
+    if (row == MENU_BOOT_FLOPPY)
+        return fdd_is_inserted(0);
+    if (row == MENU_BOOT_CD)
+        return ata_is_inserted(2);
+    return ata_is_inserted(0) || ata_is_inserted(1);
+}
+
+static bool menu_power_available;
+static bool menu_power_open;
+static bool host_suspend_available, host_suspend_pending, host_suspend_on_lid;
+static BareLid suspend_lid = BARE_LID_UNKNOWN;
+static const char *suspend_status;
+static uint64_t menu_power_refresh;
+
+static void menu_power_draw(void)
+{
+    BareLaptopPower power;
+    bare_laptop_power_read(&power);
+    osd_clear();
+    const bool suspend_available = host_suspend_available && bare_virgl_s3_ready();
+    osd_draw_box_titled(18, 4, 44, suspend_available ? 19 : 17, "Laptop power", OSD_ATTR_NORMAL);
+    const char *ac = power.ac == BARE_AC_ONLINE ? "AC adapter: Connected" :
+                     power.ac == BARE_AC_OFFLINE ? "AC adapter: Disconnected" : "AC adapter: Unknown";
+    const char *lid = power.lid == BARE_LID_OPEN ? "Lid: Open" :
+                      power.lid == BARE_LID_CLOSED ? "Lid: Closed" : "Lid: Unknown";
+    osd_print(22, 7, ac, OSD_ATTR_VALUE);
+    osd_print(22, 8, lid, OSD_ATTR_VALUE);
+    if (!power.battery_count)
+        osd_print(22, 10, "No battery reported", OSD_ATTR_NORMAL);
+    for (unsigned i = 0; i < power.battery_count; ++i) {
+        const BareBattery *battery = &power.battery[i];
+        const char *state = !battery->state_known ? "state unknown" :
+                            battery->critical ? "critical" :
+                            battery->charging ? "charging" :
+                            battery->discharging ? "discharging" : "idle";
+        char line[39];
+        if (battery->percent == BARE_BATTERY_UNKNOWN_PERCENT)
+            snprintf(line, sizeof(line), "Battery %u: Unknown (%s)", i + 1, state);
+        else
+            snprintf(line, sizeof(line), "Battery %u: %u%% (%s)", i + 1, (unsigned)battery->percent, state);
+        osd_print(22, 10 + (int)i, line, battery->critical ? OSD_ATTR_HIGHLIGHT : OSD_ATTR_NORMAL);
+    }
+    if (power.battery_list_incomplete)
+        osd_print(22, 18, "More batteries detected", OSD_ATTR_HINT);
+    if (suspend_available) {
+        osd_print(22, 19, "Enter  Suspend host", OSD_ATTR_HINT);
+        osd_print(22, 20, host_suspend_on_lid ? "L  Lid sleep: On     Esc  Back" :
+                                                "L  Lid sleep: Off    Esc  Back", OSD_ATTR_HINT);
+        if (suspend_status)
+            osd_print(22, 21, suspend_status, OSD_ATTR_HINT);
+    } else {
+        osd_print(22, 19, "Esc   Back", OSD_ATTR_HINT);
+    }
+    menu_power_refresh = bare_time_us() + 1000000;
+}
+
+static void menu_draw(void)
+{
+    const bool floppy = bare_media_floppy_name() != NULL;
+    const bool cd = bare_media_name(BARE_MEDIA_OPTICAL) != NULL;
+    const char *rows[MENU_ROWS] = {
+        "Resume",
+        "Reset guest",
+        !floppy ? "Floppy A: unavailable" :
+            (fdd_is_inserted(0) ? "Eject floppy A:" : "Insert floppy A:"),
+        !cd ? "CD-ROM: unavailable" :
+            (ata_is_inserted(2) ? "Eject CD-ROM" : "Insert CD-ROM"),
+        "Restart once from floppy A:",
+        "Restart once from hard disk",
+        "Restart once from CD-ROM",
+        "Laptop power",
+    };
+    osd_clear();
+    osd_draw_box_titled(18, 5, 44, 15, "Disk Manager", OSD_ATTR_NORMAL);
+    const unsigned row_count = menu_power_available ? MENU_ROWS : MENU_POWER;
+    for (unsigned i = 0; i < row_count; ++i) {
+        bool unavailable = (i == MENU_FLOPPY && !floppy) || (i == MENU_CD && !cd) ||
+                           (i >= MENU_BOOT_FLOPPY && i <= MENU_BOOT_CD && !boot_medium_present(i));
+        uint8_t attr = i == menu_row ? OSD_ATTR_SELECTED :
+                       unavailable ? OSD_ATTR_DISABLED : OSD_ATTR_NORMAL;
+        osd_fill(21, 8 + (int)i, 38, 1, ' ', attr);
+        osd_print(22, 8 + (int)i, rows[i], attr);
+    }
+    if (menu_status)
+        osd_print(22, 16, menu_status, OSD_ATTR_VALUE);
+    osd_print(22, 18, "Arrows   Enter   Esc", OSD_ATTR_HINT);
+}
+
+static void menu_open(unsigned row)
+{
+    if (!menu_framebuffer)
+        return;
+    size_t bytes = (size_t)surface_width * surface_height * sizeof(*surface);
+    menu_surface = malloc(bytes);
+    if (!menu_surface)
+        return;
+    if (!bare_virgl_prepare_osd(surface_width, surface_height)) {
+        free(menu_surface);
+        menu_surface = NULL;
+        return;
+    }
+    if (g_bare_vga_worker)
+        pc_vga_hold(1);
+    guest_clock_acquire();
+    pause_started = bare_time_us();
+    guest_paused = true;
+    guest_clock_release();
+    __atomic_store_n(&g_audio_pause, 1, __ATOMIC_RELEASE);
+    memcpy(menu_surface, surface, bytes);
+    menu_row = row;
+    menu_status = guest_powered_off ? "Guest powered off" : NULL;
+    if (row == MENU_SETTINGS) {
+        settingsui_open();
+        bare_serial("Bare86: settings opened\n");
+    } else {
+        osd_show();
+        menu_draw();
+    }
+    bare_serial("Bare86: OSD opened\n");
+}
+
+static void menu_close(void)
+{
+    menu_power_open = false;
+    if (settingsui_is_open())
+        settingsui_close();
+    else
+        osd_hide();
+    free(menu_surface);
+    menu_surface = NULL;
+    present_surface(menu_framebuffer, surface, 0, 0, surface_width, surface_height);
+    bare_virgl_restore_scanout();
+    __atomic_store_n(&vga_snapshot_dirty, 1, __ATOMIC_RELEASE);
+    guest_clock_acquire();
+    paused_time += bare_time_us() - pause_started;
+    guest_paused = false;
+    guest_clock_release();
+    __atomic_store_n(&g_audio_pause, guest_powered_off, __ATOMIC_RELEASE);
+    if (g_bare_vga_worker)
+        pc_vga_hold(0);
+    bare_serial("Bare86: OSD closed\n");
+}
+
+static void menu_key(PC *pc, unsigned key)
+{
+    if (settingsui_is_open()) {
+        switch (key) {
+        case 0xe048: key = KEY_UP; break;
+        case 0xe04b: key = KEY_LEFT; break;
+        case 0xe04d: key = KEY_RIGHT; break;
+        case 0xe050: key = KEY_DOWN; break;
+        case 0xe049: key = KEY_PAGEUP; break;
+        case 0xe051: key = KEY_PAGEDOWN; break;
+        case 0xe01c: key = KEY_ENTER; break;
+        }
+        settingsui_handle_key((int)key, true);
+        if (!settingsui_is_open())
+            menu_close();
+        return;
+    }
+    if (menu_power_open) {
+        if (key == 1) {
+            menu_power_open = false;
+            menu_draw();
+        } else if (host_suspend_available && bare_virgl_s3_ready() && (key == 0x1c || key == 0xe01c)) {
+            host_suspend_pending = true;
+        } else if (host_suspend_available && bare_virgl_s3_ready() && key == 0x26) { /* L */
+            host_suspend_on_lid = !host_suspend_on_lid;
+            suspend_lid = bare_laptop_lid_read();
+            menu_power_draw();
+        }
+        return;
+    }
+    if (key == 1) {
+        menu_close();
+        return;
+    }
+    const unsigned row_count = menu_power_available ? MENU_ROWS : MENU_POWER;
+    if (key == 0xe048)
+        menu_row = (menu_row + row_count - 1) % row_count;
+    else if (key == 0xe050)
+        menu_row = (menu_row + 1) % row_count;
+    else if (key == 0x1c || key == 0xe01c) {
+        if (menu_row <= MENU_RESET) {
+            if (menu_row == MENU_RESET)
+                pc->reset_request = 1;
+            menu_close();
+            return;
+        }
+        if (menu_row == MENU_POWER) {
+            menu_power_open = true;
+            menu_power_draw();
+            bare_serial("Bare86: power OSD opened\n");
+            return;
+        }
+        if (menu_row >= MENU_BOOT_FLOPPY) {
+            if (boot_medium_present(menu_row)) {
+                /* SeaBIOS devices are floppy=1, disk=2, CD=3, in priority order. */
+                const uint16_t order[] = {0x321, 0x312, 0x213};
+                next_boot_order = order[menu_row - MENU_BOOT_FLOPPY];
+                pc->reset_request = 1;
+                menu_close();
+                return;
+            }
+            menu_status = "Boot medium unavailable";
+            menu_draw();
+            return;
+        }
+        bool floppy = menu_row == MENU_FLOPPY;
+        const char *name = floppy ? bare_media_floppy_name() : bare_media_name(BARE_MEDIA_OPTICAL);
+        if (name) {
+            uint8_t drive = floppy ? 0 : 2;
+            bool present = floppy ? fdd_is_inserted(drive) : ata_is_inserted(drive);
+            bool success = present ? ejectdisk(drive, floppy) :
+                           insertdisk(drive, floppy, !floppy, name);
+            if (success && !floppy && !present) {
+                /* Generic insertion suppresses attention for boot discs.
+                 * Here the guest is already running and must recheck media. */
+                ide_change_cd(pc->ide2, 0, ata_get_dev(drive), 1);
+            }
+            menu_status = !success ? "Media operation failed" :
+                          present ? "Media ejected" : "Media inserted";
+            if (success)
+                bare_serial(present ? "Bare86: OSD media ejected\n" :
+                                      "Bare86: OSD media inserted\n");
+        }
+    } else {
+        return;
+    }
+    menu_draw();
+}
+
+typedef enum { INPUT_PS2, INPUT_XHCI, INPUT_UHCI, INPUT_OHCI, INPUT_COUNT } InputSource;
+
+static void keyboard_event(PC *pc, unsigned key, bool make, InputSource input)
+{
+    unsigned source = 1u << input;
+    static uint8_t held[256];
+    static bool forwarded[256];
+    static bool shortcut_down[2];
+    enum { LEFT_META = 128 | 0x5b, RIGHT_META = 128 | 0x5c };
+    static bool pending_meta[2];
+    unsigned slot = (key & 0x7f) | (key > 0x7f ? 128 : 0);
+    if (!key)
+        return;
+    uint8_t previous = held[slot];
+    if (make) {
+        held[slot] |= source;
+        if (previous && !(previous & source))
+            return;
+    } else {
+        held[slot] &= (uint8_t)~source;
+        if (held[slot] || !(previous & source))
+            return;
+    }
+    bool meta = held[LEFT_META] || held[RIGHT_META];
+    if ((key == 0x57 || key == 0x58) &&
+        (shortcut_down[key - 0x57] || (make && meta && menu_framebuffer))) {
+        if (make && !shortcut_down[key - 0x57]) {
+            pending_meta[0] = pending_meta[1] = false;
+            if (guest_paused)
+                menu_close();
+            else
+                menu_open(key == 0x58 ? MENU_FLOPPY : MENU_SETTINGS);
+        }
+        shortcut_down[key - 0x57] = make;
+        return;
+    }
+    if ((slot == LEFT_META || slot == RIGHT_META) && menu_framebuffer) {
+        bool *pending = &pending_meta[slot - LEFT_META];
+        if (make) {
+            /* Keep an unused Windows key out of the guest until we know
+             * whether it belongs to a host shortcut. */
+            if (!previous && !guest_paused && !guest_powered_off)
+                *pending = true;
+            return;
+        }
+        if (*pending) {
+            *pending = false;
+            if (!guest_paused && !guest_powered_off) {
+                ps2_put_keycode(pc->kbd, 1, key);
+                ps2_put_keycode(pc->kbd, 0, key);
+            }
+            return;
+        }
+    }
+    if (!make && forwarded[slot]) {
+        forwarded[slot] = false;
+        ps2_put_keycode(pc->kbd, 0, key);
+    } else if (make && guest_paused) {
+        menu_key(pc, key);
+    } else if (make && guest_powered_off) {
+        if (key == 0x1c || key == 0xe01c)
+            pc->reset_request = 1;
+    } else if (make) {
+        for (unsigned index = LEFT_META; index <= RIGHT_META; ++index) {
+            if (pending_meta[index - LEFT_META]) {
+                pending_meta[index - LEFT_META] = false;
+                forwarded[index] = true;
+                ps2_put_keycode(pc->kbd, 1, 0xe000 | (index & 0x7f));
+            }
+        }
+        forwarded[slot] = true;
+        ps2_put_keycode(pc->kbd, 1, key);
+    }
+}
+
+static void clear_framebuffer(const BareFramebuffer *fb)
+{
+    const unsigned bytes = bare_pixel_bytes(fb->format);
+    volatile uint8_t *line = (void *)(uintptr_t)fb->span.base;
+    for (unsigned y = 0; y < fb->height; ++y) {
+        for (unsigned x = 0; x < fb->width; ++x)
+            bare_store_pixel(line, x, bytes, 0);
+        line += fb->stride_bytes;
+        bare_time_us();
+    }
+}
+
+static void present_text(VGAState *vga)
+{
+    static int previous_mode = -1;
+    volatile uint16_t *target = (void *)0xb8000;
+    int mode = vga_get_mode(vga);
+    if (mode != 1) {
+        if (mode == previous_mode)
+            return;
+        for (size_t cell = 0; cell < 80 * 25; ++cell)
+            target[cell] = 0x0720;
+        if (mode == 2) {
+            const char *message = "Guest graphics require a linear host framebuffer.";
+            for (size_t i = 0; message[i]; ++i)
+                target[i] = 0x0700 | (uint8_t)message[i];
+        }
+    } else {
+        unsigned columns = (unsigned)vga_get_text_cols(vga);
+        unsigned scanlines = vga->cr[0x12] | ((vga->cr[7] & 2u) << 7) |
+                             ((vga->cr[7] & 0x40u) << 3);
+        unsigned rows = (scanlines + 1) / (unsigned)vga_get_char_height(vga);
+        unsigned start = (unsigned)vga_get_start_addr(vga) * 4;
+        unsigned stride = (unsigned)vga_get_line_offset(vga) * 8;
+        for (unsigned y = 0; y < 25; ++y) {
+            for (unsigned x = 0; x < 80; ++x) {
+                uint16_t cell = 0x0720;
+                if (y < rows && x < columns) {
+                    unsigned offset = (start + y * stride + x * 4) & 0x1fffe;
+                    cell = vga->vga_ram[offset] | (uint16_t)vga->vga_ram[offset + 1] << 8;
+                }
+                target[y * 80 + x] = cell;
+            }
+        }
+    }
+    previous_mode = mode;
+}
+
+static bool ps2_wait(uint8_t mask, bool set)
+{
+    uint64_t until = bare_time_us() + 20000;
+    do {
+        uint8_t status = in8(0x64);
+        if (status == 0xff)
+            return false;
+        if (((status & mask) != 0) == set)
+            return true;
+        cpu_pause();
+    } while (bare_time_us() < until);
+    return false;
+}
+
+static bool ps2_write(uint16_t port, uint8_t value)
+{
+    if (!ps2_wait(2, false))
+        return false;
+    out8(port, value);
+    return true;
+}
+
+static unsigned ps2_mouse_packet_size = 3;
+
+static bool ps2_mouse_read(uint8_t *value, uint64_t timeout_us)
+{
+    uint64_t until = bare_time_us() + timeout_us;
+    do {
+        uint8_t status = in8(0x64);
+        if (status == 0xff)
+            return false;
+        if (status & 1) {
+            uint8_t data = in8(0x60);
+            if (status & 0x20) {
+                *value = data;
+                return !(status & 0xc0);
+            }
+        }
+        cpu_pause();
+    } while (bare_time_us() < until);
+    return false;
+}
+
+static bool ps2_mouse_command(uint8_t command)
+{
+    uint8_t reply;
+    return ps2_write(0x64, 0xd4) && ps2_write(0x60, command) &&
+           ps2_mouse_read(&reply, 20000) && reply == 0xfa;
+}
+
+static bool initialize_ps2_mouse(void)
+{
+    static const uint8_t wheel_rates[] = {200, 100, 80};
+    uint8_t id, result;
+    if (!ps2_mouse_command(0xf6))
+        return false;
+
+    bool identified = true;
+    for (unsigned i = 0; i < sizeof(wheel_rates); ++i) {
+        if (!ps2_mouse_command(0xf3) || !ps2_mouse_command(wheel_rates[i])) {
+            identified = false;
+            break;
+        }
+    }
+    if (!identified || !ps2_mouse_command(0xf2) || !ps2_mouse_read(&id, 20000) ||
+        (id != 0 && id != 3)) {
+        /* Restore a known packet format before enabling reports. */
+        if (!ps2_mouse_command(0xff) || !ps2_mouse_read(&result, 750000) ||
+            result != 0xaa || !ps2_mouse_read(&id, 20000) || id != 0)
+            return false;
+    }
+    if (!ps2_mouse_command(0xf4))
+        return false;
+    ps2_mouse_packet_size = id == 3 ? 4 : 3;
+    if (id == 3)
+        bare_serial("Bare86: PS/2 mouse wheel enabled\n");
+    return true;
+}
+
+static void initialize_ps2(void)
+{
+    if (!ps2_write(0x64, 0xad))
+        return;
+    ps2_write(0x64, 0xa7);
+    for (unsigned i = 0; i < 32 && (in8(0x64) & 1); ++i)
+        in8(0x60);
+
+    if (ps2_write(0x64, 0x20) && ps2_wait(1, true)) {
+        uint8_t config = in8(0x60);
+        if (ps2_write(0x64, 0x60))
+            ps2_write(0x60, (config | 0x40) & (uint8_t)~3u);
+    }
+    if (ps2_write(0x64, 0xa8) && !initialize_ps2_mouse())
+        ps2_write(0x64, 0xa7);
+    ps2_write(0x64, 0xae);
+}
+
+typedef struct {
+    int x, y, speed;
+    bool inverted;
+} MouseScale;
+
+static void mouse_event(PC *pc, InputSource source, int x, int y, int dz, int buttons)
+{
+    static MouseScale scales[INPUT_COUNT];
+    static int held[INPUT_COUNT], forwarded;
+    held[source] = buttons;
+    buttons = 0;
+    for (unsigned i = 0; i < INPUT_COUNT; ++i)
+        buttons |= held[i];
+    if (guest_paused) {
+        if ((forwarded & buttons) != forwarded) {
+            forwarded &= buttons;
+            ps2_mouse_event(pc->mouse, 0, 0, 0, forwarded);
+        }
+        return;
+    }
+    forwarded = buttons;
+    MouseScale *scale = &scales[source];
+    int speed = config_get_mouse_speed();
+    bool invert = config_get_mouse_invert_y();
+    if (scale->speed != speed || scale->inverted != invert)
+        *scale = (MouseScale){.speed = speed, .inverted = invert};
+    x = x * speed + scale->x;
+    y = (invert ? -y : y) * speed + scale->y;
+    scale->x = x % 100;
+    scale->y = y % 100;
+    ps2_mouse_event(pc->mouse, x / 100, y / 100, dz, buttons);
+}
+
+static void mouse_byte(PC *pc, uint8_t value)
+{
+    static uint8_t packet[4];
+    static unsigned used;
+    if (!used && !(value & 8))
+        return;
+    packet[used++] = value;
+    if (used != ps2_mouse_packet_size)
+        return;
+    used = 0;
+    int x = packet[1] - ((packet[0] & 0x10) ? 256 : 0);
+    int y = packet[2] - ((packet[0] & 0x20) ? 256 : 0);
+    if (packet[0] & 0xc0)
+        x = y = 0;
+    int dz = ps2_mouse_packet_size == 4 ? (int8_t)packet[3] : 0;
+    mouse_event(pc, INPUT_PS2, x, -y, dz, packet[0] & 7);
+}
+
+static void poll_ps2(PC *pc)
+{
+    if (bare_timer_fast()) {
+        static uint64_t next_poll;
+        const uint64_t now = bare_time_us();
+        if (now < next_poll)
+            return;
+        next_poll = now + 4000;
+    }
+    static unsigned prefix;
+    for (unsigned i = 0; i < 16; ++i) {
+        uint8_t status = in8(0x64);
+        if (!(status & 1) || status == 0xff)
+            return;
+        uint8_t code = in8(0x60);
+        if (status & 0xc0)
+            continue;
+        if (status & 0x20) {
+            mouse_byte(pc, code);
+            continue;
+        }
+        if (code == 0xe0) {
+            prefix = 0xe000;
+        } else {
+            keyboard_event(pc, prefix | (code & 0x7f), (code & 0x80) == 0, INPUT_PS2);
+            prefix = 0;
+        }
+    }
+}
+
+static void usb_key(PC *pc, InputSource source, uint8_t usage, bool make)
+{
+    keyboard_event(pc, ps2_linux_to_set1(hid_to_linux_keycode(usage)), make, source);
+}
+
+static void poll_usb_keyboard(PC *pc)
+{
+    extern uint8_t g_kbd_typematic;
+    static uint8_t held[INPUT_COUNT][BARE_USB_KEYBOARD_BYTES];
+    static InputSource repeat_source;
+    static uint8_t repeating;
+    static uint64_t repeat_at;
+    static bool (*const read_report[INPUT_COUNT])(uint8_t *) = {
+        [INPUT_XHCI] = bare_xhci_keyboard,
+        [INPUT_UHCI] = bare_uhci_keyboard,
+        [INPUT_OHCI] = bare_ohci_keyboard,
+    };
+    for (InputSource source = INPUT_XHCI; source < INPUT_COUNT; ++source) {
+        uint8_t report[BARE_USB_KEYBOARD_BYTES];
+        if (!read_report[source](report))
+            continue;
+        /* ErrorRollOver and related HID status codes leave that keyboard's state intact. */
+        bool valid = true;
+        for (unsigned i = 2; i < sizeof(report); ++i)
+            if (report[i] && report[i] < 4)
+                valid = false;
+        if (!valid)
+            continue;
+        uint8_t *previous = held[source];
+        unsigned slots = sizeof(report) - 2;
+        for (unsigned i = 2; i < sizeof(report); ++i) {
+            if (previous[i] && !memchr(report + 2, previous[i], slots)) {
+                usb_key(pc, source, previous[i], false);
+                if (repeat_source == source && repeating == previous[i])
+                    repeating = 0;
+            }
+        }
+        uint8_t changed = previous[0] ^ report[0];
+        for (unsigned i = 0; i < 8; ++i)
+            if (changed & (1u << i))
+                usb_key(pc, source, (uint8_t)(0xe0 + i), (report[0] & (1u << i)) != 0);
+        for (unsigned i = 2; i < sizeof(report); ++i) {
+            if (report[i] && !memchr(previous + 2, report[i], slots)) {
+                usb_key(pc, source, report[i], true);
+                repeat_source = source;
+                repeating = report[i];
+                repeat_at = bare_time_us() + (1u + ((g_kbd_typematic >> 5) & 3)) * 250000u;
+            }
+        }
+        memcpy(previous, report, sizeof(report));
+    }
+    if (repeating) {
+        uint64_t now = bare_time_us();
+        if (now >= repeat_at) {
+            usb_key(pc, repeat_source, repeating, true);
+            unsigned rate = g_kbd_typematic;
+            repeat_at = now + (8u + (rate & 7)) * (1u << ((rate >> 3) & 3)) * 4170u;
+        }
+    }
+}
+
+_Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuffer)
+{
+    bool pace_pending = (boot->flags & BARE_NT5_PROFILE) != 0;
+    bool have_fb = bare_framebuffer_valid(framebuffer);
+    bool have_text = boot->firmware == BARE_BIOS && framebuffer->format == BARE_VGA_TEXT;
+    if (have_fb) {
+        if (framebuffer->width < SURFACE_WIDTH)
+            surface_width = (int)framebuffer->width;
+        if (framebuffer->height < SURFACE_HEIGHT)
+            surface_height = (int)framebuffer->height;
+    }
+    if (!bare_heap_init(boot->memory))
+        wyse_fatal("guest heap missing");
+    bare_gpu_driver_set_boot_info(boot);
+    menu_power_available = bare_laptop_start(boot, framebuffer);
+#ifdef BARE86_LAPTOP_ACPI
+    acpi_select_laptop_profile(menu_power_available);
+#endif
+    bool have_voodoo = (boot->flags & BARE_VOODOO2) != 0;
+    if (have_voodoo && have_fb) {
+        voodoo_frame = malloc(VOODOO_FRAME_PIXELS * sizeof(*voodoo_frame));
+        if (!voodoo_frame)
+            wyse_fatal("Voodoo2 scanout buffer unavailable");
+    }
+
+    rom = boot->rom;
+    video_rom = boot->video_rom;
+    if ((boot->flags & (BARE_USE_XHCI | BARE_ETHERNET)) || boot->usb_optical || boot->usb_floppy) {
+        bool keyboard = (boot->flags & BARE_USB_KEYBOARD) != 0;
+        bool mouse = (boot->flags & BARE_USB_MOUSE) != 0;
+        bare_xhci_start(boot->firmware == BARE_UEFI, keyboard, mouse,
+                        ((boot->flags & BARE_EXTERNAL_USB) != 0) + boot->usb_optical + boot->usb_floppy,
+                        boot->usb_optical || boot->usb_floppy, boot->usb_floppy,
+                        (boot->flags & BARE_USB_AUDIO) != 0,
+                        (boot->flags & BARE_ETHERNET) != 0);
+        bare_uhci_start(keyboard, mouse);
+        bare_ohci_start(boot->firmware == BARE_UEFI, keyboard, mouse);
+    }
+    const bool settings = (boot->flags & BARE_SETTINGS_DISK) != 0;
+    const unsigned pci_disks = (boot->flags & BARE_PCI_GAMES) ? 2 : 1;
+    const bool ahci = (boot->flags & BARE_EXTERNAL_AHCI) != 0;
+    const bool nvme = (boot->flags & BARE_EXTERNAL_NVME) != 0;
+    if (ahci || settings)
+        bare_ahci_scan(ahci ? pci_disks : 0, settings);
+    if (nvme || settings)
+        bare_nvme_scan(boot->firmware == BARE_UEFI, nvme ? pci_disks : 0, settings);
+    bare_settings_open(boot->flags);
+    if (!bare_media_init(boot))
+        wyse_fatal("configured companion guest disk missing or unsupported");
+    bare_settings_load();
+    const unsigned wgpu_workspace_mib = (unsigned)bare_settings_wgpu_get();
+    PCConfig config = {
+        .bios = "bios.bin",
+        .vga_bios = video_rom.size ? "vgabios.bin" : NULL,
+        .mem_size = (long)boot->guest_mib << 20,
+        /* Leave room for textures beside 32-bit color and depth buffers. */
+        .vga_mem_size = (bare_wgpu_workspace_mib(boot->flags) ? 8 : 4) * 1024 * 1024,
+        .width = surface_width,
+        .height = surface_height,
+        .vga_force_8dm = surface_width < 720,
+        .ide_bus_master = pace_pending,
+        .cpu_gen = pace_pending ? PC_CPU_PENTIUM_III : PC_CPU_PENTIUM,
+        .fpu = 1,
+        .wgpu_mb = wgpu_workspace_mib,
+        .voodoo2 = have_voodoo,
+        .voodoo2_mem = 12,
+        .enable_serial = 1,
+    };
+    config.fdd[0] = bare_media_floppy_name();
+    if (!bare_media_floppy())
+        config.ata[0] = bare_media_name(BARE_MEDIA_PRIMARY);
+    config.ata[1] = bare_media_name(BARE_MEDIA_SECONDARY);
+    config.ata[2] = bare_media_name(BARE_MEDIA_OPTICAL);
+    config.iscd[2] = config.ata[2] != NULL;
+
+    bare_smp_init(boot);
+    if (have_fb) {
+        if (surface_width >= OSD_COLS * OSD_CELL_W && surface_height >= OSD_ROWS * OSD_CELL_H)
+            menu_framebuffer = framebuffer;
+        osd_init();
+        settingsui_init();
+        clear_framebuffer(framebuffer);
+    }
+    if (boot->flags & BARE_EXPERIMENTAL_GEN8)
+        bare_gen8_configure();
+    bare_virgl_configure(!have_fb);
+    bare_virgl_set_scanout_size((unsigned)surface_width, (unsigned)surface_height);
+    PC *pc = pc_new(have_fb ? present : NULL, NULL, (void *)framebuffer,
+                    (uint8_t *)surface, &config);
+    if (!pc)
+        wyse_fatal("could not create the guest PC");
+    config_bind_pc(pc);
+    bare_settings_restore();
+    bare_x86_translate_enabled = (boot->flags & (BARE_X86_TRANSLATE | BARE_X86_BLOCKS)) != 0;
+    bare_x86_direct_mov_enabled = (boot->flags & (BARE_X86_TRANSLATE | BARE_X86_DIRECT_MOV)) != 0;
+    bare_x86_direct_rmw_enabled = (boot->flags & (BARE_X86_TRANSLATE | BARE_X86_DIRECT_RMW)) != 0;
+    bare_x86_profile_enabled = (boot->flags & BARE_X86_TRANSLATE_PROFILE) != 0;
+    load_bios_and_reset(pc);
+    if (pc->voodoo2 && (boot->flags & BARE_EXPERIMENTAL_GEN8)) {
+        const bool attached = gpu3d_v2_attach_isolated(pc->voodoo2);
+        bare_serial(attached ? "Bare86: isolated Gen8 Voodoo2 enabled after first swap\n" :
+                               "Bare86: Gen8 unavailable for Voodoo2, using CPU renderer\n");
+    }
+    if (pc->voodoo2) {
+        if (!bare_gpu_driver_caps()->is_probed) {
+            (void)bare_virgl_prepare_direct_scanout();
+            (void)bare_gpu_driver_probe(NULL, 0u);
+        }
+        voodoo2_set_virgl_submit(pc->voodoo2, (Voodoo2VirglSubmitFn)bare_gpu_driver_triangle);
+    }
+    bool hardware_cpu = false;
+#if UINTPTR_MAX > UINT32_MAX
+    if (boot->flags & BARE_GUEST_HARDWARE) {
+        uint32_t features[4];
+        cpuid(0x80000000u, 0, features);
+        const bool extended = features[0] >= 0x80000001u;
+        if (extended)
+            cpuid(0x80000001u, 0, features);
+        hardware_cpu = (extended && (features[2] & (1u << 2)))
+                     ? bare_svm_start(pc) : bare_vmx_start(pc);
+    } else {
+        bare_svm_probe(&pc->cpu->cb, pc->phys_mem, (size_t)pc->phys_mem_size);
+    }
+#endif
+    if (hardware_cpu)
+        pace_pending = false;
+    else
+        bare_serial("Bare86: software CPU backend\n");
+    const uint32_t audio_flags = bare_settings_audio_flags();
+    const BareHdaAnalogPreference hda_analog = bare_settings_hda_analog_get();
+    const bool late_usb_audio = (audio_flags & BARE_HDA_AUDIO) && (boot->flags & BARE_USB_AUDIO);
+    bool audio = audio_flags && bare_audio_start(pc, boot->firmware == BARE_UEFI, audio_flags, hda_analog);
+    if (boot->flags & BARE_ETHERNET)
+        bare_ethernet_bind(pc->ne2000, boot->firmware == BARE_UEFI);
+    const bool wgpu_smp = wgpu_workspace_mib && (boot->flags & BARE_WGPU_SMP);
+    if (have_voodoo && have_fb)
+        voodoo_helper = pc->voodoo2;
+    if (have_fb && (voodoo_helper || wgpu_smp)) {
+        extern void (*volatile g_vga_core_idle)(void);
+        g_vga_core_idle = display_idle;
+    }
+    bare_timer_retry_before_workers(boot);
+    extern bool (*g_vga_core_pause)(void);
+    g_vga_core_pause = bare_s3_park_requested;
+    unsigned workers = bare_smp_workers(audio && bare_audio_has_worker() ? bare_audio_worker : NULL,
+                                        have_fb ? pc_vga_core_run : NULL,
+                                        (boot->flags & BARE_SMT_DISPLAY) != 0);
+    if (wgpu_smp)
+        bare_render_enable_helper((workers & BARE_WORKER_DISPLAY_PHYSICAL) != 0);
+    const bool pace_at_wall_rate = bare_timer_fast();
+    g_bare_vga_worker = (workers & BARE_WORKER_DISPLAY) != 0;
+    if (have_fb && !g_bare_vga_worker) {
+        framebuffer_shadow = calloc(1, sizeof(*framebuffer_shadow));
+        if (framebuffer_shadow)
+            framebuffer_shadow->framebuffer = framebuffer;
+    }
+    if (voodoo_helper && g_bare_vga_worker) {
+        voodoo2_set_split(voodoo_helper, true, true);
+        bare_serial("Bare86: Voodoo2 shares display core\n");
+    }
+    initialize_ps2();
+    host_suspend_available = menu_power_available && bare_s3_available(boot, framebuffer);
+    if (host_suspend_available && bare_virgl_s3_ready())
+        bare_serial("Bare86: host S3 available\n");
+
+    uint32_t pcm_progress = pc->sb16_enabled ? sb16_dma_playback_progress(pc->sb16) : 0;
+    uint64_t pcm_wall_until = 0;
+    bool reported_pcm_clock = false;
+    uint64_t next_text = 0;
+    uint64_t next_acpi = 0;
+    const bool display_ddi = boot->display_kind == BARE_DISPLAY_INTEL_DDI;
+    const bool display_recovery = display_ddi && (boot->flags & BARE_NATIVE_DISPLAY);
+    uint16_t previous_boot_order = 0;
+    bool boot_order_overridden = false;
+    bool reported_voodoo_helper = false;
+    bool reported_ide_dma = false;
+    uint64_t audio_now = 0;
+    bool usb_audio_clock_pending = false;
+    bool guest_started = false;
+    for (;;) {
+        bool audio_output_live = audio;
+        if (workers & BARE_WORKER_AUDIO) {
+            bare_audio_produce(audio_now);
+        } else {
+            audio_output_live = audio && bare_audio_pump(audio_now);
+            if (!audio_output_live && pc->sb16_enabled && !guest_paused && !guest_powered_off)
+                sb16_pump_silent(pc->sb16);
+        }
+        const BareLid lid = bare_laptop_poll(pc, !guest_started);
+        if (lid != BARE_LID_UNKNOWN) {
+            host_suspend_pending |= host_suspend_on_lid && bare_virgl_s3_ready() && suspend_lid == BARE_LID_OPEN &&
+                                    lid == BARE_LID_CLOSED;
+            suspend_lid = lid;
+        }
+        if (host_suspend_pending) {
+            host_suspend_pending = false;
+            const uint64_t started = bare_time_us();
+            const bool resumed = bare_s3_suspend(boot, framebuffer);
+            if (resumed) {
+                usb_audio_clock_pending = audio && !workers && !bare_audio_has_worker();
+                initialize_ps2();
+                if (g_bare_vga_worker)
+                    pc_vga_request(1);
+                else {
+                    if (framebuffer_shadow)
+                        memset(framebuffer_shadow->valid, 0, sizeof(framebuffer_shadow->valid));
+                    if (!pc->full_update)
+                        pc->full_update = 1;
+                }
+                __atomic_store_n(&vga_snapshot_dirty, 1, __ATOMIC_RELEASE);
+                if (!guest_paused) {
+                    guest_clock_acquire();
+                    paused_time += bare_time_us() - started;
+                    guest_clock_release();
+                }
+            }
+            suspend_status = resumed ? "Host resumed" : "Host suspend cancelled";
+            if (menu_power_open)
+                menu_power_draw();
+        }
+        poll_ps2(pc);
+        if (boot->fdc_floppy)
+            bare_fdc_poll();
+        bare_xhci_poll();
+        if (!guest_powered_off && !audio && late_usb_audio && bare_xhci_audio_class())
+            audio = bare_audio_start(pc, boot->firmware == BARE_UEFI, BARE_HDA_AUDIO, hda_analog);
+        bare_ehci_poll();
+        bare_uhci_poll();
+        bare_ohci_poll();
+        poll_usb_keyboard(pc);
+        BareUsbMouse mouse;
+        if (bare_xhci_mouse(&mouse))
+            mouse_event(pc, INPUT_XHCI, mouse.x, mouse.y, mouse.wheel, mouse.buttons);
+        if (bare_uhci_mouse(&mouse))
+            mouse_event(pc, INPUT_UHCI, mouse.x, mouse.y, mouse.wheel, mouse.buttons);
+        if (bare_ohci_mouse(&mouse))
+            mouse_event(pc, INPUT_OHCI, mouse.x, mouse.y, mouse.wheel, mouse.buttons);
+        if (display_ddi)
+            bare_display_ddi_s3_poll();
+        if (guest_paused) {
+            if (menu_power_open && bare_time_us() >= menu_power_refresh)
+                menu_power_draw();
+            if (osd_take_dirty()) {
+                osd_render((uint8_t *)menu_surface, (uint32_t)surface_width * 4,
+                           (uint32_t)surface_width, (uint32_t)surface_height);
+                if (!bare_virgl_present_osd(menu_surface, surface_width, surface_height))
+                    present_surface(menu_framebuffer, menu_surface, 0, 0, surface_width, surface_height);
+            }
+            audio_now = bare_time_us();
+            cpu_pause();
+            continue;
+        }
+        if (pc->reset_request) {
+            pc->reset_request = 0;
+            if (guest_powered_off) {
+                guest_powered_off = false;
+                __atomic_store_n(&g_audio_pause, 0, __ATOMIC_RELEASE);
+            }
+            bare_virgl_resident_release(NULL);
+            __atomic_store_n(&vga_snapshot_dirty, 1, __ATOMIC_RELEASE);
+            if (g_bare_vga_worker)
+                pc_vga_hold(1);
+            if (boot_order_overridden)
+                cmos_exchange_boot_order(pc->cmos, previous_boot_order);
+            boot_order_overridden = next_boot_order != 0;
+            if (boot_order_overridden) {
+                previous_boot_order = cmos_exchange_boot_order(pc->cmos, next_boot_order);
+                next_boot_order = 0;
+            }
+            load_bios_and_reset(pc);
+#if UINTPTR_MAX > UINT32_MAX
+            if (hardware_cpu && !bare_vmx_reset_pc(pc))
+                bare_svm_reset(pc);
+#endif
+            if (g_bare_vga_worker)
+                pc_vga_hold(0);
+        }
+        if (guest_powered_off) {
+            audio_now = bare_time_us();
+            cpu_pause();
+            continue;
+        }
+        guest_started = true;
+        pc_step(pc);
+        if (pc->shutdown_state == 8) {
+            pc->shutdown_state = 0;
+            ide_sync_idle(1);
+            guest_powered_off = true;
+            __atomic_store_n(&g_audio_pause, 1, __ATOMIC_RELEASE);
+            bare_serial("Bare86: Guest powered off\n");
+            menu_open(MENU_RESET);
+            continue;
+        }
+        if (!reported_ide_dma && g_ide_dma_completed) {
+            reported_ide_dma = true;
+            bare_serial("Bare86: guest IDE DMA transfer completed\n");
+        }
+        if (!reported_voodoo_helper && __atomic_load_n(&voodoo_helper_worked, __ATOMIC_ACQUIRE)) {
+            reported_voodoo_helper = true;
+            bare_serial("Bare86: display core rendered Voodoo2 scanlines\n");
+        }
+        const uint64_t now = bare_time_us();
+        bare_virgl_poll_front(now);
+        audio_now = now;
+        if (usb_audio_clock_pending && bare_xhci_audio_playing()) {
+            usb_audio_clock_pending = false;
+            bare_timer_retry_after_s3(boot);
+        }
+        const BareAudioPollResult handoff = bare_audio_poll(pc, now);
+        if (handoff != BARE_AUDIO_NO_HANDOFF) {
+            if (handoff == BARE_AUDIO_S3_HANDOFF && !workers)
+                bare_timer_retry_after_s3(boot);
+            audio = true;
+            if (!(workers & BARE_WORKER_AUDIO) && bare_smp_start_late_audio(bare_audio_worker))
+                workers |= BARE_WORKER_AUDIO;
+        }
+        if (display_recovery)
+            bare_display_recovery_poll(now);
+        /* A slow interpreter can spend its entire IRQ budget in NT boot
+         * drawing. Begin pacing when a paged kernel starts above 2 GiB. */
+        if (pace_pending && (pc->cpu->cr0 & (UINT32_C(1) << 31)) && pc->cpu->ip >= 0x80000000u) {
+            guest_clock_acquire();
+            paced_host_origin = bare_time_us() - paused_time;
+            paced_guest_eighths = paced_host_origin << 3;
+            paced_clock = true;
+            guest_clock_release();
+            pace_pending = false;
+            bare_serial("Bare86: NT5 paced guest clock enabled\n");
+        }
+        bool pcm_wall_rate = false;
+        if (pace_at_wall_rate && paced_clock && pc->sb16_enabled) {
+            const uint32_t progress = sb16_dma_playback_progress(pc->sb16);
+            /* Active PCM advances at the output sample clock. Give the guest
+             * timers the same rate across DMA refills and short IRQ gaps. */
+            if (!audio_output_live)
+                pcm_wall_until = 0;
+            else if (progress != pcm_progress)
+                pcm_wall_until = now + PCM_CLOCK_GRACE_US;
+            pcm_progress = progress;
+            pcm_wall_rate = now < pcm_wall_until;
+        }
+        const bool wall_rate = pc->cpu->halt || pcm_wall_rate;
+        if (pace_at_wall_rate && paced_clock && wall_rate != paced_wall_rate) {
+            /* Sample inside the lock so an AP cannot observe a newer time
+             * under the previous rate before this anchor is published. */
+            guest_clock_acquire();
+            const uint64_t host = bare_time_us() - paused_time;
+            const uint64_t delta = host - paced_host_origin;
+            paced_guest_eighths += paced_wall_rate ? delta << 3 : delta;
+            paced_host_origin = host;
+            paced_wall_rate = wall_rate;
+            guest_clock_release();
+            if (pcm_wall_rate && !reported_pcm_clock) {
+                reported_pcm_clock = true;
+                bare_serial("Bare86: NT5 active PCM uses wall clock\n");
+            }
+            static bool reported_idle_clock;
+            if (pc->cpu->halt && !reported_idle_clock) {
+                reported_idle_clock = true;
+                bare_serial("Bare86: NT5 idle HALT uses wall clock\n");
+            }
+        }
+        if (now >= next_acpi) {
+            if (bare_x86_profile_enabled)
+                bare_x86_profile_report(pc->cpu, now);
+            acpi_step();
+            next_acpi = now + 1000;
+        }
+        static uint64_t next_vga_snapshot;
+        if (now >= next_vga_snapshot && bare_virgl_legacy_requested()) {
+            next_vga_snapshot = now + 16667;
+            if (__atomic_load_n(&vga_snapshot_dirty, __ATOMIC_ACQUIRE)) {
+                if (g_bare_vga_worker)
+                    pc_vga_hold(1);
+                __atomic_store_n(&vga_snapshot_dirty, 0, __ATOMIC_RELEASE);
+                const bool shown = bare_virgl_present_legacy(surface, surface_width, surface_height);
+                if (g_bare_vga_worker)
+                    pc_vga_hold(0);
+                if (!shown)
+                    __atomic_store_n(&vga_snapshot_dirty, 1, __ATOMIC_RELEASE);
+            }
+        }
+        if (have_text && now >= next_text) {
+            present_text(pc->vga);
+            next_text = now + 33333;
+        }
+    }
+}

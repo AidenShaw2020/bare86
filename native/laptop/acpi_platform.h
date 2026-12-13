@@ -1,0 +1,20 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef BARE86_ACPI_PLATFORM_H
+#define BARE86_ACPI_PLATFORM_H
+
+#include "../boot.h"
+#include <uacpi/status.h>
+
+/* Load the host AML namespace on the bootstrap CPU before installing handlers. */
+bool bare_laptop_acpi_load(const BareBoot *boot);
+unsigned bare_laptop_acpi_register_ec(const BareBoot *boot);
+
+/* Dim the firmware-described internal LCD and restore its previous brightness. */
+bool bare_laptop_acpi_lid_backlight(bool closed);
+
+void bare_laptop_acpi_prepare_global_lock(const BareBoot *boot);
+bool bare_laptop_acpi_has_global_lock(void);
+uacpi_status bare_laptop_acpi_lock_ec(void);
+void bare_laptop_acpi_unlock_ec(void);
+
+#endif

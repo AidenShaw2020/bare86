@@ -1,0 +1,64 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "service.h"
+#include "acpi_platform.h"
+#include "guest_power.h"
+#include "laptop_lid_i945.h"
+#include "../display.h"
+#include "acpi.h"
+#include <uacpi/uacpi.h>
+
+static BareI945LidBacklight lid_backlight;
+static uint64_t lid_poll_deadline, power_poll_deadline;
+static bool laptop_present;
+
+bool bare_laptop_start(const BareBoot *boot, const BareFramebuffer *framebuffer)
+{
+    if (!bare_laptop_acpi_load(boot))
+        return false;
+    bare_laptop_acpi_register_ec(boot);
+    if (uacpi_namespace_initialize() != UACPI_STATUS_OK)
+        return false;
+
+    BareLaptopPower power;
+    bare_laptop_power_read(&power);
+    const bool has_bays = bare_guest_power_discover();
+    if (!has_bays && power.ac == BARE_AC_UNKNOWN && power.lid == BARE_LID_UNKNOWN)
+        return false;
+    if (boot->display_kind == BARE_DISPLAY_I945 && boot->display_mmio) {
+        lid_backlight = (BareI945LidBacklight){.registers = boot->display_mmio,
+            .firmware_framebuffer = boot->framebuffer, .active_framebuffer = *framebuffer,
+            .framebuffer_offset = boot->display_fb_offset};
+    }
+    laptop_present = true;
+    bare_serial("Bare86: laptop power available\n");
+    return true;
+}
+
+BareLid bare_laptop_poll(PC *pc, bool before_guest_start)
+{
+    if (!laptop_present)
+        return BARE_LID_UNKNOWN;
+    const uint64_t now = bare_time_us();
+    if (now >= power_poll_deadline) {
+        power_poll_deadline = now + 2000000;
+        const BareAcPower ac = bare_laptop_ac_read();
+        const AcpiAdapter adapter = ac == BARE_AC_ONLINE ? ACPI_ADAPTER_ONLINE :
+                                    ac == BARE_AC_OFFLINE ? ACPI_ADAPTER_OFFLINE : ACPI_ADAPTER_UNKNOWN;
+        acpi_set_power(pc, bare_guest_power_sample(adapter));
+    }
+    if (now < lid_poll_deadline)
+        return BARE_LID_UNKNOWN;
+    lid_poll_deadline = now + 250000;
+    const BareLid lid = bare_laptop_lid_read();
+    if (lid == BARE_LID_UNKNOWN)
+        return BARE_LID_UNKNOWN;
+    acpi_set_lid_state(pc, lid == BARE_LID_OPEN, before_guest_start);
+    const bool closed = lid == BARE_LID_CLOSED;
+    const bool changed = lid_backlight.registers
+        ? bare_display_i945_lid_update(&lid_backlight, closed)
+        : bare_laptop_acpi_lid_backlight(closed);
+    if (changed)
+        bare_serial(lid == BARE_LID_CLOSED ? "Bare86: lid closed, panel backlight dimmed\n" :
+                                             "Bare86: lid opened, panel backlight restored\n");
+    return lid;
+}
