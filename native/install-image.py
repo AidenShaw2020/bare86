@@ -28,8 +28,8 @@ SPLASH = UPDATE_STAGE - 200
 def vga_splash():
     """Scale the normal 640x424 RGB artwork into the top of four padded VGA planes."""
     colors = (0x00071d, 0x39435a, 0xc9d4e3, 0x8fd3e8, 0xffffff, 0xf2c66d,
-              0x00071d, 0x071435, 0x102457, 0x16458b, 0x207cbd, 0x53ffff,
-              0x471750, 0x962671, 0xfc2784, 0xffa4ac)
+              0x1e2634, 0x2b3341, 0x3b6ea5, 0x16458b, 0x207cbd, 0x53ffff,
+              0x471750, 0x962671, 0xfc2784, 0xff646e)
     palette = [c.to_bytes(3, 'big') for c in colors]
     rgb = (ROOT / 'native/assets/bare86-splash.rgb').read_bytes()
     if len(rgb) != 640 * 424 * 3:
@@ -38,7 +38,7 @@ def vga_splash():
     cache = {}
     for y in range(320):
         for x in range(640):
-            color = 6
+            color = 0
             if 112 <= x < 528 and 2 <= y < 208:
                 i = ((y - 2) * 424 // 206 * 640 + (x - 112) * 640 // 416) * 3
                 key = tuple(v & 0xf8 for v in rgb[i:i+3])

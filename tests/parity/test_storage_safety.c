@@ -243,6 +243,8 @@ static uint8_t g_ahci_settings_disk[16 * 512];
 static uint8_t g_ahci_cd[16 * 2048];
 static unsigned g_ahci_cmd_count;
 static bool g_ahci_corrupt_s3_id;
+static unsigned fis_ticks, busy_ticks, short_ids, id_commands, reports;
+static bool link_loss, bad_geometry, expect_failure, wake_timeout;
 
 static void ahci_init_mock(void)
 {
@@ -271,7 +273,21 @@ static void ahci_service_ports(void)
 {
     for (unsigned p = 0; p < 3; ++p) {
         volatile uint32_t *port = g_ahci_mmio + (0x100u + p * 0x80u) / 4u;
-        /* Reflect ST/FRE -> CR/FR immediately when stopped/started */
+        /* Model a firmware handoff with delayed FIS reception and BSY.
+         * The driver must not start command processing before both settle. */
+        if (port[0x10 / 4] == UINT32_MAX) port[0x10 / 4] = 0;
+        if (p == 0 && port[0x18 / 4] >> 28 == 1) {
+            if (port[0x18 / 4] & (3u << 26)) fail(115);
+            if (!wake_timeout) {
+                port[0x18 / 4] &= 0x0fffffffu;
+                port[0x28 / 4] = 0x113;
+            }
+        }
+        if (p == 0 && (port[0x18 / 4] & 16u)) {
+            if ((port[0x18 / 4] & 1u) && (fis_ticks || busy_ticks)) fail(101);
+            if (fis_ticks) { --fis_ticks; continue; }
+            if (busy_ticks && !--busy_ticks) port[0x20 / 4] = 0x50;
+        }
         if (port[0x18 / 4] & 1u)
             port[0x18 / 4] |= (1u << 15);
         else
@@ -309,6 +325,13 @@ static void ahci_service_ports(void)
             buf[100 * 2] = (uint8_t)(total & 0xffu);
             buf[100 * 2 + 1] = (uint8_t)((total >> 8) & 0xffu);
             hdr->transferred = 512;
+            if (p == 0) {
+                ++id_commands;
+                port[0x20 / 4] = 0x50;
+                if (short_ids) { --short_ids; hdr->transferred = 128; }
+                if (link_loss) port[0x10 / 4] |= 1u << 22;
+                if (bad_geometry) buf[83 * 2 + 1] = 0;
+            }
         } else if (op == 0x25) { /* READ DMA EXT */
             uint8_t *src = (p == 0) ? g_ahci_guest_disk : g_ahci_settings_disk;
             unsigned max_sec = (p == 0) ? 64u : 16u;
@@ -648,6 +671,44 @@ static void test_storage_read_page(void)
 /* =========================================================================
  * Test 2: native/ahci.c (NULL, OOB, and post-S3-failure removed==true)
  * ========================================================================= */
+static void check_native_probe(const char *bus, unsigned port, uint64_t size, unsigned bytes,
+                               BareEspBlockRead read, void *disk, const char *failure)
+{
+    uint8_t data[512];
+    (void)bus;
+    ++reports;
+    if (port || !!failure != expect_failure) fail(102);
+    if (!failure && (size != 64u * 512u || bytes != 512 || !read ||
+                     !read(disk, 63, 1, data) || data[0] != 0xdf)) fail(103);
+}
+
+static void test_ahci_probe(void)
+{
+    for (unsigned scenario = 0; scenario < 9; ++scenario) {
+        ahci_init_mock();
+        g_ahci_mmio[0x0c / 4] = 1;
+        g_ahci_mmio[0x120 / 4] = 0x80;
+        fis_ticks = 20;
+        busy_ticks = scenario == 5 ? 60000 : 6000;
+        short_ids = scenario == 1 ? 1 : scenario == 2 ? 2 : 0;
+        link_loss = scenario == 3;
+        bad_geometry = scenario == 4;
+        wake_timeout = scenario == 7;
+        if (scenario >= 6) {
+            g_ahci_mmio[0x128 / 4] = scenario == 8 ? 0x211 : 0x611;
+            g_ahci_mmio[0x118 / 4] = 3u << 26;
+        }
+        expect_failure = (scenario >= 2 && scenario <= 5) || wake_timeout;
+        id_commands = reports = 0;
+        bare_ahci_test(check_native_probe);
+        unsigned expected = (scenario == 5 || wake_timeout) ? 0 : (scenario == 1 || scenario == 2) ? 2 : 1;
+        if (reports != 1 || id_commands != expected ||
+            g_ahci_cmd_count != expected + (expect_failure ? 0u : 1u)) fail(104 + scenario);
+        if (g_ahci_mmio[0x118 / 4] & 0xc011u) fail(110);
+        if (!expect_failure && (g_ahci_mmio[0x12c / 4] & 0x30fu) != 0x300u) fail(116);
+    }
+}
+
 static void test_ahci_safety(void)
 {
     static uint8_t buf[2048];
@@ -726,6 +787,7 @@ void start(void)
 {
     test_storage_read_page();
     test_ahci_safety();
+    test_ahci_probe();
     test_nvme_safety();
     ExitProcess(0);
 }

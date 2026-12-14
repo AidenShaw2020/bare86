@@ -5,11 +5,12 @@
 #include "settings.h"
 #include "x86.h"
 #include <string.h>
+#include <stdio.h>
 
 enum {
     GHC = 0x04, IMPLEMENTED = 0x0c, CAP2 = 0x24, BOHC = 0x28,
     CLB = 0x00, FB = 0x08, IS = 0x10, IE = 0x14, CMD = 0x18, TFD = 0x20,
-    SIG = 0x24, SSTS = 0x28, SERR = 0x30, SACT = 0x34, CI = 0x38,
+    SIG = 0x24, SSTS = 0x28, SCTL = 0x2c, SERR = 0x30, SACT = 0x34, CI = 0x38,
     ST = 1, FRE = 1 << 4, FR = 1 << 14, CR = 1 << 15,
     ATAPI = 1 << 24,
     TASK_FILE_ERROR = 1u << 30, PACKET = 0xa0, IDENTIFY_PACKET = 0xa1,
@@ -99,6 +100,27 @@ static bool stop_port(volatile uint32_t *port)
     return wait_clear(&REG(port, CMD), FR, 500000);
 }
 
+/* Probe only, before any guest I/O. Preserve the actual failed check:
+ * a ready TFD alone says nothing about the received byte count or geometry. */
+static char id_status[42];
+const char *bare_ahci_identify_status(void) { return id_status; }
+
+static bool id_failure(const char *reason, uint32_t value)
+{
+    snprintf(id_status, sizeof(id_status), "ID %s %08x", reason, value);
+    return false;
+}
+
+static bool wait_running(volatile uint32_t *port, uint32_t mask)
+{
+    uint64_t until = bare_time_us() + 500000;
+    do {
+        if ((REG(port, CMD) & mask) == mask) return true;
+        cpu_pause();
+    } while (bare_time_us() < until);
+    return false;
+}
+
 static bool send_request(Disk *disk, uint8_t opcode, uint32_t lba, unsigned blocks,
                          const uint8_t packet[16], unsigned bytes, unsigned *actual)
 {
@@ -156,7 +178,8 @@ static bool send_request(Disk *disk, uint8_t opcode, uint32_t lba, unsigned bloc
             }
             return false;
         }
-    } else if (!wait_clear(&REG(port, CI), 1, opcode == FLUSH_EXT ? 2000000 : 500000)) {
+    } else if (!wait_clear(&REG(port, CI), 1, opcode == IDENTIFY ? 5000000 :
+                                               opcode == FLUSH_EXT ? 2000000 : 500000)) {
         return false;
     }
     if (REG(port, IS) & PORT_LINK_CHANGED)
@@ -181,25 +204,78 @@ static uint16_t identify_word(const PortDma *dma, unsigned index)
     return dma->sector[index * 2] | (uint16_t)dma->sector[index * 2 + 1] << 8;
 }
 
+static bool identify_transfer(Disk *disk)
+{
+    volatile uint32_t *port = disk->port;
+    if (send_command(disk, IDENTIFY, 0, 0)) return true;
+    const uint32_t irq = REG(port, IS), tfd = REG(port, TFD);
+    if (disk->removed) return id_failure("link", REG(port, SSTS));
+    if (irq & 0x7d000000u) return id_failure("PxIS", irq);
+    if (tfd & 0xa9) return id_failure("PxTFD", tfd);
+    if (REG(port, CI)) return id_failure("timeout CI", REG(port, CI));
+    if (REG(port, SACT)) return id_failure("active", REG(port, SACT));
+    return id_failure("bytes", disk->dma->commands[0].transferred);
+}
+
 static uint64_t identify(Disk *disk)
 {
     const PortDma *dma = disk->dma;
-    if (!send_command(disk, IDENTIFY, 0, 0) || !(identify_word(dma, 83) & (1u << 10)))
-        return 0;
+    if (!identify_transfer(disk)) return 0;
+    if (!(identify_word(dma, 83) & (1u << 10)))
+        return id_failure("no LBA48 w83", identify_word(dma, 83));
     disk->block_bytes = 512;
     if ((identify_word(dma, 106) & 0xd000) == 0x5000) {
         const unsigned words = identify_word(dma, 117) | (unsigned)identify_word(dma, 118) << 16;
         if (words != 256 && words != 2048)
-            return 0;
+            return id_failure("sector words", words);
         disk->block_bytes = words * 2;
     }
     uint64_t count = 0;
     for (unsigned i = 0; i < 4; ++i)
         count |= (uint64_t)identify_word(dma, 100 + i) << (i * 16);
-    return count <= BARE_GUEST_DISK_MAX / disk->block_bytes ? count : 0;
+    if (!count || count > BARE_GUEST_DISK_MAX / disk->block_bytes)
+        return id_failure("capacity high", (uint32_t)(count >> 32));
+    return count;
 }
 
-static void start_port(Disk *disk)
+/* Only initial discovery, before any commands or device identity are
+ * retained. Some BIOSes leave aggressive link power management enabled.
+ * Partial/Slumber can report DET=1. Never interpret this as a ready disk. */
+static bool discovery_link(volatile uint32_t *port)
+{
+    uint32_t status = REG(port, SSTS);
+    if ((status & 0xf0f) == 0x103) return true;
+    unsigned ipm = (status >> 8) & 15, det = status & 15;
+    if ((ipm != 2 && ipm != 6) || (det != 1 && det != 3))
+        return id_failure("link", status);
+    if (REG(port, CI) || REG(port, SACT) || !wait_clear(&REG(port, CMD), 0xf0000000u, 100000))
+        return id_failure("wake busy", REG(port, CMD));
+    bare_serial("Bare86: requesting active SATA link\n");
+    REG(port, CMD) = (REG(port, CMD) & 0x03ffffffu) | (1u << 28);
+    uint64_t until = bare_time_us() + 500000;
+    do {
+        status = REG(port, SSTS);
+        if ((status & 0xf0f) == 0x103 && !(REG(port, CMD) >> 28)) return true;
+        cpu_pause();
+    } while (bare_time_us() < until);
+    return id_failure("wake link", status);
+}
+
+static bool prepare_disk(volatile uint32_t *port)
+{
+    if (REG(port, CI) || REG(port, SACT))
+        return id_failure("active", REG(port, CI) | REG(port, SACT));
+    if (!discovery_link(port)) return false;
+    if (REG(port, SIG) != 0x101) return id_failure("signature", REG(port, SIG));
+    /* Keep the link awake across stop/start and subsequent polled I/O.
+     * Preserve speed and DET, never initiate a COMRESET. */
+    REG(port, CMD) &= ~((3u << 26) | (15u << 28));
+    REG(port, SCTL) |= 3u << 8;
+    if (!stop_port(port)) return id_failure("stop", REG(port, CMD));
+    return discovery_link(port);
+}
+
+static bool start_port(Disk *disk)
 {
     volatile uint32_t *port = disk->port;
     PortDma *dma = disk->dma;
@@ -210,8 +286,40 @@ static void start_port(Disk *disk)
     REG(port, IE) = 0;
     REG(port, SERR) = UINT32_MAX;
     REG(port, IS) = UINT32_MAX;
+    /* AHCI 10.3.1: program the receive buffer and enable FIS reception
+     * before starting the command engine. Firmware may still be settling. */
     REG(port, CMD) |= FRE;
+    if (!wait_running(port, FRE | FR))
+        return id_failure("FIS engine", REG(port, CMD));
+    if (!wait_clear(&REG(port, TFD), 0x88, 5000000))
+        return id_failure("busy", REG(port, TFD));
+    if ((REG(port, SSTS) & 0xf0f) != 0x103 || (REG(port, IS) & PORT_LINK_CHANGED))
+        return id_failure("link", REG(port, SSTS));
+    if (REG(port, CI) || REG(port, SACT) || (REG(port, CMD) & CR))
+        return id_failure("not idle", REG(port, CMD));
     REG(port, CMD) |= ST;
+    if (!wait_running(port, ST | CR))
+        return id_failure("cmd engine", REG(port, CMD));
+    return true;
+}
+
+/* Retry only initial discovery, only after an idle, stable port has been
+ * stopped. Never retry a write, a hot-unplug or a resume identity check. */
+static uint64_t probe_disk(Disk *disk)
+{
+    volatile uint32_t *port = disk->port;
+    REG(port, CMD) &= ~(uint32_t)ATAPI;
+    if (!start_port(disk)) return 0;
+    uint64_t blocks = identify(disk);
+    if (blocks || disk->removed || (REG(port, IS) & (PORT_LINK_CHANGED | 0x3d000000u)) ||
+        (REG(port, SSTS) & 0xf0f) != 0x103 || REG(port, SACT) || REG(port, CI) ||
+        (REG(port, TFD) & 0xa9) || REG(port, SIG) != 0x101 ||
+        disk->dma->commands[0].transferred == 512)
+        return blocks;
+    if (!stop_port(port) || (REG(port, IS) & PORT_LINK_CHANGED) || !start_port(disk))
+        return 0;
+    bare_serial("Bare86: retrying incomplete AHCI IDENTIFY once\n");
+    return identify(disk);
 }
 
 static volatile uint32_t *claim_controller(BarePci device, const PortDma *dma, size_t dma_bytes)
@@ -408,12 +516,14 @@ void bare_ahci_scan(unsigned guest_drives, bool want_settings)
             uint32_t link = REG(port, SSTS);
             if (local_id && (link & 15))
                 bare_disk_progress(BARE_LINK, "AHCI", i, address, link);
-            if ((link & 0xf0f) != 0x103 || REG(port, SIG) != 0x101 ||
-                REG(port, CI) || REG(port, SACT) || !stop_port(port))
+            if (!(link & 15) || REG(port, SIG) == atapi_signature) continue;
+            if (!prepare_disk(port)) {
+                if (local_id)
+                    bare_disk_progress(BARE_IDENTIFY, "AHCI", i, address, REG(port, TFD));
                 continue;
+            }
             Disk candidate = {.port = port, .controller = device, .dma = &buffers[reserved]};
-            start_port(&candidate);
-            candidate.blocks = identify(&candidate);
+            candidate.blocks = probe_disk(&candidate);
             if (local_id)
                 bare_disk_progress(candidate.blocks ? BARE_SECTOR : BARE_IDENTIFY,
                                    "AHCI", i, address, REG(port, TFD));
@@ -486,30 +596,36 @@ static bool ahci_esp_read(void *ctx, uint32_t lba, unsigned sectors, uint8_t *bu
     return read_disk((Disk *)ctx, lba, sectors, buf);
 }
 
-bool bare_ahci_probe_esp(BareEspDiskVisitor visitor, void *user_ctx)
+static bool probe_ports(BareEspDiskVisitor visitor, void *user_ctx, BareDiskTest report)
 {
-    if (!visitor)
+    if (!visitor && !report)
         return false;
     BarePci device;
     unsigned cursor = 0;
     PortDma *probe_dma = &buffers[GUEST_DRIVES + 1];
     while (bare_pci_next(0x0106, &cursor, &device)) {
         volatile uint32_t *controller = claim_controller(device, probe_dma, sizeof(*probe_dma));
-        if (!controller)
+        if (!controller) {
+            if (report) report("AHCI", 0, 0, 0, NULL, NULL, "controller unavailable");
             continue;
+        }
         const uint32_t ports = port_map(device, controller);
         for (unsigned i = 0; i < 32; ++i) {
             if (!(ports & (1u << i)))
                 continue;
             volatile uint32_t *port = controller + (0x100 + i * 0x80) / 4;
-            if ((REG(port, SSTS) & 0xf0f) != 0x103 || REG(port, SIG) != 0x101 ||
-                REG(port, CI) || REG(port, SACT) || !stop_port(port))
+            if (!(REG(port, SSTS) & 15) || REG(port, SIG) == atapi_signature) continue;
+            if (!prepare_disk(port)) {
+                if (report) report("AHCI", i, 0, 0, NULL, NULL, id_status);
                 continue;
+            }
             Disk candidate = {.port = port, .controller = device, .dma = probe_dma};
-            start_port(&candidate);
-            candidate.blocks = identify(&candidate);
+            candidate.blocks = probe_disk(&candidate);
             bool done = false;
-            if (!candidate.removed && candidate.blocks && candidate.block_bytes)
+            if (report)
+                report("AHCI", i, candidate.blocks * candidate.block_bytes, candidate.block_bytes,
+                       ahci_esp_read, &candidate, candidate.blocks ? NULL : id_status);
+            else if (!candidate.removed && candidate.blocks && candidate.block_bytes)
                 done = visitor(ahci_esp_read, &candidate, user_ctx);
             if (!stop_port(port))
                 return done;
@@ -518,6 +634,16 @@ bool bare_ahci_probe_esp(BareEspDiskVisitor visitor, void *user_ctx)
         }
     }
     return false;
+}
+
+bool bare_ahci_probe_esp(BareEspDiskVisitor visitor, void *user_ctx)
+{
+    return probe_ports(visitor, user_ctx, NULL);
+}
+
+void bare_ahci_test(BareDiskTest report)
+{
+    probe_ports(NULL, NULL, report);
 }
 
 static bool optical_receive(const void *context, const uint8_t packet[16],
@@ -567,8 +693,7 @@ static bool attach_optical(void)
                 continue;
             optical_drive = (Disk){.port = port, .controller = device, .dma = &optical_dma};
             REG(port, CMD) |= ATAPI;
-            start_port(&optical_drive);
-            if (send_command(&optical_drive, IDENTIFY_PACKET, 0, 0)) {
+            if (start_port(&optical_drive) && send_command(&optical_drive, IDENTIFY_PACKET, 0, 0)) {
                 const uint16_t config = identify_word(&optical_dma, 0);
                 if (((config >> 8) & 31) == 5 && (config & 3) <= 1)
                     return true;
@@ -887,7 +1012,7 @@ static bool s3_restore_port(S3Port *port)
     }
     if (port->optical)
         REG(disk->port, CMD) |= ATAPI;
-    start_port(disk);
+    if (!start_port(disk)) return false;
     const bool ready = port->optical ? send_command(disk, IDENTIFY_PACKET, 0, 0) :
                                       identify(disk) == port->blocks && disk->block_bytes == port->block_bytes;
     if (!ready || memcmp(port->serial, disk->dma->sector + 20, sizeof(port->serial)) ||

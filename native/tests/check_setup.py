@@ -3,7 +3,10 @@
 """Exercise the graphical setup tests in an isolated VM without a destination disk."""
 import argparse
 import array
+import hashlib
+import statistics
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -17,9 +20,11 @@ from smoke import Monitor, wait_serial
 def check_sound(recording):
     with wave.open(str(recording)) as f:
         assert f.getsampwidth() == 2
-        samples = array.array('h', f.readframes(f.getnframes()))[::f.getnchannels()]
+        assert f.getnchannels() == 2, "stereo capture required"
+        raw = array.array('h', f.readframes(f.getnframes()))
         if sys.byteorder == "big":
-            samples.byteswap()
+            raw.byteswap()
+        samples, right = raw[::2], raw[1::2]
         width = f.getframerate() // 10
     # PCM sweep and noise burst, then an extended FM melody.
     windows = []
@@ -34,6 +39,18 @@ def check_sound(recording):
     assert any(amp > 2500 and 350 < hz < 810 for amp, hz in ramp), "missing rising PCM"
     fm = [hz for amp, hz in windows[burst[-1]+1:] if 500 < amp < 6000 and 200 <= hz <= 600]
     assert len(fm) >= 20 and max(fm)-min(fm) >= 150, "missing changing FM melody"
+    # OPL3 NEW mode routes the two banks separately. A duplicated mono
+    # recording would have the same zero-crossing rate on both channels.
+    stereo = 0
+    for i, (amp, melody) in enumerate(windows):
+        if i <= burst[-1] or amp < 500 or not 200 <= melody <= 600:
+            continue
+        bass = right[i*width:(i+1)*width]
+        hz = sum(a < 0 <= b for a, b in zip(bass, bass[1:])) * 10
+        if max(bass)-min(bass) > 400 and 40 <= hz <= 150 and melody >= 2*hz:
+            stereo += 1
+    assert stereo >= 16, f"missing independent OPL3 bass channel ({stereo} windows)"
+    print(f"OPL3 stereo verified in {stereo} windows")
 
 
 def main():
@@ -42,8 +59,17 @@ def main():
     parser.add_argument("media", type=Path)
     parser.add_argument("work", type=Path)
     parser.add_argument("--source", choices=("ide", "ehci", "xhci"), default="ide")
+    parser.add_argument("--speed", action="store_true", help="Time setup and three CPU samples on the same VM")
+    parser.add_argument("--removable", action="store_true", help="Provide read-only FDC and IDE CD test media")
+    parser.add_argument("--no-nic", action="store_true", help="Check N/A for missing Ethernet and drives")
+    parser.add_argument("--native-disk", type=Path,
+                        help="Test a fresh installed disk, SATA 512 or NVMe 4Kn on uefi64")
+    parser.add_argument("--broken-header", action="store_true",
+                        help="Damage only the test copy of the installation header")
     parser.add_argument("--qemu", type=Path, default=Path("C:/Program Files/qemu"))
     args = parser.parse_args()
+    if args.speed and (args.native_disk or args.removable or args.no_nic):
+        parser.error("--speed needs the standard diagnostic VM without additional test modes")
     media = args.media.resolve(strict=True)
     if not media.is_file():
         parser.error("Use a regular image file")
@@ -53,11 +79,24 @@ def main():
     share = qemu / "share"
     arch = "x86_64" if args.firmware == "uefi64" else "i386"
     cpu = {"uefi32": "qemu32", "uefi64": "qemu64", "bios": "pentium"}[args.firmware]
+    if args.speed and args.firmware == "bios":
+        cpu = "n270"
     command = [qemu / f"qemu-system-{arch}.exe", "-L", share, "-machine", "pc,accel=tcg",
                "-cpu", cpu, "-m", "512M", "-display", "none", "-nic", "none", "-qmp", "stdio",
                "-monitor", "none", "-serial", "file:serial.log", "-no-reboot",
                "-audiodev", "wav,id=snd,path=tones.wav", "-device", "AC97,audiodev=snd",
-               "-device", "e1000", "-device", "piix3-usb-uhci"]
+               "-device", "piix3-usb-uhci"]
+    if not args.no_nic:
+        command += ["-device", "e1000"]
+    if args.removable:
+        floppy = bytearray(1440*1024)
+        struct.pack_into("<H", floppy, 11, 512)
+        struct.pack_into("<H", floppy, 19, 2880)
+        struct.pack_into("<HH", floppy, 24, 18, 2)
+        (work/"floppy.img").write_bytes(floppy)
+        (work/"disc.iso").write_bytes(bytes(range(256))*8192)
+        command += ["-boot", "order=c", "-drive", "if=floppy,format=raw,readonly=on,file=floppy.img",
+                    "-drive", "if=ide,index=2,media=cdrom,format=raw,readonly=on,file=disc.iso"]
     if args.source == "ide":
         command += ["-drive", f"if=ide,index=0,snapshot=on,format=raw,file={media}"]
     else:
@@ -70,6 +109,32 @@ def main():
         shutil.copyfile(share / "edk2-i386-vars.fd", work / "vars.fd")
         command += ["-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={share}/edk2-{arch}-code.fd",
                     "-drive", "if=pflash,format=raw,unit=1,file=vars.fd"]
+    if args.native_disk:
+        if not args.native_disk.is_file() or args.source == "ide":
+            parser.error("Use a regular installed image and a USB source")
+        disk = work / "copy.img"
+        shutil.copyfile(args.native_disk, disk)
+        nvme = args.firmware == "uefi64"
+        with disk.open("r+b") as f:
+            mbr = f.read(512)
+            assert mbr[466] == 0xda
+            start = int.from_bytes(mbr[470:474], "little") * (4096 if nvme else 512)
+            f.seek(start)
+            assert f.read(4) == b"B86V"
+            if args.broken_header:
+                f.seek(start)
+                f.write(b"BAD!")
+        def digest():
+            with disk.open("rb") as f:
+                return hashlib.file_digest(f, "sha256").digest()
+        before = digest()
+        command += ["-drive", "if=none,id=target,format=raw,file=copy.img"]
+        if nvme:
+            command += ["-device", "nvme,serial=Test,drive=target,bootindex=2,"
+                        "logical_block_size=4096,physical_block_size=4096"]
+        else:
+            command += ["-device", "ich9-ahci,id=sata", "-device",
+                        "ide-hd,bus=sata.0,drive=target,bootindex=2"]
     log = work / "serial.log"
     with (work / "qemu.log").open("w") as err:
         vm = subprocess.Popen(command, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -93,6 +158,97 @@ def main():
 
             wait("installer: main menu")
             screenshot("menu")
+            if args.speed:
+                key("down")
+                key("ret")
+                wait("host ready")
+                started = time.monotonic()
+                key("ret")
+                wait("host VMX=")
+                handoff = time.monotonic()
+                wait("splash displayed")
+                splash = time.monotonic()
+                wait("software CPU backend")
+                backend = time.monotonic()
+                wait("HARDWARE TEST")
+                ready = time.monotonic()
+                print(f"Setup {ready-started:.2f}s, handoff {handoff-started:.2f}s, "
+                      f"to splash {splash-handoff:.2f}s, to backend {backend-splash:.2f}s, "
+                      f"to test menu {ready-backend:.2f}s", flush=True)
+                screenshot("suite")
+                for _ in range(6):
+                    key("down")
+                samples = []
+                for i in range(3):
+                    key("ret")
+                    wait("iterations/s", i+1)
+                    output = log.read_text().rsplit("iterations/s", 1)[0]
+                    samples.append(int(output.rstrip().splitlines()[-1]))
+                    assert samples[-1] > 0
+                    wait("HARDWARE TEST", i+2)
+                    print(f"CPU sample {i+1}: {samples[-1]} iterations/s", flush=True)
+                print(f"Median: {statistics.median(samples)} iterations/s", flush=True)
+                screenshot("result")
+                return
+            if args.no_nic:
+                for k in ("down", "ret"):
+                    key(k)
+                wait("host ready")
+                key("ret")
+                wait("HARDWARE TEST")
+                screenshot("initial")
+                for k in ("up", "up", "up", "ret"):
+                    key(k)
+                wait("Host NIC unavailable")
+                screenshot("no-nic")
+                wait("HARDWARE TEST", 2)
+                for i, marker in enumerate(("CD table ready", "floppy table ready")):
+                    key("up")
+                    key("ret")
+                    wait(marker)
+                    screenshot(f"absent-{i}")
+                    key("ret")
+                    wait("HARDWARE TEST", i+3)
+                screenshot("unavailable")
+                assert log.read_text().count("\nN/A") >= 3, log.read_text()[-800:]
+                print("Absent Ethernet, CD and floppy N/A verified")
+                return
+            if args.native_disk:
+                # Third from the bottom regardless of the Update entry.
+                for k in ("up", "up", "up", "ret"):
+                    key(k)
+                wait("host ready")
+                screenshot("hardware")
+                key("ret")
+                wait("HARDWARE TEST")
+                screenshot("suite")
+                for k in ("up", "up", "up", "up", "up", "up", "ret"):
+                    key(k)
+                wait("native disk table ready")
+                screenshot("native")
+                result = log.read_text()
+                bus = "NVMe 1" if nvme else "AHCI 0"
+                status = "FAIL   Bare86 header mismatch" if args.broken_header else "PASS"
+                assert f"native disk test {bus}   {status}" in result, result[-600:]
+                if not args.broken_header:
+                    assert "Bare86 header OK" in result
+                key("ret")
+                wait("HARDWARE TEST", 2)
+                screenshot("returned")
+                key("ret")
+                wait("native disk table ready", 2)
+                key("esc")
+                wait("HARDWARE TEST", 3)
+                assert log.read_text().count("native disk test " + bus) == 1
+                key("esc")
+                key("ret")
+                wait("Restart computer")
+                key("right")
+                key("ret")
+                vm.wait(timeout=12)
+                assert digest() == before, "native test modified disk contents"
+                print(args.firmware, bus, status, "verified, no disk changes")
+                return
             for k in ("down", "ret"):
                 key(k)
             wait("host ready")
@@ -116,21 +272,29 @@ def main():
             screenshot("suite")
             for k in ("up", "up", "ret"):
                 key(k)
-            for i, marker in enumerate(("VGA 2D", "3D PIPELINE", "SOUND BLASTER", "ADLIB", "KEYBOARD", "MOUSE")):
+            for i, marker in enumerate(("VGA 2D", "3D PIPELINE", "SOUND BLASTER", "OPL3 STEREO", "KEYBOARD", "MOUSE")):
                 wait(" /  " + marker)
+                if i in (2, 3):
+                    wait("PCM waveform ready" if i == 2 else "FM score ready")
+                    time.sleep(.65 if i == 2 else 1.4)
                 screenshot(f"test-{i+1}")
                 if i < 4:
                     wait("B86 confirm", i+1)
                 key("spc")
                 wait("\nSKIP", i+1)
             wait("Voodoo2 RGB565 OK")
-            for i, marker in enumerate(("CPU SPEED", "GUEST RAM", "IDE DISK", "ETHERNET")):
+            for i, marker in enumerate(("CPU SPEED", "GUEST RAM", "IDE DISK", "NATIVE DISK TEST", "FLOPPY", "CD-ROM", "ETHERNET")):
                 wait(" /  " + marker)
+                if i == 4: wait("floppy table ready")
+                if i == 5: wait("CD table ready")
                 screenshot(f"test-{i+7}")
             wait("HARDWARE TEST", 2)
             for result in ("iterations/s", "30\r\nMiB verified", "IDE readback OK",
                            "Host NIC attached", "NE2000 RAM OK"):
                 wait(result)
+            if args.removable:
+                assert "Floppy test FDC PASS 2880 blocks" in log.read_text()
+                assert "CD-ROM test IDE PASS 1024 blocks" in log.read_text()
             screenshot("devices")
             for _ in range(6):
                 key("down")
@@ -158,7 +322,9 @@ def main():
             amber = bytes((240, 199, 111))
             positions = [{j for j in range(0, len(frame), 3) if frame[j:j+3] == amber}
                          for frame in frames]
-            assert positions[0] and len(positions[0]) == len(positions[1]) == len(positions[2])
+            # A scaled 10x10 cursor may span one more pixel at a new origin.
+            assert all(positions)
+            assert max(map(len, positions)) <= min(map(len, positions)) * 1.22
             for i in (1, 2):
                 assert positions[i-1].isdisjoint(positions[i]), "pointer did not move"
                 for j in positions[i-1]:

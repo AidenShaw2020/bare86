@@ -6,6 +6,6 @@ SECTIONS {
     .rodata : { *(.rodata .rodata.*) }
     .data : { *(.data .data.*) }
     .bss : { *(.bss .bss.*) *(COMMON) }
-    ASSERT(. <= 0xc400, "diagnostics exceed first floppy cylinder")
+    ASSERT(. <= 0xe800, "diagnostics exceed three floppy tracks")
     /DISCARD/ : { *(.eh_frame*) *(.comment) *(.note*) }
 }

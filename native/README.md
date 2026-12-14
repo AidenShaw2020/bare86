@@ -118,6 +118,13 @@ media sources.
 
 Win+F11 opens Settings. Tab changes page, arrows adjust values, Enter saves
 and Esc closes. Installed systems have CPU, GPU, SOUND, INPUT and POWER tabs.
+In **INPUT → Key mapping**, select a function and press Space, then a key
+alone or with Win. Esc cancels capture, Delete clears the assignment, and
+Enter saves it. Esc before saving discards binding changes. The fixed
+Win+F11 and Win+F12 shortcuts stay available. Duplicate assignments are
+rejected. Available actions include master and headphone volume, mute
+and restore, Settings and Disk manager. All extra bindings start empty.
+Only keys reported by the host keyboard driver can be assigned.
 CPU speed limits interpreted execution approximately. Framebuffer picture
 options are 4:3, fill and native pixels. The headphones slider attenuates
 HDA headphone pins. POWER controls restart after guest shutdown and lid sleep
@@ -587,9 +594,17 @@ compatible framebuffer is available. The menu reads disk metadata and skips
 the initial full-image checksum pass. Check your download before using it.
 Corruption in the image body can now be detected **after** writes have begun.
 
-Select **Install Bare86** with the arrow keys and **Enter**. Choose a disk. Check its firmware
-identifier, capacity and sector size before confirming. The source disk is
-excluded. Disconnect unrelated storage before installation.
+Select **Install Bare86** with the arrow keys and **Enter**. The disk table
+shows up to four drives per page. Check the identifier, capacity in MiB,
+logical sector size and status again in the confirmation dialog. UEFI
+numbers are local to the current list. Where available, the label includes
+the bus, port or namespace, PCI device and function, and EFI partition number.
+During an EFI update, capacity and sector size refer to the parent disk.
+If firmware cannot identify it, these fields show **--**.
+
+The installer excludes its source disk. Disconnect unrelated storage before
+installation. The guest receives all space available after the Bare86 system,
+metadata and update areas. Partition the virtual disk inside the guest OS setup.
 
 - **Blank** means the initial metadata samples were empty. Setup checks the
   firmware region and guest boot and end areas before writing. This is not a scan of all guest sectors.
@@ -616,12 +631,33 @@ the installed disk with **Restart computer**. A companion payload still requires
 
 Choose **Hardware test** even if there is no eligible installation target.
 On the host screen, use the arrows and Enter to run a CPU CRC32 check, a
-16 KiB scratch RAM test, read the first, middle and last sectors of eligible
-disks, or list PCI controllers. These checks do not install anything.
+16 KiB scratch RAM test, read disk samples, or list PCI controllers.
+**Firmware disk read** checks eligible targets through BIOS or UEFI. It
+can succeed even when a native storage driver cannot access the disk.
+
+**Virtual PC tests → Native disk test** uses the actual Bare86 storage
+drivers. It checks AHCI identification and samples the first, middle and
+last blocks on detected AHCI, NVMe and IDE disks. For a recognized Bare86
+layout it also checks the partition bounds and volume header. The test
+issues no disk writes. Read success does not prove that the correct disk
+will boot or that the file systems are healthy. Use the arrows to select a
+disk and see its failure reason. Enter on **Back** or Esc returns to the
+suite. Space skips the test. Run all advances after three seconds. The
+first scan is reused until reboot. The table holds at most 128 entries.
+The serial log contains every result. On a fatal graphical startup error,
+press Enter on **Restart computer** to reboot the host.
+
+Use a fresh QEMU installation to exercise the test and compare disk contents
+before and after. Add `--broken-header` to check detection of damage on a
+disposable copy. Use `uefi64` for NVMe 4Kn and `bios` or `uefi32` for SATA.
+
+```sh
+python native/tests/check_setup.py bios work/bare86-installer-universal.img work/check-native --source ehci --native-disk work/sata/target.img
+```
 
 **Virtual PC tests** launches a temporary 32 MiB guest. No existing guest or
 installation target is attached. Use the arrows and Enter to choose one test,
-run all or restart. Space or Esc skips a running check. Select Yes, No or Skip
+run all or restart. Space skips a running check. Esc returns from the disk table or skips other tests. Select Yes, No or Skip
 when asked about the picture or sound. Choose **Restart** and press Enter to confirm a restart.
 Remove the installer first to return to the normal boot disk.
 
@@ -630,13 +666,22 @@ Remove the installer first to return to the normal boot disk.
 | VGA graphics | Color bars, gray ramp, checkerboard and pixel readback |
 | Voodoo2 | RGB565 triangle and background readback, followed by a CPU-projected rotating cube |
 | Sound Blaster | A synthesized launch effect via guest SB16 PCM |
-| AdLib | A short original two-channel FM tune |
+| OPL3 stereo | Night drive uses YMF262 NEW mode. Left melody on bank 0 and right bass on bank 1. |
 | Keyboard | Press A, B, C and Enter in order |
 | Mouse | Move the pointer and click the left button |
 | CPU speed | Integer loop iterations per guest second, measured with the guest PIT |
 | Guest RAM | Two patterns over 30 MiB, excluding the lowest and highest MiB |
-| IDE disk | Write and read back 16 KiB on a temporary 2 MiB RAM disk |
-| Ethernet | NE2000 packet RAM readback and host driver attachment, with no wire or link test |
+| IDE disk (RAM) | Write and read back 16 KiB on a temporary 2 MiB RAM disk |
+| Native disk test | Read-only host storage snapshot requested through a fixed report in diagnostic RAM |
+| Floppy | Read host FDC media or a USB floppy snapshot without writing |
+| CD-ROM | Read first, middle and last blocks of host IDE, AHCI and USB data discs |
+| Ethernet | N/A without a bound host controller. Otherwise check NE2000 packet RAM without a wire or link test. |
+
+For removable drives, N/A indicates that a drive with readable media was
+not available. Insert the disk before starting the check. Open the test
+again to rescan. Back returns to the list. A failed read after capacity
+detection is reported as FAIL. The sound test uses two independent
+two-operator voices and does not check all four-operator algorithms.
 
 A successful graphics test can use software rendering. It does not certify
 physical GPU acceleration. Keyboard and mouse input can arrive through USB
@@ -649,6 +694,18 @@ python native/tests/check_setup.py bios work/bare86-installer.img work/qa-bios -
 python native/tests/check_setup.py uefi64 work/bare86-installer.img work/qa-uefi
 python native/tests/check_install.py bios ia32 work/bare86-installer.img work/qa-format --case format
 python native/tests/check_install.py bios ia32 work/bare86-installer.img work/qa-cancel --case format-cancel --usb-source ehci
+```
+
+To compare diagnostic builds, use one disposable directory per image and
+run them sequentially with the same QEMU version. This BIOS test selects
+the N270 CPU model under TCG. It times the transition from **Virtual PC
+tests** to the diagnostic menu at serial milestones, then runs **CPU speed**
+three times and reports the median. Compare real machines separately using
+the same boot media and peripherals. The score measures guest throughput
+and depends on the emulator, host timer and device overhead.
+
+```sh
+python native/tests/check_setup.py bios work/bare86-installer-universal.img work/qa-speed --source ehci --speed
 ```
 
 The QEMU installer check accepts `--controller nvme` with either UEFI

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Booted inside the Bare86 guest. Only the first floppy cylinder is needed. */
+/* Booted inside the Bare86 guest. Load three tracks below the 64 KiB DMA boundary. */
 .code16
 .section .text.entry,"ax"
 .globl _start
@@ -21,6 +21,12 @@ _start:
     movw $0x0212, %ax
     movw $1, %cx
     movw $0x100, %dx
+    int $0x13
+    jc bad
+    movw $0xc400, %bx
+    movw $0x0212, %ax
+    movw $0x0101, %cx
+    xorw %dx, %dx
     int $0x13
     jc bad
     movw $0x13, %ax

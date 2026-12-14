@@ -570,7 +570,7 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
 
     for (unsigned transport = 0; transport < 2; ++transport) {
         bool ahci = transport == 0;
-        if (!boot.local_disk && !boot.setup_ftp && !(boot.flags & ((ahci ? BARE_EXTERNAL_AHCI : BARE_EXTERNAL_NVME) | BARE_SETTINGS_DISK)))
+        if (!boot.local_disk && !boot.setup_ftp && !boot.setup_test && !(boot.flags & ((ahci ? BARE_EXTERNAL_AHCI : BARE_EXTERNAL_NVME) | BARE_SETTINGS_DISK)))
             continue;
         BarePci device;
         unsigned cursor = 0;
@@ -586,7 +586,7 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
 
     /* The installed OSD can open USB media after ExitBootServices even
      * when no removable drive was configured at boot. */
-    const bool usb_removable = boot.local_disk || boot.usb_optical || boot.usb_floppy;
+    const bool usb_removable = boot.local_disk || boot.setup_test || boot.usb_optical || boot.usb_floppy;
     if ((boot.flags & (BARE_USE_XHCI | BARE_ETHERNET)) || usb_removable) {
         BarePci device;
         unsigned cursor = 0;

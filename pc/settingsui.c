@@ -53,7 +53,7 @@ typedef enum {
     ROW_HEADING,
     ROW_TOGGLE,
     ROW_CHOICE,           /* one of a list of numbers */
-    ROW_VOLUME
+    ROW_VOLUME, ROW_BIND, ROW_GAP
 } RowKind;
 
 typedef struct {
@@ -149,6 +149,7 @@ static const Row templates[] = {
     { ROW_VOLUME,  "Covox / Sound Source", config_get_mix_covox, config_set_mix_covox, 0, 0, EFFECT_NOW },
 
 #if defined(BARE86_BUILD)
+    { ROW_HEADING, "Audio output",         0, 0, 0, 0, EFFECT_NOW },
     { ROW_CHOICE,  "HDA analog output",    bare_settings_hda_analog_get, bare_settings_hda_analog_set,
                                             0, 0, EFFECT_NOW },
     { ROW_CHOICE,  "Host audio output",    bare_settings_audio_get, bare_settings_audio_set,
@@ -156,12 +157,25 @@ static const Row templates[] = {
 #endif
 
     { ROW_TAB,     "INPUT",                0, 0, 0, 0, EFFECT_NOW },
+#if defined(BARE86_BUILD)
+    { ROW_HEADING, "Devices",              0, 0, 0, 0, EFFECT_NOW },
+#endif
     { ROW_TOGGLE,  "Mouse",                config_get_mouse, config_set_mouse, 0, 0, EFFECT_DEVICE },
     { ROW_CHOICE,  "Mouse speed",          config_get_mouse_speed, config_set_mouse_speed,
                                            mouse_speed_options, 9, EFFECT_NOW },
     { ROW_TOGGLE,  "Invert mouse Y",       config_get_mouse_invert_y, config_set_mouse_invert_y, 0, 0, EFFECT_NOW },
     { ROW_TOGGLE,  "Joystick",             config_get_joystick, config_set_joystick, 0, 0, EFFECT_DEVICE },
 
+#if defined(BARE86_BUILD)
+    { ROW_HEADING, "Key mapping", 0, 0, 0, 0, EFFECT_NOW },
+    { ROW_BIND, "Volume down", 0, 0, 0, BIND_VOLUME_DOWN, EFFECT_NOW },
+    { ROW_BIND, "Volume up", 0, 0, 0, BIND_VOLUME_UP, EFFECT_NOW },
+    { ROW_BIND, "Mute / unmute", 0, 0, 0, BIND_MUTE, EFFECT_NOW },
+    { ROW_BIND, "Headphones volume down", 0, 0, 0, BIND_PHONES_DOWN, EFFECT_NOW },
+    { ROW_BIND, "Headphones volume up", 0, 0, 0, BIND_PHONES_UP, EFFECT_NOW },
+    { ROW_BIND, "Settings", 0, 0, 0, BIND_SETTINGS, EFFECT_NOW },
+    { ROW_BIND, "Disk manager", 0, 0, 0, BIND_DISKS, EFFECT_NOW },
+#endif
     { ROW_TAB,     "POWER",                0, 0, 0, 0, EFFECT_NOW },
 #if !defined(BARE86_BUILD)
     { ROW_CHOICE,  "When power returns",   config_get_power_restore, config_set_power_restore,
@@ -175,10 +189,19 @@ static const Row templates[] = {
 };
 #define ALL_ROWS ((int)(sizeof templates / sizeof templates[0]))
 #if defined(BARE86_BUILD)
-static Row rows[ALL_ROWS];
+/* Allow a spacer before each heading except the first one on a page. */
+static Row rows[2 * ALL_ROWS];
 static int row_count;
-static bool panel_changed;
+static bool panel_changed, capturing;
+static const char *binding_error;
 #define ROW_COUNT row_count
+static void append_row(const Row *r)
+{
+    if (r->kind == ROW_HEADING && row_count && rows[row_count-1].kind != ROW_TAB)
+        rows[row_count++] = (Row){ .kind = ROW_GAP };
+    rows[row_count++] = *r;
+}
+
 /* Non-installed payloads keep the original SOUND / INPUT / GPU layout.
  * They have no machine record and must not advertise machine settings. */
 static void prepare_pages(void)
@@ -191,15 +214,16 @@ static void prepare_pages(void)
                 for (; i < ALL_ROWS && !(templates[i].kind == ROW_TAB &&
                      !strcmp(templates[i].label, "POWER")); ++i) {
                     const Row *a = templates + i;
+                    if (a->kind == ROW_BIND || (a->kind == ROW_HEADING && !strcmp(a->label, "Key mapping"))) continue;
                     if (a->get != config_get_mouse && a->get != config_get_joystick &&
-                        a->get != config_get_mix_headphones) rows[row_count++] = *a;
+                        a->get != config_get_mix_headphones) append_row(a);
                 }
                 rows[row_count++] = (Row){ ROW_TAB, "GPU", 0, 0, 0, 0, EFFECT_NOW };
                 rows[row_count++] = (Row){ ROW_CHOICE, "Windows 3D workspace", bare_settings_wgpu_get,
                                            bare_settings_wgpu_set, 0, 0, EFFECT_RESTART };
                 return;
             }
-        } else rows[row_count++] = *r;
+        } else append_row(r);
     }
 }
 #else
@@ -237,7 +261,7 @@ static int page_end(int start)
 
 static bool selectable(int row)
 {
-    return rows[row].kind != ROW_TAB && rows[row].kind != ROW_HEADING;
+    return rows[row].kind != ROW_TAB && rows[row].kind != ROW_HEADING && rows[row].kind != ROW_GAP;
 }
 static bool restart_requested;
 static int mem_before_confirm;         /* to put back if the answer is no */
@@ -263,6 +287,8 @@ void settingsui_open(void)
     if (state != STATE_CLOSED) return;
     state = STATE_MAIN;
 #if defined(BARE86_BUILD)
+    capturing = false;
+    binding_error = NULL;
     panel_changed = false;
 #endif
 #if WYSE_BUILD
@@ -350,6 +376,13 @@ static void format_value(const Row *r, char *out, size_t cap)
 {
     const int v = r->get ? r->get() : 0;
 #if defined(BARE86_BUILD)
+    if (r->kind == ROW_BIND) {
+        unsigned key = bare_binding(r->option_count);
+        if (capturing && r == rows + cursor) snprintf(out, cap, "Press a key...");
+        else if (!key) snprintf(out, cap, "Unassigned");
+        else snprintf(out, cap, "%s%s", key & BIND_WIN ? "Win+" : "", bare_binding_name(key));
+        return;
+    }
     if ((r->get == bare_lid_get && !bare_lid_available()) ||
         (r->get == config_get_speed_mhz && !bare_cpu_speed_available())) {
         snprintf(out, cap, "unavailable");
@@ -465,6 +498,7 @@ static void draw(void)
     if (scroll < first || scroll >= end) scroll = first;
     if (want < scroll) scroll = want;
     if (cursor >= scroll + LIST_ROWS) scroll = cursor - LIST_ROWS + 1;
+    if (rows[scroll].kind == ROW_GAP) ++scroll;
     if (scroll > first)
         osd_putchar(PANEL_X + PANEL_W - 2, LIST_TOP, '\x1E', OSD_ATTR_HINT);
     if (scroll + LIST_ROWS < end)
@@ -474,6 +508,7 @@ static void draw(void)
         const Row *r = &rows[i];
         const int y = LIST_TOP + i - scroll;
 
+        if (r->kind == ROW_GAP) continue;
         if (r->kind == ROW_HEADING) {
             osd_print(x, y, row_label(r), OSD_ATTR(OSD_YELLOW, OSD_BLUE));
             continue;
@@ -499,7 +534,7 @@ static void draw(void)
 
         bool show_arrows = selected;
 #if defined(BARE86_BUILD)
-        show_arrows = show_arrows && !row_locked(r);
+        show_arrows = show_arrows && r->kind != ROW_BIND && !row_locked(r);
 #endif
         if (show_arrows) {
             osd_putchar(vx - 2, y, '\x11', value_attr);   /* left arrow  */
@@ -512,6 +547,11 @@ static void draw(void)
 
     const int footer = PANEL_Y + PANEL_H - 2;
 #if defined(BARE86_BUILD)
+    if (rows[cursor].kind == ROW_BIND) {
+        const char *note = binding_error ? binding_error : capturing ?
+            "Key or Win + key    Esc cancel" : "Space assign    Del clear    Enter save";
+        osd_print(x, footer - 2, note, OSD_ATTR_HIGHLIGHT);
+    }
     if (rows[cursor].effect == EFFECT_RESTART) {
         const char *note = fpu_is_fixed(&rows[cursor]) ? "Included in this processor" :
             !bare_settings_available() ? "A settings disk is required to change this" :
@@ -521,7 +561,9 @@ static void draw(void)
     }
     if (bare_settings_available() && (panel_changed || config_has_changes() || bare_settings_dirty()))
         osd_print(x, footer - 1, "changed, not yet saved", OSD_ATTR_HINT);
-    if (bare_settings_available())
+    if (rows[cursor].kind == ROW_BIND)
+        osd_print(x, footer, "Tab page    Up/Down choose    Esc back", OSD_ATTR_HINT);
+    else if (bare_settings_available())
         osd_print(x, footer, "Tab page  \x18\x19 choose  \x1B\x1A change  Enter save  Esc", OSD_ATTR_HINT);
     else {
         osd_print(x, footer - 1, "Applies for this session", OSD_ATTR_HINT);
@@ -664,6 +706,24 @@ static void change(int delta)
 #endif
 }
 
+#if defined(BARE86_BUILD)
+/* Receive raw Set 1 slots before menu navigation translates the arrows. */
+bool settingsui_binding_key(unsigned slot, bool win, bool modified)
+{
+    if (state != STATE_MAIN || !capturing) return false;
+    if (slot == KEY_ESC) {
+        capturing = false;
+        binding_error = NULL;
+    } else {
+        binding_error = modified ? "Use a key alone or with Win" :
+            bare_binding_set(rows[cursor].option_count, slot | (win ? BIND_WIN : 0));
+        capturing = binding_error != NULL;
+    }
+    draw();
+    return true;
+}
+#endif
+
 bool settingsui_handle_key(int keycode, bool is_down)
 {
     if (state == STATE_CLOSED) return false;
@@ -699,6 +759,16 @@ bool settingsui_handle_key(int keycode, bool is_down)
         return true;
     }
 
+#if defined(BARE86_BUILD)
+    if (capturing) return true;
+    if (rows[cursor].kind == ROW_BIND && (keycode == KEY_SPACE || keycode == KEY_DELETE)) {
+        capturing = keycode == KEY_SPACE;
+        binding_error = NULL;
+        if (!capturing) bare_binding_set(rows[cursor].option_count, 0);
+        draw();
+        return true;
+    }
+#endif
     switch (keycode) {
     case KEY_TAB:
     case KEY_PAGEDOWN: change_page(+1); draw(); break;

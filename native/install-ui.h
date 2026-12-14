@@ -6,7 +6,7 @@
 #include "install-display.h"
 
 typedef struct {
-    char label[77];
+    DiskRow row;
     InstallTarget kind;
     uint32_t identity;
     bool is4k;
@@ -31,12 +31,7 @@ static bool describe(Choice *item, const InstallIo *io, const InstallImage *imag
     item->kind = install_target_kind(io, image, last, scratch);
     if (item->kind == INSTALL_INELIGIBLE)
         item->kind = INSTALL_OCCUPIED;
-    uint64_t mib = bytes == INSTALL_SECTOR ? (last + 1) >> 11 : (last + 1) >> 8;
-    char *p = append(item->label, name);  /* adapter supplies at most 28 characters */
-    p = append(p, "   ");
-    p = mib > UINT32_MAX ? append(p, ">4294967295") : number_text(p, (unsigned)mib);
-    p = append(p, bytes == INSTALL_SECTOR ? " MiB   512B   " : " MiB   4Kn   ");
-    append(p, item->kind == INSTALL_BLANK ? "Blank" :
+    disk_info(&item->row, name, last, item->is4k, item->kind == INSTALL_BLANK ? "Blank" :
               item->kind == INSTALL_RESUME ? "Interrupted" : "Contains data");
     return true;
 }
@@ -57,15 +52,15 @@ static void progress_ui(bool checking, unsigned percent)
 static unsigned menu(const char *const *labels, unsigned n, unsigned row, unsigned step, unsigned sel)
 {
     for (unsigned i = 0; i < n; ++i)
-        line(row + step*i, labels[i], i == sel ? WARNING : WHITE);
+        choice_line((row + step*i)*16+8, labels[i], i == sel);
     for (;;) {
         unsigned c = key();
         if (!c || c == 27) return CANCEL;
         if (c == 13) return sel;
         if (c != KEY_UP && c != KEY_DOWN) continue;
-        line(row + step*sel, labels[sel], WHITE);
+        choice_line((row + step*sel)*16+8, labels[sel], false);
         sel = (sel + (c == KEY_UP ? n-1 : 1)) % n;
-        line(row + step*sel, labels[sel], WARNING);
+        choice_line((row + step*sel)*16+8, labels[sel], true);
     }
 }
 
@@ -110,15 +105,16 @@ static unsigned choose(Choice *items, unsigned count, bool installed)
         if (page == 0) {
             unsigned selected = 0, painted = 99;
             for (;;) {
-                unsigned start = selected == count ? (count ? (count-1)/5*5 : 0) : selected/5*5;
+                unsigned start = (selected == count && count ? count-1 : selected) / 4 * 4;
                 if (painted != start) {
                     clear_panel();
-                    line(20, "Choose a destination disk", CYAN);
-                    if (!count) line(24, "No supported destination detected", WHITE);
+                    heading(21, "Choose a destination disk");
+                    if (count) disk_heading(false);
+                    else line(24, "No supported destination detected", WHITE);
                     painted = start;
                 }
-                for (unsigned i = start; i < count && i < start+5; ++i)
-                    line(22 + i - start, items[order[i]].label, selected == i ? WARNING : WHITE);
+                for (unsigned i = start; i < count && i < start+4; ++i)
+                    disk_entry(&items[order[i]].row, i-start, selected == i);
                 button(40, "Back", selected == count);
                 trace("Bare86 installer: select target\n");
                 unsigned c = key();
@@ -134,7 +130,8 @@ static unsigned choose(Choice *items, unsigned count, bool installed)
                 bool format = item->kind == INSTALL_OCCUPIED;
                 popup(format ? "Format disk and install Bare86?" :
                       item->kind == INSTALL_RESUME ? "Resume installation?" : "Install Bare86?");
-                line(23, item->label, WHITE);
+                disk_heading(false);
+                disk_entry(&item->row, 0, false);
                 if (format) {
                     line(25, "All partitions and data on this disk will be lost.", WARNING);
                     trace("Bare86 installer: format option\n");

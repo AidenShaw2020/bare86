@@ -410,9 +410,9 @@ void bios_installer_main(unsigned boot)
     __asm__ volatile("int $0x10" : "=a"(mode) : "a"(0x0f00) : "bx", "cc");
     if ((mode & 127) != 0x10) {
         __asm__ volatile("int $0x10" : : "a"(0x90) : "memory", "cc");
-        rectangle(0, 0, 80, 480, PANEL);
+        rectangle(0, 0, 80, 480, BACKGROUND);
     }
-    message("Bare86    /    BIOS update", "Reading the runtime package...", 0);
+    message("", "Reading the runtime package...", 0);
     show("Bare86 BIOS updater: validating source\n");
     DriveParameters params;
     MediaHeader header;
@@ -425,7 +425,7 @@ void bios_installer_main(unsigned boot)
     Target targets[MAX_TARGETS];
     unsigned found = 0;
     clear_panel();
-    char names[MAX_TARGETS][48];
+    DiskRow names[MAX_TARGETS];
     bool can_restore[MAX_TARGETS];
     static const char hex[] = "0123456789ABCDEF";
     for (unsigned number = HARD_DISK; number < HARD_DISK + 16 && found < MAX_TARGETS; ++number) {
@@ -441,10 +441,10 @@ void bios_installer_main(unsigned boot)
         uint32_t crc = install_crc_update(UINT32_MAX, current, SECTOR);
         can_restore[found] = get32(current + BIOS_SLOT_OFFSET) == BIOS_SLOT_MAGIC;
         targets[found++] = (Target){number, (uint32_t)params.sectors, crc};
-        char *name = names[found - 1];
-        char *p = append(number_text(name, found), ". BIOS disk 0x8");
-        *p++ = hex[number & 15];
-        append(number_text(append(p, "    "), (uint32_t)params.sectors >> 11), " MiB");
+        char name[] = "BIOS disk 0x80";
+        name[13] = hex[number & 15];
+        disk_info(&names[found-1], name, params.sectors-1, false,
+                  can_restore[found-1] ? "Restore available" : "Installed");
     }
     if (!found) {
         message("No matching Bare86 installation", "Only existing BIOS installations can be updated. Restart to exit.", 0);
@@ -452,20 +452,20 @@ void bios_installer_main(unsigned boot)
         return;
     }
     show("Bare86 BIOS updater: select target\n");
-    unsigned chosen = select_update(names[0], sizeof(names[0]), found);
+    unsigned chosen = select_update(names, found, false);
     if (chosen == found) goto canceled;
     const Target *choice = &targets[chosen];
     show("Bare86 BIOS updater: select action\n");
-    unsigned action = update_action(names[chosen], true, can_restore[chosen]);
+    unsigned action = update_action(&names[chosen], true, can_restore[chosen], false);
     if (!action) goto canceled;
     bool rollback = action == 2;
-    message("Bare86    /    BIOS update", "Writing and verifying the runtime...", 10);
+    message("", "Writing and verifying the runtime...", 10);
     Drive target = {.drive = choice->drive, .sectors = choice->size};
     if (!parameters(choice->drive, &params) || params.sectors != choice->size || params.bytes_per_sector != SECTOR ||
         (params.flags & EDD_REMOVABLE) || !disk_read(&target, 0, 1, current) ||
         install_crc_update(UINT32_MAX, current, SECTOR) != choice->crc ||
         !install(&source, &target, &header, rollback)) {
-        message("Update stopped", "Check the disk and available space before retrying.", 0);
+        failure_screen("Update stopped", "Check the disk and available space before retrying.");
         show("Bare86 BIOS updater: update failed\n");
         return;
     }

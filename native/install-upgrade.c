@@ -13,13 +13,6 @@ static const EFI_GUID file_info_guid =
     {0x09576e92, 0x6d3f, 0x11d2, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
 static const EFI_GUID path_guid = EFI_DEVICE_PATH_PROTOCOL_GUID;
 static const EFI_GUID block_guid = EFI_BLOCK_IO_PROTOCOL_GUID;
-static const EFI_GUID path_text_guid =
-    {0x8b843e20, 0x8132, 0x4852, {0x90, 0xcc, 0x55, 0x1a, 0x4e, 0x4a, 0x7f, 0x1c}};
-
-typedef struct {
-    void *node_text;
-    CHAR16 *(*path_text)(const EFI_DEVICE_PATH *, bool, bool);
-} PathToText;
 static const CHAR16 journal_name[] = L"\\EFI\\BOOT\\BAREUPG.DAT";
 static const char journal_magic[8] = {'B', '8', '6', 'U', 'P', 'G', '0', '1'};
 static const char rollback_magic[8] = {'B', '8', '6', 'R', 'L', 'B', '0', '1'};
@@ -354,8 +347,6 @@ EFI_STATUS bare_upgrade(EFI_SYSTEM_TABLE *system, EfiInstallFile *source,
     if (EFI_ERROR(bs->LocateHandleBuffer(ByProtocol, fs_guid, 0, &count, &handles)))
         goto release;
 
-    PathToText *path_text = NULL;
-    bs->LocateProtocol(&path_text_guid, NULL, (void **)&path_text);
     Upgrade targets[9];
     unsigned found = 0;
     for (size_t i = 0; i < count && found < 9; ++i) {
@@ -394,10 +385,7 @@ EFI_STATUS bare_upgrade(EFI_SYSTEM_TABLE *system, EfiInstallFile *source,
         if (target.can_update || target.can_rollback) {
             targets[found++] = target;
             if (probe) break;
-            CHAR16 *name = path_text ? path_text->path_text(path, true, true) : NULL;
-            update_target(found, name, target.pending, target.can_rollback);
-            if (name)
-                bs->FreePool(name);
+            update_target(found, path, target.pending, target.can_rollback);
             if (target.pending)
                 bare_serial("Bare86 updater: resumable target\n");
         } else {
@@ -419,14 +407,12 @@ EFI_STATUS bare_upgrade(EFI_SYSTEM_TABLE *system, EfiInstallFile *source,
     unsigned chosen = update_select(found);
     if (chosen == found) goto canceled;
     Upgrade *target = &targets[chosen];
-    char title[] = "Bare86    /    EFI partition 1";
-    title[sizeof(title)-2] = (char)('1' + chosen);
     bare_serial("Bare86 updater: select action\n");
     unsigned action = update_confirm(chosen, target->can_update, target->can_rollback);
     if (!action) goto canceled;
     const bool rollback = action == 2;
     status = EFI_DEVICE_ERROR;
-    update_screen(title, "Checking and staging the EFI files...", 50);
+    update_screen("", "Checking and staging the EFI files...", 50);
     if (inspect(target, next, rollback)) {
         bool current = !rollback && !target->pending && equal(target->journal.previous[0], next[0]) &&
                        equal(target->journal.previous[1], next[1]);

@@ -11,14 +11,6 @@ static const EFI_GUID block_guid = EFI_BLOCK_IO_PROTOCOL_GUID;
 static const EFI_GUID path_guid = EFI_DEVICE_PATH_PROTOCOL_GUID;
 static const EFI_GUID fs_guid =
     {0x964e5b22, 0x6459, 0x11d2, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
-static const EFI_GUID path_text_guid =
-    {0x8b843e20, 0x8132, 0x4852, {0x90, 0xcc, 0x55, 0x1a, 0x4e, 0x4a, 0x7f, 0x1c}};
-
-typedef struct {
-    void *node_text;
-    CHAR16 *(*path_text)(const EFI_DEVICE_PATH *, bool display_only, bool allow_shortcuts);
-} PathToText;
-
 typedef struct {
     EFI_BLOCK_IO_PROTOCOL *block;
     EFI_DEVICE_PATH *path;
@@ -69,12 +61,15 @@ static void fill(unsigned x, unsigned y, unsigned w, unsigned h, uint32_t color)
     }
 }
 
-static const uint32_t palette[] = {0x00071d, 0x39435a, 0xc9d4e3, 0x8fd3e8, 0xffffff, 0xf2c66d};
+static const uint32_t palette[] = {0x00071d, 0x39435a, 0xc9d4e3, 0x8fd3e8, 0xffffff, 0xf2c66d, 0x1e2634, 0x2b3341, 0x3b6ea5, [ERROR_INK] = 0xff646e};
 
 static void rectangle(unsigned x, unsigned y, unsigned w, unsigned h, unsigned color)
 {
-    if (pixels)
-        fill(x * 8, y, w * 8, h, device_color(palette[color]));
+    if (!pixels) return;
+    for (unsigned j = 0; j < h; ++j) {
+        unsigned d = x ? corner(j, h) : 0;
+        fill(x*8+d, y+j, w*8-2*d, 1, device_color(palette[color]));
+    }
 }
 
 static void caption(unsigned row, unsigned center, const char *text, unsigned color)
@@ -83,7 +78,7 @@ static void caption(unsigned row, unsigned center, const char *text, unsigned co
     while (text[len] && len < 78)
         ++len;
     if (!pixels) {
-        if (row == 27 && text[0] >= '0' && text[0] <= '9')
+        if (row == 432 && text[0] >= '0' && text[0] <= '9')
             return;
         CHAR16 str[81];
         for (unsigned i = 0; i < len; ++i)
@@ -99,7 +94,7 @@ static void caption(unsigned row, unsigned center, const char *text, unsigned co
         for (unsigned j = 0; j < 16; ++j)
             for (unsigned i = 0; i < 8; ++i)
                 if (font_8x16[(uint8_t)text[k] * 16 + j] & (1u << i))
-                    fill(x + k * 8 + i, row * 16 + j, 1, 1, device_color(palette[color]));
+                    fill(x + k * 8 + i, row + j, 1, 1, device_color(palette[color]));
 }
 
 static void setup_screen(EFI_SYSTEM_TABLE *system)
@@ -163,33 +158,16 @@ void update_screen(const char *title, const char *detail, unsigned percent)
     }
 }
 
-static char update_names[9][78];
-
-void update_target(unsigned index, const CHAR16 *name, bool pending, bool restore)
-{
-    char *label = update_names[index-1];
-    char *p = append(number_text(label, index), ". ");
-    unsigned len = 0;
-    if (name)
-        while (name[len])
-            ++len;
-    if (len) {
-        for (unsigned i = len > 48 ? len - 48 : 0; i < len; ++i)
-            *p++ = name[i] < 128 ? (char)name[i] : '?';
-    } else {
-        p = append(p, "Bare86 EFI partition");
-    }
-    append(p, pending ? "   Resume" : restore ? "   Restore available" : "");
-}
+static DiskRow update_names[9];
 
 unsigned update_select(unsigned count)
 {
-    return select_update(update_names[0], sizeof(update_names[0]), count);
+    return select_update(update_names, count, true);
 }
 
 unsigned update_confirm(unsigned index, bool update, bool restore)
 {
-    return update_action(update_names[index], update, restore);
+    return update_action(&update_names[index], update, restore, true);
 }
 
 static bool exact(EfiInstallFile *file, void *output, size_t length)
@@ -219,6 +197,85 @@ static bool source_disk(const EFI_DEVICE_PATH *disk, const EFI_DEVICE_PATH *sour
         source = (const void *)((const uint8_t *)source + source->Length);
     }
     return dp_end(disk);
+}
+
+/* Keep the controller and port instead of the trailing, often zero, EUI.
+ * The enumeration number also distinguishes identical USB bridges. */
+static void device_name(char name[80], unsigned index, const EFI_DEVICE_PATH *node)
+{
+    const char *bus = "Disk";
+    unsigned port = UINT32_MAX, pci = UINT32_MAX, function = 0, esp = 0;
+    for (unsigned left = 4096; left >= sizeof(*node) && !dp_end(node);) {
+        const uint8_t *p = (const void *)node;
+        if (node->Length < sizeof(*node) || node->Length > left) break;
+        if (node->Type == DP_HARDWARE && node->SubType == 1 && node->Length >= 6) {
+            pci = p[5];
+            function = p[4];
+        } else if (node->Type == DP_MESSAGING && node->Length >= 6) {
+            switch (node->SubType) {
+            case 1: bus = "ATA"; port = 2*p[4]+p[5]; break;
+            case DP_MSG_USB: bus = "USB"; port = p[4]; break;
+            case 18: bus = "SATA"; port = p[4] + 256u*p[5]; break;
+            case 23:
+                if (node->Length >= 8) { bus = "NVMe"; port = volume_word(p+4); }
+                break;
+            case DP_MSG_SD: bus = "SD"; port = p[4]; break;
+            case DP_MSG_EMMC: bus = "eMMC"; port = p[4]; break;
+            }
+        } else if (node->Type == DP_MEDIA && node->SubType == DP_MEDIA_HARDDRIVE) {
+            if (node->Length >= sizeof(HARDDRIVE_DEVICE_PATH)) esp = volume_word(p+4);
+            break;
+        }
+        left -= node->Length;
+        node = (const void *)(p + node->Length);
+    }
+    char *end = append(append(number_text(name, index), ". "), bus);
+    if (port != UINT32_MAX) end = number_text(append(end, " "), port);
+    if (pci != UINT32_MAX) {
+        end = number_text(append(end, "  PCI "), pci);
+        end = number_text(append(end, "."), function);
+    }
+    if (esp) number_text(append(end, "  ESP "), esp);
+}
+
+/* Partition Block I/O may report 512-byte logical sectors even on 4Kn.
+ * Use only the exact parent for display. Selection and writes continue
+ * to use the independently validated EFI filesystem handle. */
+void update_target(unsigned index, const EFI_DEVICE_PATH *partition, bool pending, bool restore)
+{
+    char name[80];
+    device_name(name, index, partition);
+    DiskRow *row = &update_names[index-1];
+    const char *state = pending ? "Interrupted" : restore ? "Restore available" : "Installed";
+    disk_fields(row, name, "--", "--", state);
+    EFI_BOOT_SERVICES *bs = console->BootServices;
+    EFI_HANDLE *handles;
+    size_t count;
+    if (EFI_ERROR(bs->LocateHandleBuffer(ByProtocol, &block_guid, NULL, &count, &handles))) return;
+    for (size_t i = 0; i < count; ++i) {
+        EFI_BLOCK_IO_PROTOCOL *block;
+        EFI_DEVICE_PATH *path;
+        if (EFI_ERROR(bs->HandleProtocol(handles[i], &block_guid, (void **)&block)) ||
+            EFI_ERROR(bs->HandleProtocol(handles[i], &path_guid, (void **)&path)) || !path ||
+            !block || !block->Media || block->Media->LogicalPartition || !block->Media->MediaPresent)
+            continue;
+        const EFI_DEVICE_PATH *p = partition, *d = path;
+        unsigned left = 4096;
+        while (left >= sizeof(*p) && !dp_end(d) && p->Type != DP_MEDIA &&
+               p->Length >= sizeof(*p) && p->Length <= left &&
+               d->Length == p->Length && !memcmp(d, p, p->Length)) {
+            left -= p->Length;
+            p = (const void *)((const uint8_t *)p + p->Length);
+            d = (const void *)((const uint8_t *)d + d->Length);
+        }
+        if (left < sizeof(*p) || !dp_end(d) || p->Type != DP_MEDIA ||
+            p->SubType != DP_MEDIA_HARDDRIVE) continue;
+        unsigned bytes = block->Media->BlockSize;
+        if (bytes == 512 || bytes == 4096)
+            disk_info(row, name, block->Media->LastBlock, bytes == 4096, state);
+        break;
+    }
+    bs->FreePool(handles);
 }
 
 static bool read_image(void *context, uint64_t lba, unsigned sectors, void *buffer)
@@ -258,8 +315,6 @@ static unsigned find_targets(EFI_BOOT_SERVICES *bs, const EFI_DEVICE_PATH *sourc
     if (EFI_ERROR(bs->LocateHandleBuffer(ByProtocol, &block_guid, NULL, &handles_count, &handles)))
         return 0;
     unsigned count = 0;
-    PathToText *text = NULL;
-    bs->LocateProtocol(&path_text_guid, NULL, (void **)&text);
     for (size_t i = 0; i < handles_count && count < MAX_TARGETS; ++i) {
         Target candidate;
         if (EFI_ERROR(bs->HandleProtocol(handles[i], &block_guid, (void **)&candidate.block)) ||
@@ -283,25 +338,8 @@ static unsigned find_targets(EFI_BOOT_SERVICES *bs, const EFI_DEVICE_PATH *sourc
         candidate.last = m->LastBlock;
         candidate.bundle_index = matched;
         InstallIo target = {.context = &candidate, .read = read_target};
-        char name[29] = "Firmware disk";
-        CHAR16 *path = text ? text->path_text(candidate.path, true, true) : NULL;
-        if (path) {
-            unsigned len = 0;
-            while (path[len])
-                ++len;
-            unsigned begin = len > 28 ? len - 28 : 0;
-            if (begin) {
-                unsigned split = begin;
-                while (split < len && path[split] != '/')
-                    ++split;
-                if (split + 5 < len)
-                    begin = split + 1;
-            }
-            for (unsigned j = begin; j < len; ++j)
-                name[j - begin] = path[j] < 128 ? (char)path[j] : '?';
-            name[len - begin] = 0;
-            bs->FreePool(path);
-        }
+        char name[80];
+        device_name(name, count+1, candidate.path);
         if (describe(&items[count], &target, &bundles[matched].header, candidate.last, scratch, name))
         {
             targets[count] = candidate;
@@ -482,7 +520,7 @@ EFI_STATUS bare_install_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
         return EFI_DEVICE_ERROR;
     } else {
         status = EFI_DEVICE_ERROR;
-        message("Installation stopped", "Disk or verification error. Press any key to exit.", 0);
+        failure_screen("Installation stopped", "Disk or verification error. Press any key to exit.");
         bare_serial("Bare86 installer: installation failed\n");
     }
     key();

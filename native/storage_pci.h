@@ -49,6 +49,7 @@ void bare_disk_progress(enum BareDiskProgress step, const char *bus, unsigned po
                         uint32_t address, uint32_t detail);
 bool bare_disk_check(const uint8_t *mbr, unsigned bytes, uint64_t last, uint32_t id,
                      const char *bus, unsigned port, uint32_t address);
+const char *bare_ahci_identify_status(void);
 void bare_ahci_local(uint32_t id);
 void bare_nvme_local(uint32_t id);
 void bare_ahci_scan(unsigned guest_drives, bool want_settings);
@@ -109,6 +110,12 @@ bool bare_storage_read_page(BareStoragePage *page, uint32_t lba,
 /* P48: Read-only BIOS ESP disk probing across AHCI and NVMe without touching guest drive slots. */
 typedef bool (*BareEspBlockRead)(void *ctx, uint32_t lba, unsigned sectors, uint8_t *buf);
 typedef bool (*BareEspDiskVisitor)(BareEspBlockRead read_fn, void *read_ctx, void *user_ctx);
+/* A native setup test is read-only. Report failures as well as devices
+ * which can be read. The callback must not retain the transient handle. */
+typedef void (*BareDiskTest)(const char *bus, unsigned port, uint64_t size, unsigned bytes,
+                             BareEspBlockRead read, void *disk, const char *failure);
+void bare_ahci_test(BareDiskTest report);
+void bare_nvme_test(bool high_mmio, BareDiskTest report);
 bool bare_ahci_probe_esp(BareEspDiskVisitor visitor, void *user_ctx);
 bool bare_nvme_probe_esp(bool high_mmio, BareEspDiskVisitor visitor, void *user_ctx);
 bool bare_usb_storage_probe_esp(bool high_mmio, BareEspDiskVisitor visitor, void *user_ctx);

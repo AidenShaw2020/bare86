@@ -332,17 +332,19 @@ static bool nvme_esp_read(void *ctx, uint32_t lba, unsigned sectors, uint8_t *bu
     return bare_storage_read_page((BareStoragePage *)ctx, lba, sectors, buf);
 }
 
-bool bare_nvme_probe_esp(bool high_mmio, BareEspDiskVisitor visitor, void *user_ctx)
+static bool probe_devices(bool high_mmio, BareEspDiskVisitor visitor, void *user_ctx, BareDiskTest report)
 {
-    if (!visitor)
+    if (!visitor && !report)
         return false;
     BarePci device;
     unsigned cursor = 0;
     Controller *probe_ctrl = &controllers[GUEST_DRIVES + 1];
     while (bare_pci_next(0x0108, &cursor, &device)) {
         uintptr_t base = bare_nvme_base(device, high_mmio);
-        if (!base)
+        if (!base) {
+            if (report) report("NVMe", 0, 0, 0, NULL, NULL, "controller unavailable");
             continue;
+        }
         active = probe_ctrl;
         active->registers = (void *)base;
         active->device = device;
@@ -359,20 +361,25 @@ bool bare_nvme_probe_esp(bool high_mmio, BareEspDiskVisitor visitor, void *user_
                     if (!nsid || nsid >= UINT32_MAX - 1)
                         break;
                     Namespace ns = identify_namespace(nsid);
-                    if (active->failed)
-                        break;
-                    if (!ns.bytes || !ns.block_bytes)
+                    if (active->failed || !ns.bytes || !ns.block_bytes) {
+                        if (report) report("NVMe", nsid, 0, 0, NULL, NULL, "identify failed");
+                        if (active->failed) break;
                         continue;
+                    }
                     esp_nvme_nsid = nsid;
                     BareStoragePage page = {
                         .size = ns.bytes, .data = active->probe_data,
                         .block_bytes = ns.block_bytes, .buffer_bytes = sizeof(active->probe_data),
                         .fetch = nvme_esp_fetch,
                     };
-                    done = visitor(nvme_esp_read, &page, user_ctx);
+                    if (report)
+                        report("NVMe", nsid, ns.bytes, ns.block_bytes, nvme_esp_read, &page, NULL);
+                    else
+                        done = visitor(nvme_esp_read, &page, user_ctx);
+                    if (active->failed) break;
                 }
-            }
-        }
+            } else if (report) report("NVMe", 0, 0, 0, NULL, NULL, "namespace scan failed");
+        } else if (report) report("NVMe", 0, 0, 0, NULL, NULL, "initialization failed");
         REG(CC) = 0;
         const bool stopped = ready(false);
         active = NULL;
@@ -380,6 +387,16 @@ bool bare_nvme_probe_esp(bool high_mmio, BareEspDiskVisitor visitor, void *user_
             return done;
     }
     return false;
+}
+
+bool bare_nvme_probe_esp(bool high_mmio, BareEspDiskVisitor visitor, void *user_ctx)
+{
+    return probe_devices(high_mmio, visitor, user_ctx, NULL);
+}
+
+void bare_nvme_test(bool high_mmio, BareDiskTest report)
+{
+    probe_devices(high_mmio, NULL, NULL, report);
 }
 
 static bool fetch_primary(uint32_t block, unsigned blocks, void *output)

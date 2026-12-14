@@ -23,7 +23,7 @@ typedef struct EfiInstallFs {
 } EfiInstallFs;
 
 void update_screen(const char *title, const char *detail, unsigned percent);
-void update_target(unsigned index, const CHAR16 *name, bool pending, bool restore);
+void update_target(unsigned index, const EFI_DEVICE_PATH *partition, bool pending, bool restore);
 unsigned update_select(unsigned count);
 unsigned update_confirm(unsigned index, bool update, bool restore);
 uint16_t install_key(EFI_SYSTEM_TABLE *system);

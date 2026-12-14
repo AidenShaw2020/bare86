@@ -42,7 +42,9 @@ typedef struct {
     uint8_t hda_analog_preference;
     uint8_t machine_version, cpu, fpu, ram_lo, ram_hi, vga_units, voodoo, voodoo_mib;
     uint8_t ui_version, mouse, joystick, headphones, picture, speed_lo, speed_hi, restart, lid;
-    uint8_t reserved[512 - 36 - 2 * FIELD_COUNT];
+    uint16_t bindings[BIND_COUNT];
+    uint8_t binding_version;
+    uint8_t reserved[512 - 37 - 2 * FIELD_COUNT - 2 * BIND_COUNT];
     uint32_t crc;
 } Record;
 
@@ -55,6 +57,40 @@ static bool restored_valid, pata_settings_saved;
 static uint8_t pata_settings_digest[32];
 static const int wgpu_options[] = {0, 1, 32, 64, 128};
 static int wgpu_ceiling, wgpu_pending, wgpu_saved, wgpu_preferred;
+static uint16_t bindings[BIND_COUNT], saved_bindings[BIND_COUNT];
+
+unsigned bare_binding(unsigned action)
+{
+    return action < BIND_COUNT ? bindings[action] : 0;
+}
+
+const char *bare_binding_name(unsigned key)
+{
+    static const char *const names[256] = {
+        [2]="1","2","3","4","5","6","7","8","9","0","-","=",
+        [16]="Q","W","E","R","T","Y","U","I","O","P","[","]",
+        [30]="A","S","D","F","G","H","J","K","L",";","'","~",
+        [43]="\\","Z","X","C","V","B","N","M",",",".","/",
+        [59]="F1","F2","F3","F4","F5","F6","F7","F8","F9","F10",
+        [71]="Num 7","Num 8","Num 9","Num -","Num 4","Num 5","Num 6","Num +",
+             "Num 1","Num 2","Num 3","Num 0","Num .",
+        [87]="F11","F12", [0xa0]="Mute", [0xae]="Volume -", [0xb0]="Volume +",
+        [0xc7]="Home","Up","Page up", [0xcb]="Left", [0xcd]="Right",
+        [0xcf]="End","Down","Page down","Insert"
+    };
+    return key < 512 ? names[key & 255] : NULL;
+}
+
+const char *bare_binding_set(unsigned action, unsigned key)
+{
+    if (action >= BIND_COUNT || (key && !bare_binding_name(key))) return "Choose another key";
+    if (key == (BIND_WIN | 87) || key == (BIND_WIN | 88)) return "Reserved by Bare86";
+    for (unsigned i = 0; key && i < BIND_COUNT; ++i)
+        if (i != action && bindings[i] == key) return "Key already assigned";
+    bindings[action] = key;
+    return NULL;
+}
+
 static int auto_restart, lid_sleep;
 int bare_restart_get(void) { return auto_restart; }
 void bare_restart_set(int value) { auto_restart = !!value; }
@@ -74,7 +110,7 @@ static const int hda_analog_options[] = {
 static int hda_analog_pending, hda_analog_saved;
 bool bare_settings_dirty(void)
 {
-    return wgpu_pending != wgpu_saved || audio_pending != audio_saved ||
+    return memcmp(bindings, saved_bindings, sizeof(bindings)) || wgpu_pending != wgpu_saved || audio_pending != audio_saved ||
            hda_analog_pending != hda_analog_saved;
 }
 enum { WGPU_SAVED_OFF = 255 };
@@ -362,6 +398,7 @@ static void apply_machine(const Record *r)
 
 void bare_settings_revert_boot_changes(void)
 {
+    memcpy(bindings, saved_bindings, sizeof(bindings));
     wgpu_pending = wgpu_saved;
     if (wgpu_saved) wgpu_preferred = wgpu_saved;
     audio_pending = audio_saved;
@@ -371,6 +408,8 @@ void bare_settings_revert_boot_changes(void)
 
 void bare_settings_load(void)
 {
+    memset(bindings, 0, sizeof(bindings));
+    memset(saved_bindings, 0, sizeof(saved_bindings));
     if (bare_settings_machine())
         capture_machine(&saved_machine);
     if (!available)
@@ -384,6 +423,11 @@ void bare_settings_load(void)
     restored = records[current];
     restored_valid = true;
     if (bare_settings_machine()) {
+        if (restored.binding_version == 1) {
+            for (unsigned i = 0; i < BIND_COUNT; ++i)
+                bare_binding_set(i, restored.bindings[i]);
+            memcpy(saved_bindings, bindings, sizeof(bindings));
+        }
         apply_machine(&restored);
         capture_machine(&saved_machine);
     }
@@ -458,6 +502,8 @@ bool bare_settings_save(void)
         next.speed_hi = config_get_speed_mhz() >> 8;
         next.restart = auto_restart;
         next.lid = lid_sleep;
+        next.binding_version = 1;
+        memcpy(next.bindings, bindings, sizeof(bindings));
     }
     next.crc = checksum(&next);
     if (!write_sector(lba, (const uint8_t *)&next) ||
@@ -466,6 +512,7 @@ bool bare_settings_save(void)
         return false;
     if (bare_settings_machine())
         saved_machine = next;
+    memcpy(saved_bindings, bindings, sizeof(bindings));
     wgpu_saved = wgpu_pending;
     audio_saved = audio_pending;
     hda_analog_saved = hda_analog_pending;

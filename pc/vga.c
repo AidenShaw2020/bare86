@@ -691,15 +691,20 @@ static void vga_text_refresh(VGAState *s,
     uint8_t *vga_ram, *dst;
     const uint8_t *font_ptr;
     uint32_t fgcol, bgcol, cursor_offset, cursor_start, cursor_end;
+#if defined(BARE86_BUILD) && !defined(SCALE_3_2) && !defined(SWAPXY) && !defined(FULL_UPDATE)
+    const bool incremental = s->setup_display;
+#else
+    const bool incremental = false;
+#endif
     uint32_t now = get_uticks();
-    if (after_eq(now, s->cursor_blink_time)) {
-        s->cursor_blink_time = now + 133333;
+    const bool blink = after_eq(now, s->cursor_blink_time);
+    if (blink) {
+        s->cursor_blink_time = now + (incremental ? 500000u : 133333u);
         s->cursor_visible_phase = !s->cursor_visible_phase;
-        /* Cells are normally redrawn only when their character or
-         * attribute changes, and a blinking cell changes neither - so
-         * without this the phase would flip and nothing would repaint.
-         * Seven and a half times a second over a text screen is cheap. */
-        full_update = 1;
+        /* On the setup display only the cursor and blinking attributes
+         * need repainting when the phase changes. */
+        if (!incremental)
+            full_update = 1;
     }
 
     full_update = update_palette16(s, s->last_palette) || full_update;
@@ -834,7 +839,9 @@ static void vga_text_refresh(VGAState *s,
 #ifdef FULL_UPDATE
             if (1) {
 #else
-            if (full_update || ch_attr != s->last_ch_attr[cy * width + cx] || cursor_offset == ch_addr) {
+            if (full_update || ch_attr != s->last_ch_attr[cy * width + cx] ||
+                (cursor_offset == ch_addr && (!incremental || blink)) ||
+                (blink && (ch_attr & 0x8000))) {
                 s->last_ch_attr[cy * width + cx] = ch_attr;
 #endif
                 cx_min = cx_min > cx ? cx : cx_min;
@@ -941,11 +948,9 @@ static void vga_text_refresh(VGAState *s,
                 memcpy(s->tmpbuf, s->tmpbuf + (k - 3) * stride, yt * stride);
         }
 #endif
-//        if (cx_max >= cx_min) {
-//            redraw_func(opaque,
-//                        x1 + cx_min * cwidth, y1 + cy * cheight,
-//                        (cx_max - cx_min + 1) * cwidth, cheight);
-//        }
+        if (incremental && !full_update && cx_max >= cx_min)
+            redraw_func(opaque, x1 + cx_min * cwidth, y1 + cy * cheight,
+                        (cx_max - cx_min + 1) * cwidth, cheight);
         ch_addr1 += line_offset;
     }
 #if defined(SCALE_3_2) || defined(SWAPXY)
@@ -955,7 +960,8 @@ static void vga_text_refresh(VGAState *s,
     stride = (cxend - cxbegin) * cwidth * (BPP / 8);
     }
 #endif
-    redraw_func(opaque, 0, 0, fb_dev->width, fb_dev->height);
+    if (!incremental || full_update)
+        redraw_func(opaque, 0, 0, fb_dev->width, fb_dev->height);
 }
 
 /*

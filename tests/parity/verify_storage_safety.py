@@ -56,6 +56,7 @@ def main():
         "active_sources_verified": [str(p.relative_to(ROOT)).replace("\\", "/") for p in active_sources],
         "scenarios_tested": [
             "bare_storage_read_page NULL/OOB/overflow/non-4KiB-aligned-boundary/4KiB-cache/mid-read-error",
+            "AHCI native test: delayed FR and BSY, short IDENTIFY once/twice, link change, no LBA48, stuck BSY, Slumber/Partial wake and timeout",
             "native/ahci.c read/write/settings/optical NULL+OOB zero-MMIO + post-S3-failure removed==true fail-closed",
             "native/nvme.c 4-ctrl scan + 4KiB read/write/settings NULL+OOB zero-sub + post-CFS failed==true fail-closed",
         ],

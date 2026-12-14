@@ -30,7 +30,7 @@ static unsigned key(void) { return bios_install_key(); }
 static void splash(const Drive *boot, const uint8_t *palette)
 {
     __asm__ volatile("int $0x10" : : "a"(0x90) : "memory", "cc");
-    rectangle(0, 0, 80, 480, PANEL);
+    rectangle(0, 0, 80, 480, BACKGROUND);
     for (unsigned i = 0; i < 16; ++i) {
         /* Standard mode 10h maps color 6 and high-intensity DAC indices. */
         out(0x3c8, i == 6 ? 20 : i < 8 ? i : i + 48);
@@ -140,7 +140,7 @@ restart:
         return;
     }
     if (selected == UPDATE) {
-        message("Bare86    /    BIOS update", "Loading the update tool...", 0);
+        message("", "Loading the update tool...", 0);
         if (!disk_io(&source, UPDATE_LBA, 32, data, EDD_READ) ||
             ~install_crc_update(UINT32_MAX, data, 16384) != hdr.updater_crc)
             goto failed;
@@ -163,7 +163,7 @@ restart:
     installed_screen();
     goto restart;
 failed:
-    message("Installation stopped", "Disk or verification error. Check both drives before retrying.", 0);
+    failure_screen("Installation stopped", "Disk or verification error. Check both drives before retrying.");
     trace("Bare86 installer: installation failed\n");
     return;
 bad_image:

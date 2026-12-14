@@ -33,6 +33,9 @@
 #include "settings.h"
 #include "smp.h"
 #include "storage_pci.h"
+#include "ata.h"
+#include "volume.h"
+#include "setup/disk-report.h"
 #include "svm.h"
 #include "vmx_guest.h"
 #include "uikeys.h"
@@ -51,12 +54,14 @@ static uint32_t surface[SURFACE_WIDTH * SURFACE_HEIGHT];
 static uint32_t *voodoo_frame;
 static Voodoo2State *voodoo_helper;
 static bool voodoo_helper_worked;
+static bool testing_pc;
 static int surface_width = SURFACE_WIDTH;
 static int surface_height = SURFACE_HEIGHT;
 static BareSpan rom;
 static BareSpan video_rom;
 bool g_bare_vga_worker;
-static bool boot_server, skip_server;
+static bool boot_server, skip_server, boot_input_ready, startup_error, restart_requested;
+static unsigned boot_enter;
 static bool guest_paused;
 static bool guest_powered_off;
 static uint64_t pause_started, paused_time;
@@ -88,10 +93,11 @@ void wyse_log_write(const char *text, size_t size)
 
 _Noreturn void wyse_fatal(const char *message)
 {
-    bare_start_error(message, "Startup stopped. Restart from USB to run Hardware test.");
+    bool visible = bare_start_error(message, "Run Hardware test from the installer USB to check the disk.");
     bare_serial("Bare86 fatal: ");
     bare_serial(message);
     bare_serial("\n");
+    if (visible) bare_failed_boot_wait();
     bare_halt();
 }
 
@@ -184,6 +190,45 @@ static bool framebuffer_pixel_changed(BareFramebufferShadow *shadow, unsigned po
     return true;
 }
 
+/* Inverse edges for nearest-neighbour scaling. Calculate once before
+ * starting workers, so each dirty source pixel is converted just once. */
+static unsigned setup_x[641], setup_y[481];
+
+static void setup_edges(const BareFramebuffer *fb)
+{
+    unsigned w = fb->width, h = fb->height;
+    if (w*3 > h*4) w = h*4/3;
+    else h = w*3/4;
+    for (unsigned i = 0; i <= 640; ++i)
+        setup_x[i] = (fb->width-w)/2 + (i*w + 639)/640;
+    for (unsigned i = 0; i <= 480; ++i)
+        setup_y[i] = (fb->height-h)/2 + (i*h + 479)/480;
+}
+
+static void present_setup(const BareFramebuffer *fb, const uint32_t *pixels,
+                          int x, int y, int width, int height)
+{
+    BareFramebufferShadow *shadow = framebuffer_shadow;
+    if (shadow && shadow->framebuffer != fb)
+        shadow = NULL;
+    const unsigned bytes = bare_pixel_bytes(fb->format);
+    for (int j = y; j < y + height; ++j) {
+        unsigned pos = j * 640 + x;
+        for (int i = x; i < x + width; ++i, ++pos) {
+            uint32_t pixel = pixels[pos];
+            if (shadow && !framebuffer_pixel_changed(shadow, pos, pixel))
+                continue;
+            uint32_t color = bare_pack_color(fb->format, pixel);
+            for (unsigned row = setup_y[j]; row < setup_y[j+1]; ++row) {
+                volatile uint8_t *dst = (void *)(uintptr_t)
+                    (fb->span.base + (uint64_t)row * fb->stride_bytes);
+                for (unsigned col = setup_x[i]; col < setup_x[i+1]; ++col)
+                    bare_store_pixel(dst, col, bytes, color);
+            }
+        }
+    }
+}
+
 static void present_surface(const BareFramebuffer *fb, const uint32_t *pixels,
                             int x, int y, int width, int height)
 {
@@ -200,9 +245,15 @@ static void present_surface(const BareFramebuffer *fb, const uint32_t *pixels,
     if ((unsigned)height > fb->height - (unsigned)y)
         height = (int)(fb->height - (unsigned)y);
 
-    if (pixels == surface && bare_settings_machine() && g_picture != PICTURE_SHARP_2X && !boot_server) {
+    if (testing_pc && !boot_server && surface_width == 640 && surface_height == 480 &&
+        (pixels == surface || pixels == menu_surface)) {
+        present_setup(fb, pixels, x, y, width, height);
+        return;
+    }
+    if (((testing_pc && (pixels == surface || pixels == menu_surface)) ||
+         (pixels == surface && bare_settings_machine() && g_picture != PICTURE_SHARP_2X)) && !boot_server) {
         unsigned w = fb->width, h = fb->height;
-        if (g_picture == PICTURE_4_3) {
+        if (testing_pc || g_picture == PICTURE_4_3) {
             if (w*3 > h*4) w = h*4/3;
             else h = w*3/4;
         }
@@ -483,7 +534,7 @@ static void menu_draw(void)
         [MENU_BOOT_DISK] = "Restart once from hard disk",
         [MENU_BOOT_CD] = "Restart once from CD-ROM"
     };
-    static const int y[MENU_ROWS] = {16,17,5,8,11,12,13,18,6,7,9};
+    static const int y[MENU_ROWS] = {16,17,4,7,11,12,13,18,5,6,8};
     osd_clear();
     osd_draw_box_titled(7, 1, 66, 22, "Disk Manager", OSD_ATTR_NORMAL);
     osd_print(11, 3, "Slot      Type        Medium", OSD_ATTR_HIGHLIGHT);
@@ -616,7 +667,7 @@ static void picker_key(PC *pc, unsigned key)
         ide_change_cd(drive < 2 ? pc->ide : pc->ide2, drive % 2, ata_get_dev(drive), 1);
     short_label(mounted_label[slot], eject ? "" : image ? bare_image_name(pick_row-1) :
                 pick_row == 1 ? "USB drive" : "Internal drive", 36);
-    menu_status = eject ? "Media ejected" : mounted_label[slot];
+    menu_status = eject ? "Media ejected" : NULL;
     bare_serial(eject ? "Bare86: OSD media ejected\n" : "Bare86: OSD media inserted\n");
     picker = PICK_NONE;
     menu_draw();
@@ -695,6 +746,7 @@ static void menu_key(PC *pc, unsigned key)
         case 0xe050: key = KEY_DOWN; break;
         case 0xe049: key = KEY_PAGEUP; break;
         case 0xe051: key = KEY_PAGEDOWN; break;
+        case 0xe053: key = KEY_DELETE; break;
         case 0xe01c: key = KEY_ENTER; break;
         }
         settingsui_handle_key((int)key, true);
@@ -796,11 +848,41 @@ typedef enum { INPUT_PS2, INPUT_XHCI, INPUT_UHCI, INPUT_OHCI, INPUT_COUNT } Inpu
 
 /* The setup guest cannot request a host reset on its own. Also require
  * the confirmation sequence from the local keyboard in the test session. */
-static bool testing_pc;
 static uint64_t reset_prompt, reset_confirm;
+static void mapped_action(unsigned action)
+{
+    static int unmuted = 16;
+    int volume = config_get_volume(), phones = config_get_mix_headphones();
+    switch (action) {
+    case BIND_SETTINGS: menu_open(MENU_SETTINGS); return;
+    case BIND_DISKS: menu_open(MENU_FLOPPY); return;
+    case BIND_VOLUME_DOWN: if (volume) --volume; break;
+    case BIND_VOLUME_UP: if (volume < 16) ++volume; break;
+    case BIND_MUTE:
+        if (volume) { unmuted = volume; volume = 0; }
+        else volume = unmuted;
+        break;
+    case BIND_PHONES_DOWN: if (phones) --phones; break;
+    case BIND_PHONES_UP: if (phones < 16) ++phones; break;
+    default: return;
+    }
+    config_set_volume(volume);
+    config_set_mix_headphones(phones);
+    char summary[64];
+    snprintf(summary, sizeof(summary), "Bare86: master volume %d headphones %d\n", volume, phones);
+    bare_serial(summary);
+}
+
 static void keyboard_event(PC *pc, unsigned key, bool make, InputSource input)
 {
     if (!pc) {
+        if ((key & 127) == 28) {
+            unsigned mask = 1u << input;
+            if (startup_error && make && !boot_enter) restart_requested = true;
+            if (make) boot_enter |= mask;
+            else boot_enter &= ~mask;
+        }
+        if (startup_error) return;
         if (make && boot_server) bare_ftp_key(key);
         else if (make && key == 0x2d) boot_server = true;
         else if (make && (key == 1 || key == 28)) skip_server = true;
@@ -834,6 +916,29 @@ static void keyboard_event(PC *pc, unsigned key, bool make, InputSource input)
         reset_prompt = (scan == 0x4d || scan == 0x50) ? now + 30000000 : 0;
     }
     bool meta = held[LEFT_META] || held[RIGHT_META];
+    static bool consumed[256];
+    if (consumed[slot]) {
+        if (!make) consumed[slot] = false;
+        return;
+    }
+    if (installed_osd && make && !previous && slot != LEFT_META && slot != RIGHT_META) {
+        bool modified = held[29] || held[157] || held[42] || held[54] || held[56] || held[184];
+        if (guest_paused && settingsui_is_open() && settingsui_binding_key(slot, meta, modified)) {
+            consumed[slot] = true;
+            pending_meta[0] = pending_meta[1] = false;
+            return;
+        }
+        if (!guest_paused && !modified && !(meta && (forwarded[LEFT_META] || forwarded[RIGHT_META]))) {
+            unsigned binding = slot | (meta ? BIND_WIN : 0);
+            for (unsigned i = 0; i < BIND_COUNT; ++i) {
+                if (bare_binding(i) != binding) continue;
+                consumed[slot] = true;
+                pending_meta[0] = pending_meta[1] = false;
+                mapped_action(i);
+                return;
+            }
+        }
+    }
     if ((key == 0x57 || key == 0x58) &&
         (shortcut_down[key - 0x57] || (make && meta && menu_framebuffer))) {
         if (make && !shortcut_down[key - 0x57]) {
@@ -1188,9 +1293,193 @@ static void poll_boot_input(void)
     poll_usb_keyboard(NULL);
 }
 
+_Noreturn void bare_failed_boot_wait(void)
+{
+    /* Consume pending keys before arming. Even a failed timer must leave
+     * the built-in keyboard usable, without polling uninitialized USB. */
+    if (boot_input_ready) poll_boot_input();
+    startup_error = true;
+    unsigned drain = 32;
+    while (!restart_requested) {
+        if (boot_input_ready) poll_boot_input();
+        else {
+            unsigned status = in8(0x64);
+            if (status != 255 && (status & 1)) {
+                unsigned code = in8(0x60);
+                if (!(status & 0xe0) && (code & 127) == 28) {
+                    if (!drain && !boot_enter && code == 28) restart_requested = true;
+                    boot_enter = code == 28;
+                }
+                if (drain) --drain;
+            } else drain = 0;
+        }
+        cpu_pause();
+    }
+    bare_serial("Bare86: startup restart requested\n");
+    out8(0x64, 0xfe);
+    for (unsigned i = 0; i < 100000; ++i) cpu_pause();
+    out8(0xcf9, 0x06);
+    bare_halt();
+}
+
 static void boot_irq(void *pic, int irq, int level)
 {
     (void)pic; (void)irq; (void)level;
+}
+
+static unsigned disk_rows, disk_failed_count, disk_installed;
+static DiskResult disk_results[DISK_RESULTS];
+
+static bool test_ide_read(void *ctx, uint32_t lba, unsigned count, uint8_t *out)
+{
+    return bare_ata_read_run(ctx, lba, count, out);
+}
+
+/* Sector numbers passed to these drivers are always in guest 512-byte units.
+ * Inspect the table and private header only when they claim a Bare86 install. */
+static void test_disk(const char *bus, unsigned port, uint64_t size, unsigned bytes,
+                      BareEspBlockRead read, void *disk, const char *failure)
+{
+    uint8_t data[4096];
+    Volume v;
+    bool installed = false;
+    unsigned factor = bytes / 512, reads = 0;
+    if (!failure && (!read || (bytes != 512 && bytes != 4096) ||
+                     size < bytes || size > BARE_GUEST_DISK_MAX || (size & (bytes-1))))
+        failure = "unsupported geometry";
+    if (!failure) {
+        uint32_t last = (uint32_t)((size >> (bytes == 4096 ? 12 : 9)) - 1);
+        if (!read(disk, 0, factor, data)) failure = "cannot read sector 0";
+        else {
+            ++reads;
+            if (data[466] == VOLUME_TYPE && data[450] == 0xef) {
+                if (!volume_layout(data, bytes, last, volume_word(data+440), &v))
+                    failure = "Bare86 layout mismatch";
+                else if (!read(disk, v.start * factor, factor, data) || memcmp(&v, data, sizeof(v)))
+                    failure = "Bare86 header mismatch";
+                else installed = true;
+            }
+        }
+        if (!failure) {
+            if (read(disk, (last >> 1) * factor, factor, data)) ++reads;
+            else failure = "middle read failed";
+        }
+        if (!failure) {
+            if (read(disk, last * factor, factor, data)) ++reads;
+            else failure = "last read failed";
+        }
+    }
+    char line[80];
+    if (failure) {
+        ++disk_failed_count;
+        snprintf(line, sizeof(line), "%s %u   FAIL   %s", bus, port, failure);
+    } else {
+        disk_installed += installed;
+        snprintf(line, sizeof(line), "%s %u   PASS   %u MiB   %u B   %s", bus, port,
+                 (unsigned)(size >> 20), bytes, installed ? "Bare86 header OK" : "read only");
+    }
+    bare_serial("Bare86: native disk test ");
+    bare_serial(line);
+    bare_serial("\n");
+    if (disk_rows < DISK_RESULTS) {
+        DiskResult *r = &disk_results[disk_rows];
+        snprintf(r->drive, sizeof(r->drive), "%s %u", bus, port);
+        r->mib = (unsigned)(size >> 20);
+        r->sector = bytes;
+        r->reads = reads;
+        r->installed = installed;
+        /* The controller reuses its error buffer on the very next probe. */
+        if (failure) snprintf(r->reason, sizeof(r->reason), "%s", failure);
+    }
+    ++disk_rows;
+}
+
+/* Only capacities and the status of three reads leave the host. A missing
+ * medium is not a successful drive test. No write handles are requested. */
+static void removable_test(DiskReport *report, bool high, bool floppy)
+{
+    uint8_t sector[2048], *snapshot = NULL;
+    BareAta ata = {0};
+    unsigned failed = 0, found = 0, count = floppy ? 2 : 3;
+    for (unsigned i = 0; i < count; ++i) {
+        bool usb = i == count-1;
+        const char *name = usb ? "USB" : floppy ? "FDC" : i ? "AHCI" : "IDE";
+        DiskResult r = {0};
+        snprintf(r.drive, sizeof(r.drive), "%s", name);
+        r.sector = floppy ? 512 : 2048;
+        unsigned blocks;
+        if (floppy) blocks = usb ? bare_usb_floppy_open(high, &snapshot) : bare_fdc_open();
+        else if (usb) blocks = (unsigned)(bare_usb_optical_open(high) >> 11);
+        else if (i) blocks = bare_ahci_optical_open();
+        else blocks = bare_atapi_open(&ata) ? (unsigned)ata.sectors : 0;
+        if (blocks) {
+            ++found;
+            r.mib = floppy ? blocks/2 : blocks/512; /* Floppy capacities in KiB. */
+            for (unsigned j = 0; j < 3; ++j) {
+                unsigned lba = j == 0 ? 0 : j == 1 ? blocks/2 : blocks-1;
+                bool ok;
+                if (floppy) {
+                    /* USB open has already read the complete disk into RAM. */
+                    ok = usb ? snapshot && bare_usb_floppy_ready() : bare_fdc_read(lba, 1, sector);
+                } else ok = usb ? bare_usb_optical_read(lba, sector) :
+                            i ? bare_ahci_optical_read(lba, sector) : bare_atapi_read(&ata, lba, sector);
+                if (!ok) {
+                    snprintf(r.reason, sizeof(r.reason), "Read failed at block %u", lba);
+                    ++failed;
+                    break;
+                }
+                ++r.reads;
+            }
+        }
+        if (floppy && !usb) bare_fdc_close();
+        if (floppy && usb && snapshot) {
+            bare_usb_floppy_close();
+            free(snapshot);
+        }
+        char line[80];
+        snprintf(line, sizeof(line), "Bare86: %s test %s %s %u blocks\n", floppy ? "Floppy" : "CD-ROM",
+                 name, !blocks ? "N/A" : r.reason[0] ? "FAIL" : "PASS", blocks);
+        bare_serial(line);
+        report->results[i] = r;
+    }
+    report->count = count;
+    report->failed = failed;
+    report->installed = found;
+    __atomic_store_n(&report->state, REPORT_READY, __ATOMIC_RELEASE);
+}
+
+/* The test guest can only request a fixed read-only snapshot. Never use
+ * guest-provided addresses, counts or disk selectors for host I/O. */
+static void service_disk_test(PC *pc, bool high)
+{
+    static bool scanned;
+    if (!pc->phys_mem || (size_t)pc->phys_mem_size < REPORT_ADDR + sizeof(DiskReport)) return;
+    DiskReport *report = (void *)((uint8_t *)pc->phys_mem + REPORT_ADDR);
+    unsigned request = __atomic_load_n(&report->state, __ATOMIC_ACQUIRE);
+    if (request == REPORT_FLOPPY || request == REPORT_CD) {
+        removable_test(report, high, request == REPORT_FLOPPY);
+        return;
+    }
+    if (request != REPORT_REQUEST) return;
+    if (!scanned) {
+        scanned = true;
+        bare_ahci_test(test_disk);
+        bare_nvme_test(high, test_disk);
+        unsigned cursor = 0;
+        for (unsigned i = 0;; ++i) {
+            BareAta d;
+            if (i < 4) {
+                if (!(i ? bare_ata_open(&d, i-1) : bare_ata_open_primary_master(&d))) continue;
+            } else if (!bare_ata_next_native(&d, &cursor)) break;
+            test_disk("IDE", i, d.sectors * 512, 512, test_ide_read, &d, NULL);
+        }
+    }
+    report->count = disk_rows < DISK_RESULTS ? disk_rows : DISK_RESULTS;
+    report->failed = disk_failed_count;
+    report->installed = disk_installed;
+    memcpy(report->results, disk_results, sizeof(disk_results));
+    __atomic_store_n(&report->state, REPORT_READY, __ATOMIC_RELEASE);
+    bare_serial("Bare86: native disk results ready\n");
 }
 
 static void boot_extras(const BareBoot *boot, const BareFramebuffer *fb)
@@ -1235,6 +1524,14 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
         if (framebuffer->height < SURFACE_HEIGHT)
             surface_height = (int)framebuffer->height;
     }
+    /* Scale just the 640x480 diagnostic desktop, without guest letterboxing
+     * it once inside a larger host surface. Preserve the 4:3 aspect. */
+    testing_pc = boot->setup_test && !boot->setup_ftp;
+    if (testing_pc && have_fb && surface_width >= 640 && surface_height >= 480) {
+        surface_width = 640;
+        surface_height = 480;
+        setup_edges(framebuffer);
+    }
     bare_start_step("Preparing guest memory");
     if (!bare_heap_init(boot->memory))
         wyse_fatal("guest heap missing");
@@ -1254,20 +1551,21 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
     bare_start_step("Starting USB controllers");
     installed_osd = boot->local_disk;
     image_high_mmio = boot->firmware == BARE_UEFI;
-    testing_pc = boot->setup_test;
     rom = boot->rom;
     video_rom = boot->video_rom;
     if (installed_osd || (boot->flags & (BARE_USE_XHCI | BARE_ETHERNET)) || boot->usb_optical || boot->usb_floppy) {
         bool keyboard = (boot->flags & BARE_USB_KEYBOARD) != 0;
         bool mouse = (boot->flags & BARE_USB_MOUSE) != 0;
         bare_xhci_start(boot->firmware == BARE_UEFI, keyboard, mouse,
-                        installed_osd ? 3 : ((boot->flags & BARE_EXTERNAL_USB) != 0) + boot->usb_optical + boot->usb_floppy,
-                        installed_osd || boot->usb_optical || boot->usb_floppy, installed_osd || boot->usb_floppy,
+                        (installed_osd || testing_pc) ? 3 : ((boot->flags & BARE_EXTERNAL_USB) != 0) + boot->usb_optical + boot->usb_floppy,
+                        installed_osd || testing_pc || boot->usb_optical || boot->usb_floppy,
+                        installed_osd || testing_pc || boot->usb_floppy,
                         (boot->flags & BARE_USB_AUDIO) != 0,
                         (boot->flags & BARE_ETHERNET) != 0);
         bare_uhci_start(keyboard, mouse);
         bare_ohci_start(boot->firmware == BARE_UEFI, keyboard, mouse);
     }
+    boot_input_ready = true;
     if ((boot->local_disk || boot->setup_ftp) && (boot->flags & BARE_ETHERNET) &&
         have_fb && surface_width >= OSD_COLS * OSD_CELL_W && surface_height >= OSD_ROWS * OSD_CELL_H) {
         initialize_ps2();
@@ -1348,6 +1646,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
                     (uint8_t *)surface, &config);
     if (!pc)
         wyse_fatal("could not create the guest PC");
+    pc->vga->setup_display = testing_pc;
     config_bind_pc(pc);
     bare_settings_restore();
     bare_x86_translate_enabled = (boot->flags & (BARE_X86_TRANSLATE | BARE_X86_BLOCKS)) != 0;
@@ -1487,6 +1786,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
             if (menu_power_open)
                 menu_power_draw();
         }
+        if (testing_pc && !guest_paused) service_disk_test(pc, image_high_mmio);
         poll_ps2(pc);
         if (installed_osd || boot->fdc_floppy)
             bare_fdc_poll();

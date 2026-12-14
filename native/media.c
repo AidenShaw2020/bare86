@@ -143,7 +143,7 @@ void bare_disk_progress(enum BareDiskProgress step, const char *bus, unsigned po
     case BARE_CONTROLLER: reason = "controller unavailable"; break;
     case BARE_NO_PORT:    reason = "no active disk"; break;
     case BARE_LINK:       reason = "port not ready"; break;
-    case BARE_IDENTIFY:   reason = "IDENTIFY failed"; break;
+    case BARE_IDENTIFY:   reason = bare_ahci_identify_status(); break;
     case BARE_SECTOR:     reason = "cannot read sector 0"; break;
     case BARE_OTHER_ID:   reason = "boot ID mismatch"; break;
     case BARE_LAYOUT:     reason = "partition layout mismatch"; break;

@@ -17,3 +17,7 @@ bool settingsui_handle_key(int keycode, bool is_down);
  * kernel services it with pc_set_machine() and a guest reset. */
 bool settingsui_restart_requested(void);
 void settingsui_clear_restart(void);
+
+#if defined(BARE86_BUILD)
+bool settingsui_binding_key(unsigned slot, bool win, bool modified);
+#endif

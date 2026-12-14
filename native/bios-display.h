@@ -10,37 +10,29 @@ static void plane(unsigned mask)
     out(0x3c5, mask);
 }
 
-/* Use the 25-row EGA-compatible VGA layout. Keep all four planes
- * below 32 KiB while legacy USB firmware is servicing disk calls. */
-static unsigned bios_row(unsigned row)
-{
-    return row >= 20 ? row - 5 : row >= 10 ? row - 3 : row >= 4 ? row - 1 : row;
-}
-
 static void rectangle(unsigned x, unsigned y, unsigned w, unsigned h, unsigned color)
 {
-    if (y == 0) {
-        h = 350;
-    } else if (y == 300) {
-        y = 198;
-    } else if (y == 458) {
-        y = 332;
-    } else if (y >= 320) {
-        y = 210 + (y - 320) * 7 / 8;
-        h = h * 7 / 8;
-    } else if (y % 16 == 0) {
-        y = bios_row(y / 16) * 14;
-        h = h / 16 * 14;
-    }
+    y = y ? y*7/8 - 70 : 0;
+    h = h * 7 / 8;
+    if (!y) h = 350;
+    unsigned outer = x == 2 ? BACKGROUND : color == PANEL && h == 14 && !(y % 14) && x != 3 ? SLATE : PANEL;
     if (!w || y >= 350 || h > 350 - y)
         return;
     for (unsigned bit = 1; bit <= 8; bit <<= 1) {
         plane(bit);
         unsigned dest = y * 80 + x, rows = h;
         while (rows--) {
-            unsigned offset = dest, n = w;
-            __asm__ volatile("pushw %%es; pushw $0xa000; popw %%es; rep stosb; popw %%es"
-                             : "+D"(offset), "+c"(n) : "a"((color & bit) ? 255 : 0) : "memory");
+            unsigned offset = dest, n = w-2;
+            unsigned d = x ? corner(rows, h) : 0;
+            unsigned char ink = (color & bit) ? 255 : 0;
+            unsigned char edge = (outer & bit) ? 255 : 0;
+            unsigned char l = ink ^ ((ink ^ edge) & ~(255u >> d));
+            unsigned char r = ink ^ ((ink ^ edge) & ~(255u << d));
+            if (w == 1) { n = 0; r = (TRACK & bit) ? 255 : 0; }
+            __asm__ volatile("pushw %%es; pushw $0xa000; popw %%es; "
+                             "movb %b3, %%es:(%%di); incw %%di; rep stosb; "
+                             "movb %b4, %%es:(%%di); popw %%es"
+                             : "+&D"(offset), "+&c"(n) : "a"(ink), "b"(l), "d"(r) : "memory");
             dest += 80;
         }
     }
@@ -52,7 +44,7 @@ static void caption(unsigned row, unsigned center, const char *text, unsigned co
     unsigned len = 0;
     while (text[len] && len < 78)
         ++len;
-    bios_line(bios_row(row) * 256 + (center * 2 - len) / 2, text, len, color);
+    bios_line((row*7/8 - 70) * 80 + (center * 2 - len) / 2, text, len, color);
 }
 
 #endif

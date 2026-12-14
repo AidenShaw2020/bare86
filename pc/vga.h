@@ -174,6 +174,9 @@ struct VGAState {
     /* A native CPU can write the linear framebuffer without a model callback.
      * The renderer must compare rows even if g_vram_writes did not change. */
     bool direct_vram;
+#ifdef BARE86_BUILD
+    bool setup_display;
+#endif
     /* wyseDOS: the DAC writes of a display period, each with the time since
      * that period began (the end of the vertical retrace), and the palette at
      * its start: a palette changed part-way down the screen - Lemmings swaps

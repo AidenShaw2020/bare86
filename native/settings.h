@@ -5,6 +5,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* Low byte is a Set 1 slot (bit 7 denotes E0). Bit 8 adds either Win key. */
+enum { BIND_VOLUME_DOWN, BIND_VOLUME_UP, BIND_MUTE, BIND_PHONES_DOWN, BIND_PHONES_UP,
+       BIND_SETTINGS, BIND_DISKS, BIND_COUNT, BIND_WIN = 256 };
+unsigned bare_binding(unsigned action);
+const char *bare_binding_name(unsigned key);
+const char *bare_binding_set(unsigned action, unsigned key);
+
 #define BARE_SETTINGS_SECTORS 2048u
 
 bool bare_settings_identity(const uint8_t *header);

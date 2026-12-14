@@ -114,14 +114,53 @@ bios_line:
     pushal
     pushw %ds
     pushw %es
-    pushw %ds
-    popw %es
-    movw 40(%esp), %dx
-    movw 44(%esp), %bp
-    movw 48(%esp), %cx
-    movw 52(%esp), %bx
-    movw $0x1300, %ax
+    /* Obtain the VGA ROM 8x14 font. INT 10h string output clears the
+     * background of every cell, breaking selected rows and buttons. */
+    movw $0x1130, %ax
+    movb $2, %bh
     int $0x10
+    cld
+    pushw %fs
+    pushw %es
+    popw %fs
+    pushw $0xa000
+    popw %es
+    movw 42(%esp), %di
+    movw 46(%esp), %si
+    movw 50(%esp), %cx
+    movw $0x3ce, %dx
+    movb 54(%esp), %ah
+    xorb %al, %al
+    outw %ax, %dx
+    movw $0x0f01, %ax
+    outw %ax, %dx
+    movw $0x0305, %ax
+    outw %ax, %dx
+    /* VGA write mode 3 uses the CPU byte as a mask for set/reset.
+     * Load the latches at each destination to keep its background. */
+    jcxz 3f
+1:  lodsb
+    movb $14, %ah
+    mulb %ah
+    movw %ax, %bx
+    addw %bp, %bx
+    movb $14, %ah
+2:  movb %es:(%di), %al
+    movb %fs:(%bx), %al
+    movb %al, %es:(%di)
+    incw %bx
+    addw $80, %di
+    decb %ah
+    jnz 2b
+    subw $1119, %di
+    loop 1b
+3:  movw $5, %ax
+    outw %ax, %dx
+    movw $1, %ax
+    outw %ax, %dx
+    decw %ax
+    outw %ax, %dx
+    popw %fs
     popw %es
     popw %ds
     cld

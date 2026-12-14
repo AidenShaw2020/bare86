@@ -19,6 +19,7 @@ def main():
     parser.add_argument("installed", type=Path, help="128 MiB guest profile on a fresh QEMU install")
     parser.add_argument("work", type=Path)
     parser.add_argument("--qemu", type=Path, default=Path("C:/Program Files/qemu"))
+    parser.add_argument("--keys", action="store_true", help="Exercise installed keyboard bindings")
     parser.add_argument("--test-stick", type=Path,
                         help="Disposable FAT image with one folder containing one ISO followed by one standard IMG")
     args = parser.parse_args()
@@ -76,12 +77,42 @@ def main():
                 wait_serial(p, log, "software CPU backend", 100)
                 # Wait until SeaBIOS has probed the empty CD drive. Pausing
                 # mid-command correctly prevents removing an active medium.
-                time.sleep(15 if args.test_stick and phase == "restore" else 4)
+                time.sleep(32 if args.test_stick and phase == "restore" else 4)
+                if args.keys and phase == "restore":
+                    key("meta_l-f6")
+                    wait_serial(p, log, "master volume 15 ", 10)
+                    key("f8")
+                    wait_serial(p, log, "master volume 0 ", 10)
+                    key("f8")
+                    wait_serial(p, log, "master volume 15 ", 10, count=2)
+                    key("meta_l-f7")
+                    wait_serial(p, log, "master volume 16 ", 10)
+                    key("f9")
+                    wait_serial(p, log, "master volume 16 headphones 15", 10)
+                    key("f10")
+                    wait_serial(p, log, "master volume 16 headphones 16", 10, count=2)
                 key("meta_l-f11")
                 wait_serial(p, log, "settings opened", 20)
                 if phase == "save":
                     key("left")
                     monitor.call("screendump", filename="save.ppm")
+                    if args.keys:
+                        for k in ["tab"]*3 + ["down"]*4:
+                            key(k)
+                        key("spc")
+                        key("meta_l-f11")
+                        monitor.call("screendump", filename="reserved.ppm")
+                        key("meta_l-f6")
+                        key("down")
+                        key("spc")
+                        key("meta_l-f6")
+                        monitor.call("screendump", filename="duplicate.ppm")
+                        key("meta_l-f7")
+                        for value in ("f8", "f9", "f10", "meta_l-s", "meta_l-d"):
+                            key("down")
+                            key("spc")
+                            key(value)
+                        monitor.call("screendump", filename="bindings.ppm")
                     key("ret")
                     wait_serial(p, log, "settings saved and verified", 30)
                 else:
@@ -90,8 +121,20 @@ def main():
                     for tab in ("gpu", "sound", "input", "power"):
                         key("tab")
                         monitor.call("screendump", filename=tab+".ppm")
+                        if tab == "sound" and args.keys:
+                            key("up")
+                            monitor.call("screendump", filename="sound-last.ppm")
+                            key("down")
+                    if args.keys:
+                        key("esc")
+                        key("meta_l-s")
+                        wait_serial(p, log, "settings opened", 10, count=2)
+                        key("esc")
+                        key("meta_l-d")
+                        wait_serial(p, log, "OSD opened", 10, count=3)
+                        key("esc")
                     key("meta_l-f12")
-                    wait_serial(p, log, "OSD opened", 20, count=2)
+                    wait_serial(p, log, "OSD opened", 20, count=4 if args.keys else 2)
                     if args.test_stick:
                         # Two independent floppy RAM copies, two ATA hard disk
                         # images and an ISO. The fixture lists ISO before IMG.
@@ -130,6 +173,9 @@ def main():
             if i == start:
                 assert a[:4096] == b[:4096] and a[4608:] == b[4608:]
                 assert b[4096:4104] == b"B86CFG01"
+                if args.keys:
+                    assert struct.unpack_from("<7HB", b, 4096+64) == (
+                        256+64, 256+65, 66, 67, 68, 256+31, 256+32, 1)
                 assert b[4096+50] == 64, "expected saved 64 MiB machine profile"
             else:
                 assert a == b, f"unexpected change at block {i}"

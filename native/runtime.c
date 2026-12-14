@@ -329,6 +329,10 @@ _Noreturn void bare_runtime(const BareBoot *boot)
 #endif
 
     BareBoot runtime_boot = *boot;
+    /* Avoid repeated PIT port reads in the diagnostic interpreter. The
+     * normal calibration and continuous PM cross-check still gate TSC use. */
+    if (runtime_boot.setup_test && !runtime_boot.setup_ftp)
+        runtime_boot.flags |= BARE_FAST_HOST_TIMING;
     bare_timer_init(&runtime_boot);
     bare_gpu_driver_set_boot_info(&runtime_boot);
     if (bare_gpu_driver_load_boot_fw_bundle() > 0u)
@@ -440,7 +444,8 @@ _Noreturn void bare_runtime(const BareBoot *boot)
 #if UINTPTR_MAX > UINT32_MAX
     bare_svm_probe(NULL, NULL, 0);
 #endif
-    bare_start_error(timer_ok ? "Guest BIOS missing" : "Host timer unavailable",
-                     "Restart from the installer and run Hardware test.");
+    if (bare_start_error(timer_ok ? "Guest BIOS missing" : "Host timer unavailable",
+                     "Restart from the installer and run Hardware test."))
+        bare_failed_boot_wait();
     bare_halt();
 }

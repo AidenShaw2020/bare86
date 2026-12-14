@@ -182,7 +182,9 @@ if [ "$arch" = ia32 ]; then
     "$LLVM/clang" --target=i386-unknown-none-elf -DBIOS_SLOT_BOOT -c native/bios-mbr.S -o "$objdir/bios-slot-mbr.obj"
     "$LLVM/ld.lld" -m elf_i386 --image-base=0 -Ttext=0x7c00 --oformat=binary \
         "$objdir/bios-slot-mbr.obj" -o "$out/bios-slot-mbr.bin"
-    bios_install_flags="--target=i386-unknown-none-elf -m16 -march=i386 -Oz -ffunction-sections -fdata-sections
+    # Share cold UI helpers across translation units without enlarging the
+    # 32-sector real-mode stage or moving the verification buffer.
+    bios_install_flags="--target=i386-unknown-none-elf -m16 -march=i386 -Oz -flto -ffunction-sections -fdata-sections
         -Wall -Wextra -Werror -ffreestanding -fno-builtin -fno-pic -fno-pie
         -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables"
     for source in bios-install install-copy; do

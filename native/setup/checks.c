@@ -3,8 +3,9 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "font8x16.h"
+#include "disk-report.h"
 
-enum { BASE, DIM, GRID, PHOSPHOR, LIGHT, AMBER, RED, BLUE, WHITE, GREEN };
+enum { BASE, DIM, GRID, PHOSPHOR, LIGHT, AMBER, RED, BLUE, WHITE, GREEN, SLATE };
 enum { WAITING, PASS, FAIL, SKIP, UNAVAILABLE };
 enum { ESC = 1, SPACE = 57, ENTER = 28 };
 volatile unsigned ticks;
@@ -36,7 +37,9 @@ static bool screen(void)
     vbe(4, 0x41);
     return true;
 }
-static unsigned results[10];
+enum { TEST_COUNT = 13, RUN_ALL = TEST_COUNT, RESTART = RUN_ALL + 1 };
+static unsigned results[TEST_COUNT];
+static bool automatic;
 
 static inline void out(unsigned short port, uint8_t v)
 {
@@ -107,25 +110,55 @@ static void text(int x, int y, const char *s, unsigned color)
 {
     label(2*x, 40+2*y, s, color);
 }
+static void rounded(int x, int y, int w, int h, unsigned color)
+{
+    fill(x+5, y, w-10, h, color);
+    fill(x+2, y+1, 3, h-2, color);
+    fill(x+w-5, y+1, 3, h-2, color);
+    fill(x, y+4, 2, h-8, color);
+    fill(x+w-2, y+4, 2, h-8, color);
+}
+static void pill(int x, int y, int w, int h, unsigned color)
+{
+    int r = h/2, d = r;
+    for (int j = 0; j < r; ++j) {
+        int dy = 2*(r-j)-1;
+        while (d && (2*(r-d)+1)*(2*(r-d)+1)+dy*dy <= h*h) --d;
+        fill(x+d, y+j, w-2*d, 1, color);
+        fill(x+d, y+h-j-1, w-2*d, 1, color);
+    }
+}
+static void panel(int x, int y, int h, const char *title)
+{
+    int w = 640 - x*2, len = 0;
+    while (title[len]) ++len;
+    rounded(x, y, w, h, GRID);
+    rounded(x+1, y+1, w-2, h-2, DIM);
+    rounded(x+1, y+1, w-2, 32, SLATE);
+    rounded(308-4*len, y+5, len*8+24, 24, DIM);
+    center(y+9, title, WHITE);
+}
 static void hud(const char *title)
 {
     fill(0, 0, 640, 480, BASE);
-    fill(10, 48, 620, 386, GRID);
-    fill(11, 49, 618, 384, DIM);
-    fill(12, 50, 616, 36, RED);
-    center(60, title + 7, WHITE);
+    panel(10, 48, 386, title + 7);
     log_line(title);
 }
 static unsigned confirm(const char *s)
 {
-    box(6, 144, 308, 28, BASE);
-    center(344, s, AMBER);
-    int choice = 0;
+    box(6, 144, 308, 28, DIM);
+    center(344, s, PHOSPHOR);
+    int choice = 0, painted = 0;
     log_line("B86 confirm");
     for (;;) {
         static const char *const labels[] = {"Yes", "No", "Skip"};
-        for (int i = 0; i < 3; ++i)
-            label(225 + i*82, 390, labels[i], choice == i ? AMBER : LIGHT);
+        if (painted != choice+1) {
+            for (int i = 0; i < 3; ++i) {
+                pill(202+i*82, 384, 72, 28, choice == i ? BLUE : GRID);
+                label(226+i*82, 390, labels[i], WHITE);
+            }
+            painted = choice+1;
+        }
         int c = poll();
         if (c == 0x4b || c == 0x48) choice = (choice+2)%3;
         if (c == 0x4d || c == 0x50) choice = (choice+1)%3;
@@ -246,11 +279,29 @@ static bool dsp(unsigned b)
         }
     return false;
 }
+/* The graph shows source data, not a claim about host speaker output. */
+static void audio_panel(const char *title, const char *format)
+{
+    rounded(38, 101, 46, 40, BLUE);
+    fill(48, 117, 6, 9, WHITE);
+    for (int i = 0; i < 7; ++i) fill(54+i, 117-i, 1, 9+i*2, WHITE);
+    for (int i = 0; i < 2; ++i) {
+        int x = 65+i*5, y = 116-i*4;
+        fill(x, y, 2, 11+i*8, PHOSPHOR);
+        fill(x-2, y-2, 2, 2, PHOSPHOR);
+        fill(x-2, y+11+i*8, 2, 2, PHOSPHOR);
+    }
+    label(100, 113, title, WHITE);
+    label(412, 113, format, PHOSPHOR);
+    rounded(38, 156, 564, 140, BASE);
+    for (int i = 1; i < 8; ++i) fill(64+i*64, 164, 1, 124, DIM);
+    for (int j = 0; j < 5; ++j) fill(54, 170+j*28, 532, 1, DIM);
+    fill(64, 310, 512, 5, GRID);
+}
 static unsigned sound(void)
 {
     hud("03  /  SOUND BLASTER");
-    text(16, 62, "PCM  /  8 kHz  /  MONO", PHOSPHOR);
-    text(16, 91, "Arcade launch  /  PCM effect", LIGHT);
+    audio_panel("Arcade launch", "PCM    8 kHz    Mono");
     volatile uint8_t *wave = (void *)0x10000;
     unsigned phase = 0, noise = 231;
     for (int i = 0; i < 12288; ++i) {
@@ -264,6 +315,19 @@ static unsigned sound(void)
         int echo = i > 1400 ? ((int)wave[i-1400] - 128) / 3 : 0;
         wave[i] = 128 + body * level / 7900 + echo;
     }
+    /* Each bar covers exactly 96 samples of the effect. */
+    unsigned char peaks[128];
+    for (int i = 0; i < 128; ++i) {
+        int peak = 0;
+        for (int j = 0; j < 96; ++j) {
+            int sample = (int)wave[i*96+j] - 128;
+            if (sample < 0) sample = -sample;
+            if (sample > peak) peak = sample;
+        }
+        peaks[i] = 1 + peak/2;
+        fill(64+i*4, 226-peaks[i], 3, 2*peaks[i], GRID);
+    }
+    log_line("PCM waveform ready");
     out(0x226, 1);
     if (!pause_ticks(1)) { out(0x226, 0); return SKIP; }
     out(0x226, 0);
@@ -274,57 +338,95 @@ static unsigned sound(void)
     out(3, 47); out(0x83, 1); out(11, 0x49); out(10, 1);
     bool ok = dsp(0xd1) && dsp(0x41) && dsp(31) && dsp(64) && dsp(0xc0) &&
               dsp(0) && dsp(255) && dsp(47);
-    bool done = ok && pause_ticks(31);
+    bool done = ok;
+    unsigned began = ticks;
+    int painted = 0;
+    while (done && painted < 128) {
+        unsigned elapsed = ticks-began;
+        int target = elapsed >= 28 ? 128 : (int)(elapsed*128/28);
+        for (; painted < target; ++painted) {
+            int h = peaks[painted], x = 64+4*painted;
+            fill(x, 226-h, 3, 2*h, PHOSPHOR);
+            fill(x, 226-h, 3, 2, WHITE);
+            fill(x, 310, 4, 5, BLUE);
+        }
+        if (painted < 128) done = pause_ticks(1);
+    }
+    unsigned duration = ticks-began;
+    if (done && duration < 31) done = pause_ticks(31-duration);
     dsp(0xd0); dsp(0xd3); out(10, 5); in(0x22e);
     return !ok ? FAIL : !done ? SKIP : confirm("Did you hear the launch effect?");
 }
 
 static void fm(unsigned reg, unsigned value)
 {
-    out(0x388, reg);
+    unsigned port = reg >= 256 ? 0x38a : 0x388;
+    out(port, reg);
     for (int i = 0; i < 6; ++i) in(0x388);
-    out(0x389, value);
+    out(port+1, value);
     for (int i = 0; i < 35; ++i) in(0x388);
 }
 static unsigned music(void)
 {
-    hud("04  /  ADLIB   OPL2");
-    text(16, 43, "Night drive   /   FM duet", PHOSPHOR);
+    hud("04  /  OPL3 STEREO");
+    audio_panel("Night drive", "OPL3    FM    Stereo");
     static const unsigned tune[] = {435,517,581,0,690,651,581,517, 387,435,517,0,581,0,517,387,
                                     345,435,517,581,651,0,581,517, 435,387,345,0,345,0,0,0};
     static const unsigned bass[] = {435,651,387,581,345,517,387,345};
+    for (int i = 0; i < 32; ++i) {
+        int x = 64+16*i;
+        if (tune[i]) rounded(x, 257-tune[i]/8, 14, 8, GRID);
+        if (!(i&1)) rounded(x, 298-bass[i/4]/12, 30, 8, GRID);
+    }
+    label(72, 333, "Left   Melody", PHOSPHOR);
+    label(448, 333, "Right   Bass", AMBER);
+    log_line("FM score ready");
+    /* YMF262 NEW mode. Melody in bank 0 on the left, bass in bank 1
+     * on the right. OPL2 register aliasing cannot produce this duet. */
+    fm(0x105, 1);
+    fm(0x104, 0);
     for (int ch = 0; ch < 2; ++ch) {
-        fm(0x20+ch, 0x21+ch); fm(0x23+ch, 0x21);
-        fm(0x40+ch, ch ? 0x1e : 0x26); fm(0x43+ch, ch ? 0x10 : 9);
-        fm(0x60+ch, 0xf4); fm(0x63+ch, 0xf4);
-        fm(0x80+ch, 0x48); fm(0x83+ch, 0x48);
-        fm(0xc0+ch, 2);
+        unsigned bank = ch << 8;
+        fm(0x20+bank, 0x21+ch); fm(0x23+bank, 0x21);
+        fm(0x40+bank, ch ? 0x1e : 0x26); fm(0x43+bank, ch ? 0x0c : 9);
+        fm(0x60+bank, 0xf4); fm(0x63+bank, 0xf4);
+        fm(0x80+bank, 0x48); fm(0x83+bank, 0x48);
+        fm(0xc0+bank, ch ? 0x22 : 0x12);
     }
     for (int i = 0; i < 32; ++i) {
         unsigned n = tune[i], b = bass[i/4];
         if (n) {
-            box(17+i*9, 130-n/12, 6, n/12, i%4 ? PHOSPHOR : AMBER);
+            rounded(64+16*i, 257-n/8, 14, 8, PHOSPHOR);
             fm(0xa0, n);
             fm(0xb0, 0x30 | (n >> 8));
         }
         if (!(i & 1)) {
-            fm(0xa1, b);
-            fm(0xb1, 0x28 | (b >> 8));
+            rounded(64+16*i, 298-b/12, 30, 8, AMBER);
+            fm(0x1a0, b);
+            fm(0x1b0, 0x28 | (b >> 8));
         }
+        fill(64+16*i, 310, 16, 5, BLUE);
         bool done = pause_ticks(3);
         fm(0xb0, 0x10 | (n >> 8));
-        if (!done || (i & 1)) fm(0xb1, 0x08 | (b >> 8));
-        if (!done) return SKIP;
+        if (!done || (i & 1)) fm(0x1b0, 0x08 | (b >> 8));
+        if (!done) { fm(0x105, 0); return SKIP; }
     }
-    return confirm("Did you hear melody and bass?");
+    fm(0x105, 0);
+    return confirm("Melody on the left and bass on the right?");
 }
 static unsigned keyboard(void)
 {
     hud("05  /  KEYBOARD");
-    text(18, 52, "PRESS THESE KEYS IN ORDER", LIGHT);
+    center(140, "Press these keys in order", PHOSPHOR);
+    static const char *const labels[] = {"A", "B", "C", "Enter"};
+    for (int i = 0; i < 4; ++i) {
+        rounded(84+120*i, 195, 110, 82, SLATE);
+        label((i == 3 ? 119 : 135)+120*i, 228, labels[i], LIGHT);
+    }
     const unsigned keys[] = {30,48,46,ENTER};
     for (unsigned i = 0; i < 4; ++i) {
-        text(27+66*i, 90, ((const char *[]){"A","B","C","ENTER"})[i], AMBER);
+        rounded(84+120*i, 195, 110, 82, BLUE);
+        label((i == 3 ? 119 : 135)+120*i, 228, labels[i], WHITE);
         unsigned start = ticks;
         for (;;) {
             int c = poll();
@@ -333,14 +435,16 @@ static unsigned keyboard(void)
             if (ticks - start > 182) return FAIL;
             __asm__ volatile("hlt");
         }
-        box(27+i*66, 104, 35, 3, PHOSPHOR);
+        fill(100+120*i, 295, 78, 4, GREEN);
     }
     return PASS;
 }
 static unsigned mouse(void)
 {
     hud("06  /  MOUSE");
-    text(16, 38, "Move, then click the left button", LIGHT);
+    center(109, "Move the pointer, then click the left button", PHOSPHOR);
+    rounded(19, 143, 602, 244, GRID);
+    rounded(21, 145, 598, 240, DIM);
     out(0x64, 0xa8); out(0x64, 0xd4); out(0x60, 0xf4);
     int x = 160, y = 100, p = 0;
     bool moved = false;
@@ -393,8 +497,11 @@ static void metric(int x, int y, unsigned n, const char *unit)
 static unsigned processor(void)
 {
     hud("07  /  CPU SPEED");
-    text(18, 48, "Integer mix   /   Guest clock", PHOSPHOR);
-    text(18, 67, "Shift, XOR and multiply", LIGHT);
+    center(130, "Guest processor", PHOSPHOR);
+    center(161, "Integer benchmark", WHITE);
+    rounded(82, 202, 476, 74, BASE);
+    center(231, "Measuring...", LIGHT);
+    center(325, "Shift, XOR and multiply", LIGHT);
     rate = 0;
     if (!pause_ticks(1)) return SKIP;
     unsigned start = ticks, total = 0, x = 1;
@@ -408,16 +515,20 @@ static unsigned processor(void)
     unsigned elapsed = ticks - start;
     if (!elapsed) return FAIL;
     rate = (total / elapsed * 182u) / 10u;
-    metric(18, 101, rate, "iterations/s");
+    fill(102, 222, 436, 40, BASE);
+    metric(118, 95, rate, "iterations/s");
     return pause_ticks(24) ? PASS : SKIP;
 }
 
 static unsigned memory(void)
 {
     hud("08  /  GUEST RAM");
-    text(18, 42, "32 MiB guest   /   30 MiB test", PHOSPHOR);
-    text(18, 59, "Low and top MiB reserved", LIGHT);
-    text(18, 75, "Address pattern and inverse", LIGHT);
+    center(116, "32 MiB guest memory", WHITE);
+    center(144, "30 MiB tested, first and last MiB reserved", PHOSPHOR);
+    for (int i = 0; i < 4; ++i) {
+        label(58, 194+i*34, ((const char *[]){"Write", "Verify", "Invert", "Verify"})[i], LIGHT);
+        for (int j = 0; j < 30; ++j) fill(154+j*14, 195+i*34, 11, 14, GRID);
+    }
     tested = 0;
     /* Write all pages before the read pass to catch mirrored blocks. */
     for (unsigned pass = 0; pass < 4; ++pass) {
@@ -434,12 +545,12 @@ static unsigned memory(void)
                 __asm__ volatile("cld; rep stosl" : "+D"(p), "+c"(n) : "a"(pattern) : "memory");
             }
             if ((i & 15) == 15) {
-                box(18 + (pass*30 + i/16)*2, 101, 2, 6, PHOSPHOR);
+                fill(154+(i/16)*14, 195+pass*34, 11, 14, pass&1 ? GREEN : BLUE);
                 if (pass == 3) ++tested;
             }
         }
     }
-    metric(18, 126, tested, "MiB verified");
+    metric(129, 158, tested, "MiB verified");
     return pause_ticks(18) ? PASS : SKIP;
 }
 
@@ -457,8 +568,14 @@ static bool ready(unsigned mask)
 static unsigned disk(void)
 {
     hud("09  /  IDE DISK");
-    text(18, 48, "Temporary 2 MiB RAM disk", PHOSPHOR);
-    text(18, 65, "IDE write and read back  /  16 KiB", LIGHT);
+    center(130, "Temporary 2 MiB RAM disk", PHOSPHOR);
+    center(160, "32 sectors    /    16 KiB", WHITE);
+    label(62, 224, "Write", LIGHT);
+    label(62, 274, "Read", LIGHT);
+    for (int i = 0; i < 32; ++i) {
+        fill(138+14*i, 222, 11, 20, GRID);
+        fill(138+14*i, 272, 11, 20, GRID);
+    }
     if (!pause_ticks(9)) return SKIP;
     out(0x1f6, 0xe0);
     if (in(0x1f7) == 255 || !ready(0x40)) return UNAVAILABLE;
@@ -480,21 +597,117 @@ static unsigned disk(void)
                     if (sector[j] != ((lba << 8) | j)) return FAIL;
             }
             if (!ready(0x40)) return FAIL;
-            box(18+(pass*32+lba-1)*4, 100, 4, 7, PHOSPHOR);
+            fill(138+(lba-1)*14, 222+pass*50, 11, 20, pass ? GREEN : BLUE);
         }
     }
+    center(352, "Readback verified", GREEN);
     log_line("IDE readback OK");
     return pause_ticks(15) ? PASS : SKIP;
 }
 
+static void quantity(int x, int y, unsigned value)
+{
+    char buf[12], *p = buf + 11;
+    *p = 0;
+    if (!value) *--p = '-';
+    while (value) { *--p = '0' + value % 10; value /= 10; }
+    label(x, y, p, WHITE);
+}
+
+static unsigned storage_report(unsigned request)
+{
+    DiskReport *report = (void *)REPORT_ADDR;
+    bool disk = request == REPORT_REQUEST, floppy = request == REPORT_FLOPPY;
+    hud(disk ? "10  /  NATIVE DISK TEST" : floppy ? "11  /  FLOPPY" : "12  /  CD-ROM");
+    center(220, disk ? "Checking physical disks..." : "Checking host drives and media...", PHOSPHOR);
+    __asm__ volatile("hlt" ::: "memory");
+    __atomic_store_n(&report->state, request, __ATOMIC_RELEASE);
+    unsigned start = ticks;
+    while (__atomic_load_n(&report->state, __ATOMIC_ACQUIRE) != REPORT_READY) {
+        if (skip(poll())) return SKIP;
+        if (ticks - start > 18*60) return UNAVAILABLE;
+        __asm__ volatile("hlt" ::: "memory");
+    }
+    unsigned n = report->count, pos = 0;
+    if (n > DISK_RESULTS) return FAIL;
+    while (pos+1 < n && report->failed && !report->results[pos].reason[0]) ++pos;
+    if (!disk && !report->failed)
+        while (pos+1 < n && !report->results[pos].reads) ++pos;
+    unsigned status = !n || (!disk && !report->installed) ? UNAVAILABLE : report->failed ? FAIL : PASS;
+    fill(16, 90, 608, 280, DIM);
+    rounded(22, 98, 596, 26, SLATE);
+    label(32, 103, disk ? "Disk" : "Drive", LIGHT);
+    label(140, 103, floppy ? "KiB" : "MiB", LIGHT);
+    label(232, 103, "Sector", LIGHT);
+    label(308, 103, "First", LIGHT);
+    label(374, 103, "Middle", LIGHT);
+    label(440, 103, "Last", LIGHT);
+    if (disk) label(496, 103, "Bare86", LIGHT);
+    label(560, 103, "Result", LIGHT);
+    pill(230, 388, 180, 30, BLUE);
+    center(395, "Back", WHITE);
+    if (!n) center(212, "No native disk detected", AMBER);
+    unsigned painted = ~0u;
+    start = ticks;
+    for (;;) {
+        if (painted != pos) {
+            unsigned first = pos < 8 ? 0 : pos-7;
+            for (unsigned j = first; j < n && j < first+8; ++j) {
+                DiskResult *r = &report->results[j];
+                int y = 134 + 24*(j-first);
+                rounded(22, y-4, 596, 23, j == pos ? BLUE : DIM);
+                label(32, y, r->drive, WHITE);
+                quantity(140, y, r->mib);
+                bool absent = !disk && !r->reads && !r->reason[0];
+                quantity(232, y, absent ? 0 : r->sector);
+                for (unsigned k = 0; k < 3; ++k)
+                    label(312+66*k, y, r->reads > k ? "OK" : "-", r->reads > k ? GREEN : LIGHT);
+                if (disk) label(504, y, r->installed ? "Yes" : "-", PHOSPHOR);
+                label(566, y, absent ? "N/A" : r->reason[0] ? "FAIL" : "PASS", absent ? LIGHT : r->reason[0] ? AMBER : GREEN);
+            }
+            fill(22, 328, 596, 48, DIM);
+            if (n) {
+                DiskResult *r = &report->results[pos];
+                if (!disk && !r->reads && !r->reason[0])
+                    center(335, "No readable medium or drive available", AMBER);
+                else center(335, r->reason[0] ? r->reason : r->installed ?
+                       "Bare86 header verified" : "Disk read completed", r->reason[0] ? AMBER : GREEN);
+                if (n > 8) center(357, "More drives available", LIGHT);
+            }
+            if (painted == ~0u) log_line(disk ? "native disk table ready" : floppy ? "floppy table ready" : "CD table ready");
+            painted = pos;
+        }
+        int c = poll();
+        if (c == ENTER || c == ESC || (automatic && ticks-start >= 54)) return status;
+        if (c == SPACE) return SKIP;
+        if (c == 0x48 && pos) --pos;
+        if (c == 0x50 && pos+1 < n) ++pos;
+        __asm__ volatile("hlt");
+    }
+}
+
+static unsigned native_disk(void) { return storage_report(REPORT_REQUEST); }
+static unsigned floppy_drive(void) { return storage_report(REPORT_FLOPPY); }
+static unsigned cd_drive(void) { return storage_report(REPORT_CD); }
+static bool nic_present(void) { return *(volatile uint8_t *)0x7df4 == 1; }
+
 static unsigned ethernet(void)
 {
-    hud("10  /  ETHERNET");
-    text(18, 45, "NE2000   /   Packet RAM", PHOSPHOR);
-    text(18, 63, "Offline test. No frames sent.", LIGHT);
-    bool bound = *(volatile uint8_t *)0x7df4 == 1;
-    text(18, 83, bound ? "Host driver attached" : "Host driver unavailable", AMBER);
+    hud("13  /  ETHERNET");
+    center(120, "NE2000 packet memory", WHITE);
+    center(151, "Offline test. No frames sent.", LIGHT);
+    rounded(58, 200, 524, 44, SLATE);
+    rounded(58, 253, 524, 44, SLATE);
+    label(80, 214, "Host driver", WHITE);
+    label(80, 267, "Packet RAM", WHITE);
+    bool bound = nic_present();
+    label(382, 214, bound ? "Attached" : "Unavailable", bound ? GREEN : AMBER);
     log_line(bound ? "Host NIC attached" : "Host NIC unavailable");
+    if (!bound) {
+        label(382, 267, "N/A", AMBER);
+        center(349, "No supported Ethernet controller", AMBER);
+        return pause_ticks(28) ? UNAVAILABLE : SKIP;
+    }
     if (!pause_ticks(10)) return SKIP;
     out(0x300, 0x21);
     out(0x30e, 0x48);
@@ -514,10 +727,10 @@ static unsigned ethernet(void)
     }
     out(0x300, 0x21);
     log_line(ok ? "NE2000 RAM OK" : "NE2000 RAM mismatch");
-    text(18, 109, ok ? "256 bytes verified" : "Readback error", ok ? GREEN : RED);
-    text(18, 127, "Cable and network untested", LIGHT);
+    label(382, 267, ok ? "256 bytes verified" : "Readback error", ok ? GREEN : RED);
+    center(349, "Cable and network untested", LIGHT);
     if (!pause_ticks(30)) return SKIP;
-    return ok ? (bound ? PASS : UNAVAILABLE) : FAIL;
+    return ok ? PASS : FAIL;
 }
 
 void diagnostic_main(void)
@@ -527,8 +740,8 @@ void diagnostic_main(void)
         log_line("VBE framebuffer unavailable");
         for (;;) __asm__ volatile("hlt");
     }
-    const uint8_t colors[][3] = {{4,6,9},{7,9,13},{14,17,22},{36,53,58},{50,53,57},
-                                 {60,49,27},{56,23,23},{15,27,41},{63,63,63},{33,53,41}};
+    const uint8_t colors[][3] = {{3,4,6},{7,9,13},{14,17,22},{36,53,58},{50,53,57},
+                                 {60,49,27},{56,23,23},{15,27,41},{63,63,63},{33,53,41},{10,12,16}};
     out(0x3c8, 0);
     for (unsigned i = 0; i < sizeof(colors); ++i)
         out(0x3c9, ((const uint8_t *)colors)[i]);
@@ -536,32 +749,31 @@ void diagnostic_main(void)
     for (int i = 0; i < 96; ++i)
         out(0x3c9, i/3*2);
     static const char *const names[] = {"VGA graphics  /  2D", "Voodoo2  /  3D", "Sound Blaster",
-        "AdLib music", "Keyboard", "Mouse", "CPU speed", "Guest RAM", "IDE disk", "Ethernet"};
+        "OPL3 stereo", "Keyboard", "Mouse", "CPU speed", "Guest RAM", "IDE disk (RAM)",
+        "Native disk test", "Floppy", "CD-ROM", "Ethernet"};
     static const char *const states[] = {"READY", "PASS", "FAIL", "SKIP", "N/A"};
     static unsigned (*const tests[])(void) = {video, graphics, sound, music, keyboard, mouse,
-                                              processor, memory, disk, ethernet};
+                                              processor, memory, disk, native_disk, floppy_drive, cd_drive, ethernet};
+    if (!nic_present()) results[TEST_COUNT-1] = UNAVAILABLE;
     int sel = 0, old = -1;
     for (;;) {
         /* Navigation touches only the former and current highlights. */
         if (old < 0) {
             fill(0, 0, 640, 480, BASE);
-            fill(86, 32, 468, 416, GRID);
-            fill(87, 33, 466, 414, DIM);
-            fill(88, 34, 464, 38, RED);
-            center(45, "HARDWARE TEST", WHITE);
+            panel(86, 32, 416, "HARDWARE TEST");
             fill(100, 383, 440, 1, GRID);
         }
-        for (int i = 0; i < 12; ++i) {
+        for (int i = 0; i <= RESTART; ++i) {
             if (old >= 0 && i != old && i != sel) continue;
-            if (i >= 10) {
-                int x = i == 10 ? 100 : 326;
-                fill(x, 396, 214, 36, sel == i ? BLUE : GRID);
-                label(x + (i == 10 ? 55 : 43), 406, i == 10 ? "Run all tests" :
+            if (i >= RUN_ALL) {
+                int x = i == RUN_ALL ? 100 : 326;
+                pill(x, 396, 214, 36, sel == i ? BLUE : GRID);
+                label(x + (i == RUN_ALL ? 55 : 43), 406, i == RUN_ALL ? "Run all tests" :
                       "Restart computer", sel == i ? WHITE : LIGHT);
                 continue;
             }
-            int y = 92 + 28*i;
-            fill(99, y-5, 442, 25, i == sel ? BLUE : DIM);
+            int y = 78 + 23*i;
+            rounded(99, y-3, 442, 22, i == sel ? BLUE : DIM);
             label(120, y, names[i], i == sel ? WHITE : LIGHT);
             unsigned r = results[i];
             unsigned ink = r == PASS ? GREEN : r == FAIL ? RED : r ? AMBER : PHOSPHOR;
@@ -575,24 +787,21 @@ void diagnostic_main(void)
         int k;
         do { __asm__ volatile("hlt"); k = poll(); } while (!k);
         if (k == 0x48 || k == 0x50 || k == 0x4b || k == 0x4d) {
-            sel = (sel + (k == 0x48 || k == 0x4b ? 11 : 1)) % 12;
+            sel = (sel + (k == 0x48 || k == 0x4b ? RESTART : 1)) % (RESTART + 1);
             continue;
         }
-        if (k == ESC) { sel = 11; continue; }
+        if (k == ESC) { sel = RESTART; continue; }
         if (k != ENTER) continue;
         old = -1;
-        if (sel == 11) {
-            fill(116, 161, 408, 158, GRID);
-            fill(118, 163, 404, 154, BASE);
-            fill(118, 163, 404, 36, RED);
-            center(173, "Restart computer?", WHITE);
+        if (sel == RESTART) {
+            panel(116, 161, 158, "Restart computer?");
             center(216, "Remove USB to boot the normal disk.", LIGHT);
             int focus = 0, painted = -1;
             log_line("Restart computer");
             for (unsigned start = ticks; ticks - start < 455;) {
                 if (painted != focus) {
-                    fill(150, 260, 160, 34, focus ? GRID : BLUE);
-                    fill(330, 260, 160, 34, focus ? BLUE : GRID);
+                    pill(150, 260, 160, 34, focus ? GRID : BLUE);
+                    pill(330, 260, 160, 34, focus ? BLUE : GRID);
                     label(206, 269, "Cancel", WHITE);
                     label(382, 269, "Restart", WHITE);
                     painted = focus;
@@ -609,8 +818,9 @@ void diagnostic_main(void)
             }
             continue;
         }
-        for (int i = 0; i < 10; ++i) {
-            if (sel != 10 && i != sel) continue;
+        automatic = sel == RUN_ALL;
+        for (int i = 0; i < TEST_COUNT; ++i) {
+            if (!automatic && i != sel) continue;
             results[i] = tests[i]();
             log_line(states[results[i]]);
         }

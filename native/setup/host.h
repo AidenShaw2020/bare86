@@ -51,11 +51,11 @@ static void inventory(void)
 static bool host_tests(volatile uint32_t *scratch, Choice *items, unsigned count)
 {
     static const char *const labels[] = {"Virtual PC tests", "Processor", "Memory",
-                                         "Disk read", "PCI devices", "Main menu"};
+                                         "Firmware disk read", "PCI devices", "Main menu"};
     unsigned pos = 0;
     for (;;) {
         clear_panel();
-        line(20, "HARDWARE TEST", CYAN);
+        heading(21, "HARDWARE TEST");
         trace("Bare86 installer: host ready\n");
         pos = menu(labels, 6, 22, 1, pos);
         if (pos == CANCEL || pos == 5) return false;
@@ -73,6 +73,7 @@ static bool host_tests(volatile uint32_t *scratch, Choice *items, unsigned count
             const char *status = !count ? "DISK   No eligible disk" :
                 ok ? "DISK   First, middle, last sectors   [  PASS  ]" : "DISK   Read failed";
             line(24, status, ok && count ? CYAN : WARNING);
+            line(26, "See Virtual PC tests for Native disk test.", WHITE);
             trace(status);
             trace("\n");
         } else if (pos == 4) {

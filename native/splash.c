@@ -50,18 +50,29 @@ static void caption(unsigned y, const char *text, uint32_t color, unsigned width
     }
 }
 
-static void status_box(const char *error, const char *hint)
+static bool status_box(const char *error, const char *hint)
 {
-    if (!bare_framebuffer_valid(&screen) || screen.width < 160 || screen.height < 160) return;
+    if (!bare_framebuffer_valid(&screen) || screen.width < 160 || screen.height < 160) return false;
     unsigned w = screen.width < 640 ? screen.width-16 : 608;
-    unsigned x = (screen.width-w)/2, y = screen.height-108;
-    strip(x, y, w, 94, 0x39435a);
-    strip(x+1, y+1, w-2, 92, 0x1e2634);
-    strip(x+2, y+2, w-4, 24, error ? 0xe05c5c : 0x3b6ea5);
+    unsigned h = error ? 126 : 94;
+    unsigned x = (screen.width-w)/2, y = screen.height-h-14;
+    strip(x, y, w, h, 0x39435a);
+    strip(x+1, y+1, w-2, h-2, 0x1e2634);
+    strip(x+2, y+2, w-4, 24, 0x2b3341);
     caption(y+6, error ? "STARTUP ERROR" : "STARTING BARE86", 0xffffff, w);
     caption(y+31, stage, 0x8fd3e8, w);
     if (error) caption(y+52, error, 0xffffff, w);
     if (hint) caption(y+72, hint, 0xf2c66d, w);
+    if (error) {
+        unsigned b = w > 192 ? 184 : w-8, left = (screen.width-b)/2;
+        static const uint8_t ends[12] = {9,6,5,4,3,2,2,1,1,0,0,0};
+        for (unsigned i = 0; i < 24; ++i) {
+            unsigned d = ends[i < 12 ? i : 23-i];
+            strip(left+d, y+95+i, b-2*d, 1, 0x3b6ea5);
+        }
+        caption(y+99, "Restart computer", 0xffffff, w);
+    }
+    return true;
 }
 
 void bare_start_step(const char *step)
@@ -70,16 +81,16 @@ void bare_start_step(const char *step)
     status_box(NULL, NULL);
 }
 
-void bare_start_error(const char *reason, const char *hint)
+bool bare_start_error(const char *reason, const char *hint)
 {
-    status_box(reason, hint);
+    return status_box(reason, hint);
 }
 
 void bare_splash(const BareFramebuffer *fb)
 {
     uint32_t width = fb->width - fb->width / 12;
     screen = *fb;
-    unsigned usable = fb->height > 220 ? fb->height - 110 : fb->height;
+    unsigned usable = fb->height > 220 ? fb->height - 142 : fb->height;
     uint32_t height = usable - usable / 12;
     if (width > LOGO_WIDTH * 2)
         width = LOGO_WIDTH * 2;
