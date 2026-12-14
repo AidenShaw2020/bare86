@@ -57,7 +57,7 @@ static bool host_tests(volatile uint32_t *scratch, Choice *items, unsigned count
         clear_panel();
         heading(21, "HARDWARE TEST");
         trace("Bare86 installer: host ready\n");
-        pos = menu(labels, 6, 22, 1, pos);
+        pos = menu(labels, 6, 360, 16, pos);
         if (pos == CANCEL || pos == 5) return false;
         if (!pos) return true;
         popup(labels[pos]);

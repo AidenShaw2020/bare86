@@ -318,6 +318,9 @@ static void ahci_service_ports(void)
                 buf[20 + i] = (uint8_t)('A' + p);
             if (g_ahci_corrupt_s3_id)
                 buf[20] = 'Z';
+            /* ATA model has swapped bytes and trailing padding. */
+            memset(buf + 54, ' ', 40);
+            memcpy(buf + 54, "ETTSDH D", 8);
             /* Word 83 bit 10 = LBA48 */
             buf[83 * 2] = 0;
             buf[83 * 2 + 1] = 0x04;
@@ -672,14 +675,15 @@ static void test_storage_read_page(void)
  * Test 2: native/ahci.c (NULL, OOB, and post-S3-failure removed==true)
  * ========================================================================= */
 static void check_native_probe(const char *bus, unsigned port, uint64_t size, unsigned bytes,
-                               BareEspBlockRead read, void *disk, const char *failure)
+                               BareEspBlockRead read, void *disk, const char *failure, const char *model)
 {
     uint8_t data[512];
     (void)bus;
     ++reports;
     if (port || !!failure != expect_failure) fail(102);
     if (!failure && (size != 64u * 512u || bytes != 512 || !read ||
-                     !read(disk, 63, 1, data) || data[0] != 0xdf)) fail(103);
+                     !read(disk, 63, 1, data) || data[0] != 0xdf ||
+                     !model || memcmp(model, "TESTHDD", 8))) fail(103);
 }
 
 static void test_ahci_probe(void)
@@ -722,6 +726,10 @@ static void test_ahci_safety(void)
     if (bare_ahci_read(0, 1, buf)) fail(472);
     if (bare_ahci_write(0, NULL)) fail(48);
     if (bare_ahci_write(0, buf)) fail(49);
+    if (bare_ahci_write_batch(0, 2, NULL) || bare_ahci_write_batch(0, 0, buf) ||
+        bare_ahci_write_batch(UINT32_MAX, 2, buf) ||
+        bare_ahci_write_batch(0, BARE_STORAGE_READ_MAX + 1, buf) ||
+        bare_ahci_write_batch(0, 2, buf)) fail(120);
     if (bare_ahci_settings_read(0, NULL)) fail(50);
     if (bare_ahci_settings_read(3, buf)) fail(51);
     if (bare_ahci_settings_write(1, NULL)) fail(52);

@@ -177,7 +177,55 @@ def pack_bios_updater(path, build_dir=BUILD):
         file.write(b"\0" * (-file.tell() % (16 * 63 * SECTOR)))
 
 
-def diagnostics(work, llvm):
+def pci_index():
+    """Pack every pci.ids section into the free space following the boot tracks."""
+    import gzip
+    import hashlib
+    import unicodedata
+
+    blob = (ROOT / "native/setup/pci.ids.gz").read_bytes()
+    notice = (ROOT / "LICENSES/pci.ids.txt").read_bytes().replace(b"\r\n", b"\n")
+    if b"SHA-256: " + hashlib.sha256(blob).hexdigest().encode() not in notice:
+        raise ValueError("Check PCI snapshot provenance and update LICENSES/pci.ids.txt")
+    tables = [{} for _ in range(6)]
+    prefix = [0, 0, 0]
+    classes = False
+    for line in gzip.decompress(blob).decode("utf-8").splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        if line.startswith("C "):
+            classes = True
+            line = line[2:]
+        depth = len(line) - len(line.lstrip("\t"))
+        tokens = 2 if not classes and depth == 2 else 1
+        *ids, name = line.split(None, tokens)
+        key = prefix[depth - 1] if depth else 0
+        for code in ids:
+            if len(code) != (2 if classes else 4):
+                raise ValueError(line)
+            key = (key << (8 if classes else 16)) | int(code, 16)
+        prefix[depth] = key
+        table = tables[3 * int(classes) + depth]
+        if key in table:
+            raise ValueError("Duplicate PCI ID " + line)
+        table[key] = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").strip()
+
+    widths = (2, 4, 8, 1, 2, 3)
+    start = 36 + sum((width + 3) * len(t) for width, t in zip(widths, tables))
+    names = bytearray()
+    offsets = {}
+    records = bytearray()
+    for width, table in zip(widths, tables):
+        for key, name in sorted(table.items()):
+            if name not in offsets:
+                offsets[name] = start + len(names)
+                names += name + b"\0"
+            records += key.to_bytes(width, "big") + offsets[name].to_bytes(3, "little")
+    header = struct.pack("<8s7I", b"B86PCI01", start + len(names), *(len(t) for t in tables))
+    return header + records + names + notice
+
+
+def diagnostics(work, llvm, marker=None):
     """Build a RAM-only diagnostic floppy for the same PC emulator as the installed runtime."""
     objects = []
     for src in ("native/setup/start.S", "native/setup/checks.c", "pc/font8x16.c"):
@@ -191,7 +239,15 @@ def diagnostics(work, llvm):
     subprocess.run([llvm / "ld.lld.exe", "-m", "elf_i386", "-T", ROOT / "native/setup/floppy.ld",
                     "--oformat=binary", *objects, "-o", floppy], check=True)
     with floppy.open("r+b") as f:
+        index = pci_index()
+        if floppy.stat().st_size > 32768 or len(index) > 1440 * 1024 - 32768 - 32:
+            raise ValueError("PCI index does not fit diagnostic floppy")
+        f.seek(32768)
+        f.write(index)
         f.truncate(1440 * 1024)
+        if marker is not None:
+            f.seek(1440 * 1024 - 32)
+            f.write(marker.read_bytes())
     package = work / "diagnostics.pak"
     subprocess.run([sys.executable, ROOT / "native/payload.py", package, "--floppy", floppy,
                     "--audio", "--usb-audio", "--usb-keyboard", "--usb-mouse", "--voodoo2", "--ethernet", "--setup-test"], check=True)
@@ -324,9 +380,13 @@ def main():
                 header = f.read(24)
             local = header[:4] == b"B8D3" and bool(struct.unpack_from("<I", header, 20)[0] & (1 << 14))
             installer_bundle(image, bundle, sector_size, local)
-            diag = diagnostics(work, args.llvm)
+            marker = work / "BARE86.ID"
+            marker.write_bytes(b"B86LOG01" + os.urandom(24))
+            diag = diagnostics(work, args.llvm, marker)
             inst_entries = [
                 f"{diag}=DIAG.PAK",
+                f"{marker}=LOGS/BARE86.ID",
+                f"{ROOT / 'LICENSES' / 'pci.ids.txt'}=PCI-IDS.TXT",
                 f"{build_dir / 'installx64.efi'}=EFI/BOOT/BOOTX64.EFI",
                 f"{build_dir / 'installia32.efi'}=EFI/BOOT/BOOTIA32.EFI",
                 f"{build_dir / 'bootx64.efi'}=UEFI64.EFI",

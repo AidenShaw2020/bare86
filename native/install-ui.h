@@ -52,15 +52,15 @@ static void progress_ui(bool checking, unsigned percent)
 static unsigned menu(const char *const *labels, unsigned n, unsigned row, unsigned step, unsigned sel)
 {
     for (unsigned i = 0; i < n; ++i)
-        choice_line((row + step*i)*16+8, labels[i], i == sel);
+        choice_line(row + step*i, labels[i], i == sel);
     for (;;) {
         unsigned c = key();
         if (!c || c == 27) return CANCEL;
         if (c == 13) return sel;
         if (c != KEY_UP && c != KEY_DOWN) continue;
-        choice_line((row + step*sel)*16+8, labels[sel], false);
+        choice_line(row + step*sel, labels[sel], false);
         sel = (sel + (c == KEY_UP ? n-1 : 1)) % n;
-        choice_line((row + step*sel)*16+8, labels[sel], true);
+        choice_line(row + step*sel, labels[sel], true);
     }
 }
 
@@ -88,11 +88,12 @@ static unsigned choose(Choice *items, unsigned count, bool installed)
                     trace("Bare86 installer: resumable target\n");
                 order[n++] = i;
             }
-    const char *labels[5];
+    const char *labels[6];
     unsigned total = 0;
     labels[total++] = "Install Bare86";
     if (installed) labels[total++] = "Update or restore";
     labels[total++] = "Hardware test";
+    labels[total++] = "Debug";
     labels[total++] = "FTP server";
     labels[total++] = "Restart computer";
     for (;;) {
@@ -100,7 +101,7 @@ static unsigned choose(Choice *items, unsigned count, bool installed)
         if (installed) trace("Bare86 installer: update available\n");
         trace("Bare86 installer: main menu\n");
         if (!count) trace("Bare86 installer: no eligible target\n");
-        unsigned page = menu(labels, total, installed ? 20 : 21, 2, 0);
+        unsigned page = menu(labels, total, installed ? 332 : 344, 24, 0);
         if (page == CANCEL) return CANCEL;
         if (page == 0) {
             unsigned selected = 0, painted = 99;
@@ -148,7 +149,8 @@ static unsigned choose(Choice *items, unsigned count, bool installed)
             trace("Bare86 installer: restart dialog\n");
             if (buttons("Cancel", "Restart", 0)) return RESTART;
         } else if (page == total-2) return FTP_SETUP;
-        else return page == total-3 ? DIAGNOSTICS : UPDATE;
+        else if (page == total-3) return DEBUG_SETUP;
+        else return page == total-4 ? DIAGNOSTICS : UPDATE;
     }
 }
 #endif

@@ -279,7 +279,7 @@ void debug_write(const char *fmt, ...) {
 #define debug_write(...) (void)0
 #endif
 
-#if defined(BARE86_BUILD) && UINTPTR_MAX > UINT32_MAX
+#if defined(BARE86_BUILD)
 static inline void count_burst_port(PC *pc, unsigned port)
 {
 	if (pc->cpu->burst_quiet_max &&
@@ -916,8 +916,16 @@ static void pc_io_write_impl(void *o, int addr, u8 val)
 	 * 0x278 = LPT2 data. */
 	case 0x278:
 		FRANK_DIAG_COUNT(covox);
-		if (pc->covox_enabled)
+		if (pc->covox_enabled) {
+			/* SeaBIOS probes LPT2 from relocated POST code. Suppress
+			 * only its initial test pattern, never a later 0xaa sample. */
+			if (pc->covox_first_write) {
+				pc->covox_first_write = 0;
+				if (val == 0xaa)
+					return;
+			}
 			pc->covox_sample = val;
+		}
 		return;
 	// MPU-401
 	case 0x330:
@@ -1224,6 +1232,11 @@ void pc_vga_step(void *o)
  * timers and keyboard, DMA, SB16, FDC, network, poll hook. */
 uint32_t g_step_dev_us[6], g_step_steps;
 
+#if defined(BARE86_BUILD)
+bool bare_debug_measuring;
+uint64_t bare_debug_cpu_us;
+#endif
+
 void pc_step(PC *pc)
 {
 #if defined(CIRCLE_PC_STATS)
@@ -1308,12 +1321,13 @@ void pc_step(PC *pc)
 #if defined(WYSE_BUILD)
 	wyse_cpu_step(pc);
 #elif defined(BARE86_BUILD)
-#if UINTPTR_MAX > UINT32_MAX
 	extern bool bare_svm_step(PC *pc);
 	extern bool bare_vmx_step(PC *pc);
+	extern uint64_t bare_time_us(void);
+	uint64_t debug_tick = bare_debug_measuring ? bare_time_us() : 0;
 	if (!bare_vmx_step(pc) && !bare_svm_step(pc))
-#endif
 		cpui386_step(pc->cpu, 512);
+	if (bare_debug_measuring) bare_debug_cpu_us += bare_time_us() - debug_tick;
 #elif defined(USEKVM)
 	cpukvm_step(pc->cpu, 4096);
 #else
@@ -1501,7 +1515,7 @@ static void set_pci_vga_bar(void *opaque, int bar_num, uint32_t addr, bool enabl
 #endif
 }
 
-#if defined(BARE86_BUILD) && UINTPTR_MAX > UINT32_MAX
+#if defined(BARE86_BUILD)
 static inline void count_vga_burst(PC *pc, uword addr)
 {
 	if (addr >= 0xa0000 && addr < 0xc0000 && pc->cpu->burst_quiet_max)
@@ -1768,7 +1782,7 @@ static void cdrom_change_notify(int drivenum, const char *filename, int was_pres
 
 static void *pc_alloc_vga(long capacity)
 {
-#if defined(BARE86_BUILD) && UINTPTR_MAX > UINT32_MAX
+#if defined(BARE86_BUILD)
     if (capacity > 0 && !(capacity & 4095)) {
         void *memory = aligned_alloc(4096, (size_t)capacity);
         if (memory)
@@ -2094,7 +2108,8 @@ PC *pc_new(SimpleFBDrawFunc *redraw, void (*poll)(void *), void *redraw_data,
 	pc->tandy_enabled = 0;
 	pc->covox_enabled = 1;
 	pc->mpu401_enabled = 1;
-	pc->covox_sample  = 0;
+	pc->covox_sample  = 0x80;
+	pc->covox_first_write = 1;
 	pc->dss_enabled = 0;
 	pc->mouse_enabled = 1;
 
@@ -2293,23 +2308,26 @@ void load_bios_and_reset(PC *pc)
 		printf("Skipping VGA BIOS - main BIOS overlaps at 0x%x\n", bios_start);
 	}
 	sn76489_reset();
-#if defined(WYSE_BUILD)
+#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
 	/* The bus reset reaches the sound chips and the DMA controllers too: no
 	 * note and no auto-initialised transfer survives it. */
 	if (pc->adlib)
 		adlib_power_on(pc->adlib);
 	if (pc->sb16)
 		sb16_power_on(pc->sb16);
+#if defined(WYSE_BUILD)
 	if (pc->i8042) {
 		void i8042_power_on(KBDState *s);
 		i8042_power_on(pc->i8042);
 	}
+#endif
 	if (pc->isa_dma)
 		i8257_write_cont(pc->isa_dma, 0x0d, 0, 1);         /* master clear */
 	if (pc->isa_hdma)
 		i8257_write_cont(pc->isa_hdma, 0x0d << 1, 0, 1);
 	gmsynth_power_on();
 	pc->covox_sample = 0x80;
+	pc->covox_first_write = 1;
 #endif
 
 	// Debug: verify BIOS loaded at reset vector

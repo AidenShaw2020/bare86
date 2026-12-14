@@ -106,8 +106,8 @@ static void mix(int16_t *dst, int frames) {
         }
         if (pc->covox_enabled) {
             // a latch with a DC blocker, like the capacitor on a real one
-            int latch = ((int)pc->covox_sample - 127) << 8;
-            covox_dc += ((latch << 8) - covox_dc) >> 9;
+            int latch = ((int)pc->covox_sample - 128) * 256;
+            covox_dc += ((latch * 256) - covox_dc) >> 9;
             int s = level(latch - (covox_dc >> 8), MIX_COVOX);
             left += s;
             right += s;

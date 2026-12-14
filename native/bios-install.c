@@ -113,17 +113,17 @@ void bios_installer_main(unsigned boot)
     unsigned selected;
     for (;;) {
         selected = choose(items, count, installed);
-        if (selected != DIAGNOSTICS && selected != FTP_SETUP) break;
+        if (selected != DIAGNOSTICS && selected != FTP_SETUP && selected != DEBUG_SETUP) break;
         setup_ftp = selected == FTP_SETUP;
-        if (setup_ftp || host_tests((void *)data, items, count)) {
+        if (selected != DIAGNOSTICS || host_tests((void *)data, items, count)) {
             if (setup_ftp) {
                 trace("Bare86 installer: FTP selected\n");
                 message("FTP server", "Starting network services...", 0);
-            } else message("HARDWARE TEST", "Starting the diagnostic PC...", 0);
+            } else message(selected == DEBUG_SETUP ? "DEBUG" : "HARDWARE TEST", "Starting the diagnostic PC...", 0);
             if (!disk_io(&source, 65537, 16, data, EDD_READ) ||
                 ~install_crc_update(UINT32_MAX, data, 8192) != hdr.diag_crc)
                 goto failed;
-            *(volatile uint32_t *)0x7c00 = setup_ftp ? 0x46543842u : 0;
+            *(volatile uint32_t *)0x7c00 = setup_ftp ? 0x46543842u : selected == DEBUG_SETUP ? 0x44423842u : 0;
             bios_stage_enter(boot, 65536 + 17);
         }
         splash(&source, hdr.palette);

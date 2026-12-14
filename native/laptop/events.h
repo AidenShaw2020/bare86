@@ -1,0 +1,16 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef BARE86_HOST_EVENTS_H
+#define BARE86_HOST_EVENTS_H
+#include <stdbool.h>
+#include "../setup/debug-report.h"
+void bare_events_snapshot(DebugEvents *out);
+enum { EVENT_LID = 1, EVENT_AC = 2, EVENT_BUTTON = 4, EVENT_BATTERY = 8,
+       EVENT_POWER = EVENT_AC | EVENT_BATTERY, EVENT_DEVICE_LIMIT = 8 };
+struct uacpi_namespace_node;
+bool bare_events_discover(void);
+struct uacpi_namespace_node *bare_event_node(unsigned change, unsigned index);
+bool bare_event_overflow(unsigned change);
+void bare_events_start(bool hardware_guest);
+void bare_events_resume(void);
+unsigned bare_events_take(void);
+#endif

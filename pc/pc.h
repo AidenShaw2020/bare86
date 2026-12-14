@@ -103,6 +103,7 @@ typedef struct PC {
 
 	// Covox Speech Thing - no state object needed, just last sample + enable
 	volatile uint8_t covox_sample;      /* last written DAC value */
+	uint8_t covox_first_write;          /* firmware may probe LPT2 at POST */
 
 	// Runtime enable flags for audio devices (checked in mixer_callback)
 	int adlib_enabled;

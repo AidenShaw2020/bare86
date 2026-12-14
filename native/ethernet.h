@@ -6,11 +6,14 @@
 
 #define BARE_E1000_MMIO_BYTES (128u * 1024u)
 #define BARE_RTL8168_MMIO_BYTES 256u
+#define BARE_ATL1C_MMIO_BYTES (256u * 1024u)
 #define BARE_ATL1E_MMIO_BYTES (256u * 1024u)
 #define BARE_IGC_MMIO_BYTES (128u * 1024u)
 #define BARE_RTL8125_MMIO_BYTES (16u * 1024u)
 #define BARE_TG3_MMIO_BYTES (64u * 1024u)
 
+uintptr_t bare_atl1c_base(BarePci pci, bool high);
+bool bare_atl1c_attach(BarePci pci, NE2000State *card, bool high);
 uintptr_t bare_atl1e_base(BarePci device);
 bool bare_atl1e_attach(BarePci pci, NE2000State *card);
 uintptr_t bare_e1000_base(BarePci device, bool high_mmio);

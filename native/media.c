@@ -946,6 +946,23 @@ FRESULT f_write(FIL *file, const void *buffer, UINT size, UINT *done)
             count = size - *done;
 
         if (medium->persistent) {
+            /* Keep contiguous IDE data together. Limit every transfer to
+             * this volume, even if the backing disk has more free space. */
+            if (!offset && size - *done >= 2 * SECTOR_SIZE &&
+                medium->write_sector == bare_ahci_write && bare_ahci_block_bytes() == SECTOR_SIZE) {
+                unsigned sectors = (size - *done) / SECTOR_SIZE;
+                if (sectors > BARE_STORAGE_READ_MAX)
+                    sectors = BARE_STORAGE_READ_MAX;
+                if ((uint64_t)lba + sectors > medium->size / SECTOR_SIZE ||
+                    lba > UINT32_MAX - medium->base_sector ||
+                    !bare_ahci_write_batch(lba + medium->base_sector, sectors, source))
+                    return FR_DISK_ERR;
+                count = sectors * SECTOR_SIZE;
+                source += count;
+                file->fptr += count;
+                *done += count;
+                continue;
+            }
             uint8_t sector_data[SECTOR_SIZE];
             const uint8_t *data = source;
             if (count != SECTOR_SIZE) {

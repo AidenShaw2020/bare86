@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Bootstrap-CPU callbacks for the polled laptop ACPI prototype. */
+/* Bootstrap-CPU callbacks for the laptop ACPI service. */
 #include "acpi_platform.h"
 #include "pci_host.h"
 #include "x86.h"
@@ -12,7 +12,7 @@ typedef struct {
     unsigned size;
 } IoRange;
 
-/* Accessed only by the bootstrap CPU. No SCI or ACPI worker threads yet. */
+/* Accessed only by the bootstrap CPU. The SCI stub never calls AML. */
 static const BareBoot *platform_boot;
 
 bool bare_laptop_acpi_load(const BareBoot *boot)

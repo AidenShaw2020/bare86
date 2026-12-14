@@ -84,5 +84,7 @@ enter32:
     outb %al, $0x40
     sti
     call diagnostic_main
+.org 499
+    .byte 0, 0  /* Host supplies Debug mode and Ethernet attachment. */
 .org 510
 .word 0xaa55

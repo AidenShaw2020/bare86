@@ -1,19 +1,20 @@
 # Native Bare86
 
-Bare86 supplies native UEFI and legacy BIOS entry points for x86-64 and IA-32. Both use the shared software x86 interpreter and PC device model. The UEFI entry loads its assets before `ExitBootServices`. The BIOS entry loads the same assets through INT 13h. The runtime uses its own interrupt table, a host PIT clock and software VGA.
+Bare86 supplies native UEFI and legacy BIOS entry points for x86-64 and IA-32. Both use the shared PC device model and select a CPU backend at startup. The UEFI entry loads its assets before `ExitBootServices`. The BIOS entry loads the same assets through INT 13h. The runtime uses its own interrupt table, a host PIT clock and software VGA.
 
 The host runtime owns the physical devices and presents a stable virtual PC
 to DOS and Windows. The guest's legacy device drivers keep using the virtual
 PC interfaces, including ATA, VGA and NE2000, while Bare86 selects the host
 drivers for the actual controllers.
 
-The x86-64 runtime probes Intel VT-x/EPT and AMD-V/NPT at startup.
-To try guest execution with hardware virtualization, build the payload with
-`payload.py --guest-hardware`. The original `--guest-svm` spelling remains
-accepted. If the CPU or firmware cannot provide the requested backend, the
-guest starts through the software CPU. The Intel runtime is experimental and
-stops at a guest exit it cannot handle. Use the default software backend for
-ordinary startup until the hardware path is qualified.
+IA-32 and x86-64 automatically try Intel VT-x/EPT or AMD-V/NPT when
+available and permitted by firmware. The IA-32 path also checks PAE and
+long-mode capability before enabling host paging. A failed startup probe
+falls back to the software CPU. The payload options --guest-hardware and
+--guest-svm remain accepted for compatibility. Hardware execution is
+experimental. An unsupported exit after VM entry can stop the guest.
+To exercise AMD-V with nested paging under QEMU, run
+`python native/tests/check.py x86_strings bios ia32 work/check-svm --svm-test`.
 
 The software backend supports both x86-64 and IA-32 hosts. Virtual 8086 mode
 can assist 16-bit real-mode workloads under an IA-32 host. It cannot run
@@ -27,11 +28,14 @@ available. For a system with one core and SMT, pass `--smt-display` to
 `payload.py` to allow the display worker on the guest CPU's sibling thread.
 Use this option to compare performance on shared-core systems.
 
-Pass `--fast-host-timing` to `payload.py` to try the guarded TSC clock and
-4 ms PS/2 polling while that clock is active. Bare86 re-anchors the TSC after a long sampling interval
+Local installations, inline disk images and hardware diagnostics enable
+guarded host timing by default outside the FTP setup path. Other profiles can request it through
+`payload.py --fast-host-timing`. The ACPI PM timer provides the calibration
+interval. PS/2 polling is limited to once every 4 ms with the fast clock. Bare86 re-anchors the TSC after a long sampling interval
 when the independent ACPI PM timer confirms it within the bounded recovery
 window. Bare86 checks the two clocks during normal use and
-switches to PIT if the clock becomes unreliable. If the initial calibration
+falls back to the qualified PM timer if TSC becomes unreliable. A stalled
+PM timer falls back to PIT. If the initial calibration
 succeeds and the guard rejects TSC during startup, Bare86 retries calibration
 once before releasing host workers. Systems without a usable ACPI I/O PM
 timer use PIT. Before releasing audio or display workers, Bare86
@@ -39,7 +43,7 @@ checks that the participating logical processors report invariant TSC and
 that their timestamps agree within the configured skew limit. Each worker
 needs two matching samples from eight probes. A timed-out probe is omitted,
 and an out-of-bounds timestamp fails qualification immediately. If
-qualification fails, all workers use PIT. For the NT5 guest profile with fast host timing,
+qualification fails, all workers use the qualified PM timer or PIT. For the NT5 guest profile with fast host timing,
 a halted guest CPU advances at the host clock rate. Active Sound Blaster PCM
 also uses that rate while DMA is supplying an active audio output. A 100 ms
 grace period spans short gaps between refills.
@@ -48,15 +52,24 @@ The serial log records why TSC calibration, runtime checks, or cross-core
 qualification failed. For runtime disagreements it includes the TSC and
 ACPI PM intervals in hexadecimal microseconds.
 
-Pass `--x86-translate` to `payload.py` to try the experimental x86-to-x86
-translator. It caches short register-only blocks of MOV, arithmetic and
-bitwise instructions, CMP, TEST and NOP. It also supports selected ALU
-instructions with immediate operands. The interpreter handles instruction
-fetch, unsupported instructions, faults and hardware interactions. The
-option enables direct access to guest RAM for eligible MOV loads and
-memory INC and DEC operations. The shared decoder and page permission
-checks handle device memory, page boundaries and faults. The option is off
-by default.
+The software backend automatically executes selected short register-only
+sequences on the host. A MOV followed by a supported shift can start a
+cached block. The dispatcher checks the instruction bytes on reuse. Eligible
+RAM MOV and INC/DEC operations have fast paths. The shared decoder checks
+access permissions and handles page crossings, device memory and exceptions.
+Use `native/tests/check.py x86_native` to check the automatic path.
+
+The interpreter specializes the 16-bit stack load `MOV ES,[BP+disp8]`.
+It checks the stack operand and reloads the selector even when its value
+has not changed. For a descriptor fully inside a single ordinary RAM page,
+one address translation covers both halves. A split descriptor or device
+access still uses the general memory path. The `x86_segments` test changes a
+descriptor through an alias and checks both selector and descriptor reads
+across noncontiguous pages.
+
+The optional `--x86-translate` flag expands the set of block entry points
+for performance experiments.
+
 Use `--x86-translate-profile` to log five-second instruction counts, a
 sample of the most frequent first opcode bytes, and counts by operation
 and operand type for opcode FF and x87 opcodes D8, D9 and DD. D9 register
@@ -629,6 +642,31 @@ the installed disk with **Restart computer**. A companion payload still requires
 
 ### Hardware test
 
+Choose **Debug** in the BIOS or UEFI installer for a separate diagnostic
+menu. **Computer Info** shows host firmware, CPU and memory, the selected
+execution backend, physical disk models and PCI hardware. Use the arrow keys
+to focus Previous, Back or Next and Enter to activate the button. A mouse
+click also activates it. Page Up and Page Down change pages immediately.
+Device names come from the offline [PCI database](../LICENSES/pci.ids.txt).
+Unknown devices retain numeric IDs. An HDA codec ID is separate from the
+PCI audio controller ID.
+
+**Run all** collects the inventory, CPU speed, five RAM workloads, a
+4096-read timer sample and the current ACPI counters. The RAM benchmark
+measures CPU, virtual PC device and host time and checks the result.
+**ACPI events** displays cached interrupt and firmware notification counts
+until you leave the screen. An unavailable SCI route is reported explicitly.
+
+**Export selected** uses the last selected tool. Left and Right on the
+export row change the tool. **Export all** writes all available results into
+one new text file in `LOGS` on the installer USB. Keep `LOGS/BARE86.ID` on
+the stick. The installer uses a per-image marker to identify the volume.
+A second matching clone makes the destination ambiguous. Export requires
+one matching USB device with 512-byte sectors. An image copied to another
+stick carries the same marker. Keep only the intended copy attached.
+No internal disk is used as an export destination. Results in memory are
+lost on restart.
+
 Choose **Hardware test** even if there is no eligible installation target.
 On the host screen, use the arrows and Enter to run a CPU CRC32 check, a
 16 KiB scratch RAM test, read disk samples, or list PCI controllers.
@@ -992,6 +1030,10 @@ python native/tests/check.py sb16 bios ia32 work/test-sb16 --audio-model ac97
 python native/tests/check_hda_display.py x64 work/test-display-audio
 python native/tests/check.py ethernet uefi x64 work/test-ethernet
 python native/tests/check.py acpi bios ia32 work/test-acpi
+python native/tests/check.py acpi_events uefi x64 work/test-acpi-events
+python native/tests/check.py acpi_timer bios ia32 work/test-acpi-timer
+python native/tests/check.py x86_strings bios ia32 work/test-strings
+python native/tests/check.py x86_segments bios ia32 work/test-segments
 python native/tests/check.py ata_dma uefi x64 work/test-guest-ata-dma
 python native/tests/check.py usb_keyboard uefi x64 work/test-usb-keyboard
 python native/tests/check.py usb_mouse bios ia32 work/test-usb-mouse
@@ -1024,6 +1066,28 @@ AC adapter and lid facilities in the host ACPI namespace at startup and shows
 guest on a notebook can see battery, power source and lid transitions. Desktop
 guests receive the standard ACPI tables. Unavailable readings
 are reported as unknown.
+
+The host and the OSD share a power snapshot. At startup the bootstrap CPU
+discovers AC adapters, battery bays, lid switches and control-method power
+buttons. Firmware Notify events update only the affected readings. Resume
+refreshes the snapshot. The guest PM timer runs independently of host device
+discovery. Reads sample the current guest clock. Between reads the next
+high-bit transition is scheduled to wake a halted guest with timer SCI
+enabled. Opening or repainting the panel does not run AML.
+
+The QEMU `acpi_events` fixture supplies a synthetic lid and sends two
+power-button events to the outer VM. The nested guest acknowledges each
+event through PM1. The separate `acpi_timer` guest waits for two timer
+interrupts with HLT and no intervening polling.
+
+Host interrupts currently require a software guest, a legacy xAPIC virtual
+wire with SCI on IRQ 9, one I/O PM1 bank and one GPE0 block of up to 32
+events. The bootstrap CPU services pending interrupts outside the guest
+interpreter. AML runs after interrupt return. EC queries release the firmware
+lock before invoking query methods. A failed GPE is masked. Platforms without
+a supported route retain the initial snapshot and cannot track changes
+automatically. The fixed power button signals guest ACPI. This alone does
+not implement host soft power-off.
 
 Bare86 supports port-mapped and firmware-reserved memory-mapped embedded
 controllers. For devices marked as shared, Bare86 uses the firmware global lock

@@ -2,6 +2,7 @@
 #include "display.h"
 #include "framebuffer.h"
 #include "efi_final_map_exit.h"
+#include "computer_info.h"
 #include "payload.h"
 #include "render_universal.h"
 #include "gpu_universal/gpu_arch.h"
@@ -468,6 +469,14 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
     boot.firmware = BARE_UEFI;
     boot.cpu_bits = sizeof(uintptr_t) * 8;
     boot.rsdp = find_rsdp(system);
+    const EFI_GUID sm3 = SMBIOS3_TABLE_GUID, sm2 = SMBIOS_TABLE_GUID;
+    uintptr_t ep3 = 0, ep2 = 0;
+    const unsigned revision = system->Hdr.Revision;
+    for (size_t i = 0; i < system->NumberOfTableEntries; ++i) {
+        const EFI_CONFIGURATION_TABLE *entry = &system->ConfigurationTable[i];
+        if (guid_equal(&entry->VendorGuid, &sm3)) ep3 = (uintptr_t)entry->VendorTable;
+        if (guid_equal(&entry->VendorGuid, &sm2)) ep2 = (uintptr_t)entry->VendorTable;
+    }
     boot.image = (BareSpan){(uintptr_t)loaded->ImageBase, loaded->ImageSize};
     capture_gop(services);
 
@@ -475,7 +484,8 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
     size_t gpu_fw_bytes = 0;
     status = load_payload(services, loaded->DeviceHandle, &payload);
 #ifdef BARE86_DIAGNOSTICS
-    extern bool bare_setup_ftp;
+    extern bool bare_setup_ftp, bare_setup_debug;
+    boot.setup_debug = bare_setup_debug;
     boot.setup_ftp = bare_setup_ftp;
     if (!payload.size || !boot.setup_test || boot.flags != (BARE_INLINE_FDD | BARE_ETHERNET | BARE_HDA_AUDIO | BARE_USB_AUDIO |
                                        BARE_USB_KEYBOARD | BARE_USB_MOUSE | BARE_VOODOO2))
@@ -541,6 +551,10 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
         while (bare_pci_next(0x0200, &cursor, &device)) {
             uintptr_t base = bare_e1000_base(device, true);
             unsigned bytes = BARE_E1000_MMIO_BYTES;
+            if (!base) {
+                base = bare_atl1c_base(device, true);
+                bytes = BARE_ATL1C_MMIO_BYTES;
+            }
             if (!base) {
                 base = bare_atl1e_base(device);
                 bytes = BARE_ATL1E_MMIO_BYTES;
@@ -658,8 +672,11 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
         status = bare_efi_exit_with_memory_map(services, image, &boot, map, map_capacity,
                                                reservation, finish_display, &adapter,
                                                &exit_attempted);
-        if (!EFI_ERROR(status))
+        if (!EFI_ERROR(status)) {
+            if (boot.setup_test)
+                bare_info_capture(&boot, ep3, ep2, revision);
             bare_enter(&boot, page_root, (uintptr_t)(stack + sizeof(stack)));
+        }
         bare_serial("Bare86: could not exit UEFI boot services\n");
         if (exit_attempted)
             bare_halt();

@@ -41,6 +41,8 @@ enum { MAX_EC = 4 };
 static BareAcpiEc controllers[MAX_EC];
 static bool shared_controller[MAX_EC];
 static unsigned controller_count;
+static uacpi_namespace_node *ec_nodes[MAX_EC];
+static uint32_t ec_event[MAX_EC];
 
 static uacpi_iteration_decision read_register_resource(void *user, uacpi_resource *resource)
 {
@@ -249,6 +251,7 @@ static bool register_endpoints(const BareBoot *boot, uacpi_namespace_node *node,
     if (uacpi_install_address_space_handler(node, UACPI_ADDRESS_SPACE_EMBEDDED_CONTROLLER,
                                              ec_region, ec) != UACPI_STATUS_OK)
         return false;
+    ec_nodes[controller_count] = node;
     ++controller_count;
     return true;
 }
@@ -349,4 +352,49 @@ unsigned bare_laptop_acpi_register_ec(const BareBoot *boot)
         register_endpoints(boot, ecdt->node, ecdt->data, ecdt->control, ecdt->memory, ecdt->shared))
         bare_serial(ecdt->memory ? "Bare86: host EC using ECDT MMIO\n" : "Bare86: host EC using ECDT I/O\n");
     return controller_count;
+}
+
+/* GPE numbers are firmware data, not a chipset default. The fixed GPE0
+ * path handles only single integer _GPE objects with an unambiguous owner. */
+uint32_t bare_laptop_ec_events(void)
+{
+    uint32_t seen = 0, duplicates = 0;
+    for (unsigned i = 0; i < controller_count; ++i) {
+        uacpi_u64 gpe;
+        ec_event[i] = 0;
+        if (uacpi_eval_integer(ec_nodes[i], "_GPE", NULL, &gpe) != UACPI_STATUS_OK || gpe >= 32)
+            continue;
+        ec_event[i] = 1u << gpe;
+        duplicates |= seen & ec_event[i];
+        seen |= ec_event[i];
+    }
+    return seen & ~duplicates;
+}
+
+bool bare_laptop_ec_dispatch(uint32_t bit)
+{
+    for (unsigned i = 0; i < controller_count; ++i) {
+        if (ec_event[i] != bit)
+            continue;
+        for (unsigned n = 0; n < 16; ++n) {
+            uint8_t code;
+            if (shared_controller[i] && bare_laptop_acpi_lock_ec() != UACPI_STATUS_OK)
+                return false;
+            bool ok = bare_ec_query(&controllers[i], &code);
+            if (shared_controller[i])
+                bare_laptop_acpi_unlock_ec();
+            if (!ok || !code)
+                return ok;
+            extern unsigned bare_last_query;
+            bare_last_query = code;
+            /* A query method may itself access the EC. Drop the lock first. */
+            static const char hex[] = "0123456789ABCDEF";
+            char method[] = {'_', 'Q', hex[code >> 4], hex[code & 15], 0};
+            uacpi_status status = uacpi_eval(ec_nodes[i], method, NULL, NULL);
+            if (status != UACPI_STATUS_OK && status != UACPI_STATUS_NOT_FOUND)
+                return false;
+        }
+        break;
+    }
+    return false;
 }

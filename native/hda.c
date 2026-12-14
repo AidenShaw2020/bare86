@@ -54,7 +54,7 @@ typedef struct {
 typedef struct HdaController {
     struct HdaController *next;
     volatile uint8_t *mmio;
-    uint32_t pci_address;
+    uint32_t pci_address, codec_ids[15];
     unsigned stream, codec, played, refill_margin, codecs;
     uint64_t next_bsp_poll;
     volatile uint32_t *dma_position;
@@ -85,6 +85,7 @@ typedef struct {
 static struct {
     AnalogJack jacks[MAX_ANALOG_JACKS];
     unsigned count;
+    bool first_poll;
     uint64_t next_poll;
 } analog;
 static struct {
@@ -319,6 +320,12 @@ static bool setup_route(unsigned group, const Widget path[], unsigned count, uns
 {
     if (!power_d0(group, link != HDA_NO_DISPLAY))
         return false;
+    const bool analog_start = !link && !recovering;
+    const unsigned pin = path[0].node, converter = path[count - 1].node;
+    /* Keep the analog pin disconnected until the DAC has a valid format
+     * and stream. Do not disturb live or display converters. */
+    if (analog_start && !verb(pin, 0x707, 0, NULL))
+        return false;
     for (unsigned i = 0; i < count; ++i) {
         const Widget *w = &path[i];
         if ((w->caps & (1u << 10)) && !power_d0(w->node, link != HDA_NO_DISPLAY))
@@ -337,7 +344,9 @@ static bool setup_route(unsigned group, const Widget path[], unsigned count, uns
                 return false;
         }
     }
-    unsigned pin = path[0].node, converter = path[count - 1].node;
+    if (analog_start && (!verb(converter, 0x200, HDA_PCM_FORMAT, NULL) ||
+                         !verb(converter, 0x706, 0x10, NULL)))
+        return false;
     if (!link && (pin_caps & (1u << 16)) && !verb(pin, 0x70c, 2, NULL))
         return false;
     if (link && !(amd ? bare_hda_amd_display_setup(verb, pin, converter) :
@@ -346,6 +355,8 @@ static bool setup_route(unsigned group, const Widget path[], unsigned count, uns
     unsigned pin_control = 0x40 | ((pin_caps & 8) ? 0x80 : 0);
     if (!verb(pin, 0x707, link ? 0x40 : pin_control, NULL))
         return false;
+    if (analog_start)
+        return true;
     if (!recovering)
         return verb(converter, 0x200, HDA_PCM_FORMAT, NULL) &&
                verb(converter, 0x706, 0x10, NULL);
@@ -541,6 +552,16 @@ static bool codec_output(bool digital, bool live, HdaRoute *amd_candidate,
     for (unsigned group = first_group; group < first_group + (groups & 255) && group < 128; ++group) {
         if ((parameter(group, 5) & 255) != 1)
             continue;
+        /* A sleeping analog function group can report no plug until
+         * after the first route has been enabled. Wake it before ranking
+         * outputs, so the first jack scan cannot swallow that transition. */
+        if (!digital && !live && analog_priority == ANALOG_CONNECTED) {
+            if (!power_d0(group, false))
+                continue;
+            const uint64_t settle = bare_time_us() + 30000;
+            while (bare_time_us() < settle)
+                cpu_pause();
+        }
         unsigned nodes = parameter(group, 4);
         unsigned first_node = (nodes >> 16) & 255;
         for (unsigned node = first_node; node < first_node + (nodes & 255) && node < 128; ++node) {
@@ -714,13 +735,12 @@ static void read_display_codecs(BarePci device)
     command->amd_display_codecs = 0;
     const unsigned vendor = (uint16_t)bare_pci_read(device, 0);
     const bool intel = device.address == 0x8000fb00u && vendor == 0x8086u;
-    if (!intel && vendor != 0x1002u && vendor != 0x10deu)
-        return;
     for (unsigned codec = 0; codec < 15; ++codec) {
         if (!(command->codecs & (1u << codec)))
             continue;
         command->codec = codec;
         const uint32_t id = parameter(0, 0);
+        if (id && id != UINT32_MAX) command->codec_ids[codec] = id;
         if (intel && ((id & 0xFFFF0000u) == 0x80860000u) &&
             (id & 0xFFFFu) >= 0x2809u && (id & 0xFFFFu) <= 0x281fu)
             command->intel_display_codecs |= 1u << codec;
@@ -762,6 +782,15 @@ static void scan_controllers(bool high_mmio)
         /* If stop failed, the hardware may still own the DMA memory. */
     }
     command = NULL;
+}
+
+/* Inventory uses the IDs cached at startup. Never send verbs from the UI. */
+uint32_t bare_hda_codec_id(BarePci device, unsigned address)
+{
+    for (const HdaController *c = controllers; c; c = c->next)
+        if (c->pci_address == device.address && address < 15)
+            return c->codec_ids[address];
+    return 0;
 }
 
 static void report_transport(void)
@@ -834,6 +863,7 @@ static bool set_pcm_running(bool run)
 static void scan_analog_jacks(void)
 {
     memset(&analog, 0, sizeof(analog));
+    analog.first_poll = true;
     if (!command || command->command_failed || command->route.link != HDA_NO_DISPLAY)
         return;
     for (unsigned address = 0; address < 15 && !command->command_failed; ++address) {
@@ -1084,7 +1114,10 @@ static void poll_analog_jacks(void)
         analog.next_poll = 0;
         return;
     }
-    bool changed = false;
+    /* Jack state may already have changed between route selection and
+     * scan_analog_jacks(). Reconcile once even without a new edge. */
+    bool changed = analog.first_poll;
+    analog.first_poll = false;
     for (unsigned i = 0; i < analog.count; ++i) {
         command->codec = analog.jacks[i].codec;
         uint32_t sense = 0;

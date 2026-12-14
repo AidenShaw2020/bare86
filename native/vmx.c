@@ -22,12 +22,12 @@ enum {
 static _Alignas(4096) uint32_t vmxon_region[1024];
 static _Alignas(4096) uint32_t vmcs_region[1024];
 
-static void write_cr0(uint64_t value)
+static void write_cr0(uintptr_t value)
 {
     __asm__ volatile("mov %0, %%cr0" :: "r"(value) : "memory");
 }
 
-static void write_cr4(uint64_t value)
+static void write_cr4(uintptr_t value)
 {
     __asm__ volatile("mov %0, %%cr4" :: "r"(value) : "memory");
 }
@@ -89,7 +89,7 @@ const char *bare_vmx_open(BareVmxControls *selected)
     if ((rdmsr(VMX_EPT_VPID_CAP) & ept) != ept)
         return "missing EPT mapping or invalidation support";
 
-    uint64_t cr0;
+    uintptr_t cr0;
     __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
     uint64_t cr4 = read_cr4();
     if (cr4 & CR4_VMXE)
@@ -192,6 +192,8 @@ bool bare_vmx_start(PC *pc)
     uint32_t ticks = 0;
     if (!(cpu[2] & (1u << 5)))
         error = "not exposed by CPU";
+    else if ((rdmsr(FEATURE_CONTROL) & 5) != 5)
+        error = "not enabled and locked by firmware";
     else if (!(cpu[3] & (1u << 4)) || !(ticks = vmx_slice_ticks()))
         error = "preemption timer calibration failed";
     if (!error)

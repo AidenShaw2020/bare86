@@ -127,7 +127,7 @@ def main():
     parser.add_argument("--fast-host-timing", action="store_true",
                         help="Enable guarded TSC timing and paced PS/2 input on the bootstrap CPU")
     parser.add_argument("--guest-hardware", "--guest-svm", action="store_true",
-                        help="Use the experimental Intel VT-x or AMD-V guest backend")
+                        help="Legacy compatibility flag. The runtime automatically selects VT-x or AMD-V")
     parser.add_argument("--guest-profile", choices=("default", "nt5"), default="default",
                         help="Select the virtual CPU and clock profile")
     args = parser.parse_args()

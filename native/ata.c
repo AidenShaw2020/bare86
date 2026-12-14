@@ -79,6 +79,7 @@ static bool identify_disk(BareAta *ata)
     if ((words[106] & 0xd000u) == 0x5000u &&
         (words[117] != 256 || words[118] != 0))
         return false;
+    bare_disk_model(ata->model, (const uint8_t *)(words + 27), true);
     ata->sectors = sectors;
     UpgradeHash hash;
     upgrade_hash_init(&hash);

@@ -42,7 +42,7 @@ static uint8_t battery_info_changed, battery_status_changed, adapter_added;
 static uint8_t gpe_status, gpe_enable;
 #endif
 static uint32_t offset,last_us,timer_value;
-static uint64_t elapsed_us;
+static uint64_t timer_phase;
 static uint8_t apm_command;
 static unsigned enables,sleep_writes,fw_reads;
 typedef struct { const char *name;const uint8_t *data;unsigned len; } fw_file;
@@ -170,6 +170,12 @@ static void sci_update(void) {
     if (machine) i8259_set_irq(machine->pic,9,(pm_control&1) && pending);
 }
 #ifdef BARE86_LAPTOP_ACPI
+void acpi_power_button(void)
+{
+    pm_status |= 1u << 8;
+    sci_update();
+}
+
 void acpi_set_lid_state(PC *pc, bool open, bool before_guest_start)
 {
     const uint8_t state = LID_PRESENT | (open ? LID_OPEN : 0);
@@ -226,12 +232,32 @@ void acpi_set_power(PC *pc, const AcpiPower *power)
         sci_update();
 }
 #endif
+/* Keep fractional ticks across samples, including the 24-bit wrap.
+ * The high bit changes twice per cycle. Latch TMR_STS even when a
+ * delayed dispatch crosses both edges before the next register read. */
+#define PM_HZ 3579545u
+#define PM_EDGE (UINT64_C(0x800000) * 1000000u)
+
 void acpi_step(void) {
     if (!machine) return;
-    uint32_t now=get_uticks();elapsed_us+=(uint32_t)(now-last_us);last_us=now;
-    uint32_t next=(elapsed_us*3579545ull/1000000ull)&0xffffff;
-    if ((next^timer_value)&0x800000) pm_status|=1;
-    timer_value=next;sci_update();
+    uint32_t now = get_uticks();
+    uint64_t advance = (uint64_t)(uint32_t)(now - last_us) * PM_HZ;
+    last_us = now;
+    uint64_t edge = timer_phase < PM_EDGE ? PM_EDGE : 2 * PM_EDGE;
+    timer_phase += advance;
+    if (timer_phase >= edge) {
+        pm_status |= 1;
+        if (timer_phase >= 2 * PM_EDGE)
+            timer_phase %= 2 * PM_EDGE;
+        sci_update();
+    }
+    timer_value = (uint32_t)(timer_phase / 1000000u);
+}
+
+uint32_t acpi_timer_delay_us(void) {
+    acpi_step();
+    uint64_t edge = timer_phase < PM_EDGE ? PM_EDGE : 2 * PM_EDGE;
+    return (uint32_t)((edge - timer_phase + PM_HZ - 1) / PM_HZ);
 }
 void acpi_reset(PC *pc) {
     machine=pc;selector=offset=0;pm_status=pm_enable=pm_control=0;
@@ -244,7 +270,7 @@ void acpi_reset(PC *pc) {
 #ifdef BARE86_BUILD
     fw_set_bios_geometry(pc);
 #endif
-    last_us=get_uticks();elapsed_us=timer_value=0;apm_command=0;
+    last_us=get_uticks();timer_phase=timer_value=0;apm_command=0;
     enables=sleep_writes=fw_reads=0;sci_update();
 }
 bool acpi_io_read(uint16_t port,unsigned size,uint32_t *value) {

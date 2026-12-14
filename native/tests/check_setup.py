@@ -59,6 +59,7 @@ def main():
     parser.add_argument("media", type=Path)
     parser.add_argument("work", type=Path)
     parser.add_argument("--source", choices=("ide", "ehci", "xhci"), default="ide")
+    parser.add_argument("--debug", action="store_true", help="Exercise Debug and log export on a disposable snapshot")
     parser.add_argument("--speed", action="store_true", help="Time setup and three CPU samples on the same VM")
     parser.add_argument("--removable", action="store_true", help="Provide read-only FDC and IDE CD test media")
     parser.add_argument("--no-nic", action="store_true", help="Check N/A for missing Ethernet and drives")
@@ -158,6 +159,67 @@ def main():
 
             wait("installer: main menu")
             screenshot("menu")
+            if args.debug:
+                # Third from the bottom whether or not Update is available.
+                for k in ("up", "up", "up", "ret"):
+                    key(k)
+                wait("Debug menu ready")
+                screenshot("debug")
+                key("ret")
+                wait("Computer info page")
+                screenshot("computer")
+                key("right")
+                assert log.read_text().count("Computer info page") == 1
+                key("ret")
+                wait("Computer info page", 2)
+                screenshot("devices")
+                # PS/2 pointer starts in the centre. Move over Next, then
+                # Previous and Back. Test actual clicks rather than key aliases.
+                def click(dx, dy):
+                    for _ in range(2):
+                        send(f"mouse_move {dx} {dy}")
+                    send("mouse_button 1")
+                    send("mouse_button 0")
+                click(80, 80)
+                wait("Computer info page", 3)
+                screenshot("next-click")
+                for _ in range(2):
+                    send("mouse_move -80 0")
+                click(-80, 0)
+                wait("Computer info page", 4)
+                click(80, 0)
+                wait("Debug menu ready", 2)
+                # Pointer is still on Back at 320,400. Each result must
+                # preserve it and accept a click without keyboard help.
+                for i, marker in enumerate(("cpu", "ram", "timer", "events")):
+                    key("down")
+                    key("ret")
+                    wait("Debug result ready", i+1)
+                    screenshot(marker)
+                    send("mouse_button 1")
+                    send("mouse_button 0")
+                    wait("Debug menu ready", i+3)
+                key("down")
+                key("ret")
+                wait("Debug run finished")
+                for marker in ("iterations/s", "RAM benchmark verified", "debug timer sampled", "ACPI EVENTS"):
+                    assert marker in log.read_text(), marker
+                screenshot("results")
+                for i in range(2):
+                    key("down")
+                    key("ret")
+                    wait("debug log not saved" if args.source == "ide" else "debug log verified", i+1)
+                    screenshot(f"export-{i+1}")
+                    send("mouse_button 1")
+                    send("mouse_button 0")
+                    wait("Debug menu ready", 8+i)
+                key("down")
+                key("ret")
+                wait("Restart computer")
+                key("ret")
+                wait("Debug menu ready", 10)
+                print(args.firmware, args.source, "Debug inventory, navigation, measurements and export passed")
+                return
             if args.speed:
                 key("down")
                 key("ret")
@@ -214,8 +276,8 @@ def main():
                 print("Absent Ethernet, CD and floppy N/A verified")
                 return
             if args.native_disk:
-                # Third from the bottom regardless of the Update entry.
-                for k in ("up", "up", "up", "ret"):
+                # Fourth from the bottom regardless of the Update entry.
+                for k in ("up", "up", "up", "up", "ret"):
                     key(k)
                 wait("host ready")
                 screenshot("hardware")

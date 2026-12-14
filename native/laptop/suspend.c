@@ -262,7 +262,7 @@ static bool platform_plan(const BareBoot *boot, const BareFramebuffer *framebuff
 {
     /* The portable Voodoo2 and CPU WGPU keep state in RAM. The display
        worker parks between jobs, and the supported framebuffer is restored. */
-    const uint32_t unsupported = BARE_EXPERIMENTAL_GEN8 | BARE_GUEST_HARDWARE;
+    const uint32_t unsupported = BARE_EXPERIMENTAL_GEN8;
     if ((boot->flags & unsupported) ||
         ((boot->flags & BARE_ETHERNET) && !bare_s3_ethernet_ready()) ||
         boot->wake_page.size != 4096 || !bare_laptop_acpi_has_global_lock())

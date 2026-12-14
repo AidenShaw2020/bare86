@@ -30,6 +30,7 @@ typedef enum {
 bool bare_usb_bot_endpoints(const uint8_t *configuration, unsigned total, unsigned speed, bool allow_cbi,
                             BareUsbBot *bot);
 
+bool bare_usb_log_sector(uint32_t lba, const uint8_t *input);
 bool bare_usb_images_start(bool high_mmio);
 bool bare_usb_images_ready(void);
 bool bare_usb_images_read(uint32_t lba, unsigned sectors, uint8_t *dst);

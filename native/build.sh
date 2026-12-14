@@ -56,7 +56,7 @@ flags="$arch_flags -std=gnu11 -O2 -ffreestanding -nostdlibinc
 flags="$flags -DBARE86_LAPTOP_ACPI=1 -DFF_MAX_SS=4096"
 
 stamp="$objdir/headers"
-if [ ! -f "$stamp" ] || [ -n "$(find native pc efi/include efi/libc efi/platform efi/fatfs \
+if [ ! -f "$stamp" ] || [ -n "$(find native pc efi/src efi/include efi/libc efi/platform efi/fatfs \
     \( -name '*.h' -o -name '*.inl' -o -name '*.rgb' -o -name '*.fw' \) -newer "$stamp" -print -quit)" ]; then
     touch "$stamp"
 fi
@@ -74,10 +74,10 @@ compile() {
     objects="$objects $obj"
 }
 
-for source in native/arith.c native/runtime.c native/host_clock.c native/upgrade-hash.c native/heap.c native/ata.c native/floppy_host.c \
+for source in native/arith.c native/computer_info.c native/runtime.c native/host_clock.c native/upgrade-hash.c native/heap.c native/ata.c native/floppy_host.c \
               native/ahci.c native/nvme.c native/xhci.c native/ehci.c native/uhci.c native/ohci.c native/usb_storage.c native/usb_ncm.c native/usb_rndis.c native/usb_asix.c native/usb_ax88179.c native/usb_rtl8152.c native/rtl8153b_firmware.S native/usb_hid.c native/usb_audio.c \
               native/media.c native/settings.c native/guest.c native/x86_translate.c native/smp.c native/pci_host.c native/hda.c native/hda_display.c native/ethernet.c \
-              native/ac97.c native/rtl8139.c native/rtl8168.c native/rtl8168d_firmware.S native/igc.c native/rtl8125.c native/tg3.c native/pcnet.c native/pro100.c native/atl1e.c native/render.c native/render_gen8.c native/render_universal.c native/iommu_vtd.c native/iommu_amdvi.c native/render_virgl.c native/gpu_universal/gpu_classify.c native/gpu_universal/gpu_intel_blt.c native/gpu_universal/gpu_amd_pm4.c native/gpu_universal/gpu_nvidia_fifo.c native/gpu_universal/gpu_dispatch.c native/gpu_universal/gpu_3d_pipeline.c native/gpu_universal/gpu_shaders.c native/gpu_universal/gpu_modeset.c native/gpu_universal/gpu_velocity_bridge.c native/gpu_universal/gpu_fw_loader.c native/gpu_universal/gpu_esp_loader.c native/display.c native/display_skl.c native/display_dce.c native/display_dce_ddc.c native/display_dce_aux.c native/display_ddc.c native/display_dp_aux.c native/display_atom.c native/dp_train.c native/display_i945.c native/display_i945_ddc.c native/display_i945_vbt.c native/display_i945_vga.c native/display_i945_lvds.c native/splash.c native/splash_asset.S \
+              native/ac97.c native/rtl8139.c native/rtl8168.c native/rtl8168d_firmware.S native/igc.c native/rtl8125.c native/tg3.c native/pcnet.c native/pro100.c native/atl1e.c native/atl1c.c native/render.c native/render_gen8.c native/render_universal.c native/iommu_vtd.c native/iommu_amdvi.c native/render_virgl.c native/gpu_universal/gpu_classify.c native/gpu_universal/gpu_intel_blt.c native/gpu_universal/gpu_amd_pm4.c native/gpu_universal/gpu_nvidia_fifo.c native/gpu_universal/gpu_dispatch.c native/gpu_universal/gpu_3d_pipeline.c native/gpu_universal/gpu_shaders.c native/gpu_universal/gpu_modeset.c native/gpu_universal/gpu_velocity_bridge.c native/gpu_universal/gpu_fw_loader.c native/gpu_universal/gpu_esp_loader.c native/display.c native/display_skl.c native/display_dce.c native/display_dce_ddc.c native/display_dce_aux.c native/display_ddc.c native/display_dp_aux.c native/display_atom.c native/dp_train.c native/display_i945.c native/display_i945_ddc.c native/display_i945_vbt.c native/display_i945_vga.c native/display_i945_lvds.c native/splash.c native/splash_asset.S \
               native/ap.S native/enter.S native/suspend_entry.S efi/platform/audio.c; do
     compile "$source" "-Wall -Wextra -Werror"
 done
@@ -121,12 +121,14 @@ for source in efi/libc/*.c efi/platform/gen8_asm.c pc/*.c pc/nuked/*.c pc/voodoo
     [ "$source" != pc/diskui.c ] || continue
     compile "$source" "-Wno-everything"
 done
+compile native/vmx.c "-Wall -Wextra -Werror"
+compile native/svm.c "-Wall -Wextra -Werror"
+compile efi/src/vm.c "-Wall -Wextra -Werror"
 if [ "$arch" = x64 ]; then
-    compile native/vmx.c "-Wall -Wextra -Werror"
-    compile native/svm.c "-Wall -Wextra -Werror"
     compile native/svm_entry.S "-Wall -Wextra -Werror"
     compile efi/src/vmx_asm.S "-Wall -Wextra -Werror"
-    compile efi/src/vm.c "-Wall -Wextra -Werror"
+else
+    compile native/cpu_entry_ia32.S "-Wall -Wextra -Werror"
 fi
 # Apply the Bare86 host-lock integration to a build-local copy only.
 local_uacpi="$objdir/uacpi-local"

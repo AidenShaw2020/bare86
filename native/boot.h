@@ -84,7 +84,7 @@ typedef struct {
     uint32_t display_i945_gtt; /* Mapped Mobile 945 translation-table BAR, or zero. */
     uint32_t display_ddi_ggtt; /* Mapped Skylake aperture translation entries, or zero. */
     uint32_t volume_id;
-    bool local_disk, setup_test, setup_ftp;
+    bool local_disk, setup_test, setup_ftp, setup_debug;
 } BareBoot;
 
 _Static_assert(offsetof(BareBoot, ranges) == 168, "boot info layout");
@@ -105,9 +105,7 @@ void bare_timer_enable_shared(uint32_t limit);
 const uint8_t *bare_acpi_table(const BareBoot *boot, const char *signature);
 uint64_t bare_time_us(void);
 void bare_load_idt(void);
-#if UINTPTR_MAX > UINT32_MAX
 void bare_set_interrupt_gate(uint8_t vector, void (*handler)(void));
-#endif
 bool bare_framebuffer_valid(const BareFramebuffer *fb);
 bool bare_heap_init(BareSpan memory);
 

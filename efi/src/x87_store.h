@@ -15,6 +15,14 @@ typedef struct __attribute__((aligned(16))) {
 
 _Static_assert(sizeof(WyseFxState) == 512, "FXSAVE area size");
 
+#if UINTPTR_MAX == UINT32_MAX
+#define WYSE_FXSAVE "fxsave "
+#define WYSE_FXRSTOR "fxrstor "
+#else
+#define WYSE_FXSAVE "fxsave64 "
+#define WYSE_FXRSTOR "fxrstor64 "
+#endif
+
 static inline bool wyse_x87_store(const WyseFxState *guest, WyseFxState *next,
                                   uint64_t *bits, bool wide, bool pop)
 {
@@ -23,8 +31,8 @@ static inline bool wyse_x87_store(const WyseFxState *guest, WyseFxState *next,
     WyseFxState host;
     *bits = 0;
 #define WYSE_X87_STORE(instruction) __asm__ volatile( \
-    "fxsave64 %[host]\n\tfxrstor64 %[guest]\n\t" instruction " %[bits]\n\t" \
-    "fxsave64 %[next]\n\tfxrstor64 %[host]" \
+    WYSE_FXSAVE "%[host]\n\t" WYSE_FXRSTOR "%[guest]\n\t" instruction " %[bits]\n\t" \
+    WYSE_FXSAVE "%[next]\n\t" WYSE_FXRSTOR "%[host]" \
     : [host] "=m"(host), [next] "=m"(*next), [bits] "=m"(*bits) \
     : [guest] "m"(*guest) : "memory")
     if (wide) {

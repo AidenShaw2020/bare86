@@ -606,7 +606,7 @@ static bool probe_ports(BareEspDiskVisitor visitor, void *user_ctx, BareDiskTest
     while (bare_pci_next(0x0106, &cursor, &device)) {
         volatile uint32_t *controller = claim_controller(device, probe_dma, sizeof(*probe_dma));
         if (!controller) {
-            if (report) report("AHCI", 0, 0, 0, NULL, NULL, "controller unavailable");
+            if (report) report("AHCI", 0, 0, 0, NULL, NULL, "controller unavailable", NULL);
             continue;
         }
         const uint32_t ports = port_map(device, controller);
@@ -616,16 +616,18 @@ static bool probe_ports(BareEspDiskVisitor visitor, void *user_ctx, BareDiskTest
             volatile uint32_t *port = controller + (0x100 + i * 0x80) / 4;
             if (!(REG(port, SSTS) & 15) || REG(port, SIG) == atapi_signature) continue;
             if (!prepare_disk(port)) {
-                if (report) report("AHCI", i, 0, 0, NULL, NULL, id_status);
+                if (report) report("AHCI", i, 0, 0, NULL, NULL, id_status, NULL);
                 continue;
             }
             Disk candidate = {.port = port, .controller = device, .dma = probe_dma};
             candidate.blocks = probe_disk(&candidate);
             bool done = false;
-            if (report)
+            if (report) {
+                char model[41] = {0};
+                if (candidate.blocks) bare_disk_model(model, probe_dma->sector + 54, true);
                 report("AHCI", i, candidate.blocks * candidate.block_bytes, candidate.block_bytes,
-                       ahci_esp_read, &candidate, candidate.blocks ? NULL : id_status);
-            else if (!candidate.removed && candidate.blocks && candidate.block_bytes)
+                       ahci_esp_read, &candidate, candidate.blocks ? NULL : id_status, model);
+            } else if (!candidate.removed && candidate.blocks && candidate.block_bytes)
                 done = visitor(ahci_esp_read, &candidate, user_ctx);
             if (!stop_port(port))
                 return done;
@@ -766,6 +768,20 @@ static bool write_disk(Disk *disk, uint32_t lba, const uint8_t *input)
         return false;
     memcpy(disk->dma->sector + (lba % sectors_per_block) * 512u, input, 512);
     return send_command(disk, WRITE_DMA_EXT, block, 1) && send_command(disk, FLUSH_EXT, 0, 0);
+}
+
+/* Only whole 512-byte logical sectors of the primary guest disk.
+ * Commit the entire request before returning to the IDE controller. */
+bool bare_ahci_write_batch(uint32_t lba, unsigned sectors, const uint8_t *input)
+{
+    Disk *disk = &guest_disks[0];
+    if (!input || !sectors || sectors > BARE_STORAGE_READ_MAX ||
+        !disk->port || !disk->dma || disk->removed || disk->block_bytes != 512 ||
+        (uint64_t)lba + sectors >= disk->blocks || sectors - 1 > UINT32_MAX - lba ||
+        REG(disk->port, CI) || REG(disk->port, SACT))
+        return false;
+    memcpy(disk->dma->sector, input, sectors * 512u);
+    return send_command(disk, WRITE_DMA_EXT, lba, sectors) && send_command(disk, FLUSH_EXT, 0, 0);
 }
 
 bool bare_ahci_write(uint32_t lba, const uint8_t *input)

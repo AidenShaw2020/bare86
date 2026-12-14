@@ -229,7 +229,7 @@ struct CPUI386 {
 	 * number actually retired. */
 	u32 njl_pos;
 
-#if defined(WYSE_BUILD) || (defined(BARE86_BUILD) && UINTPTR_MAX > UINT32_MAX)
+#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
 	/*
 	 * The Wyse port runs the guest on the real CPU under VT-x and uses this
 	 * interpreter only for stretches of code that touch emulated memory
@@ -253,7 +253,7 @@ struct CPUI386 {
 
 typedef struct CPUI386 CPUI386;
 
-#if defined(WYSE_BUILD) || (defined(BARE86_BUILD) && UINTPTR_MAX > UINT32_MAX)
+#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
 /* Guest CPU state as VT-x holds it; segment access rights in VMCS format
  * (bit 16 = unusable). */
 typedef struct {

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "bios.h"
+#include "computer_info.h"
 #include "display.h"
 #include "gpu_fw_loader.h"
 #include "payload.h"
@@ -164,6 +165,8 @@ _Noreturn void bios_main(const BiosInfo *info)
         boot.volume_id = *(volatile uint32_t *)(uintptr_t)(0x7c00 + 440);
     if (boot.setup_test && *(volatile uint32_t *)0x7c00 == 0x46543842u)
         boot.setup_ftp = true;
+    if (boot.setup_test && *(volatile uint32_t *)0x7c00 == 0x44423842u)
+        boot.setup_debug = true;
     bind_bios_gpu_firmware(info);
     if (boot.flags & (BARE_NATIVE_DISPLAY | BARE_DISPLAY_AUDIO)) {
         const BareDisplayAdapter adapter = bare_display_probe(&boot.framebuffer);
@@ -181,6 +184,8 @@ _Noreturn void bios_main(const BiosInfo *info)
             bare_display_firmware_tables(&boot, &adapter);
         }
     }
+    if (boot.setup_test)
+        bare_info_capture(&boot, 0, 0, 0);
     bare_enter(&boot, sizeof(uintptr_t) == 8 ? BIOS_PAGE_ROOT : 0,
                (uintptr_t)(stack + sizeof(stack)));
 }

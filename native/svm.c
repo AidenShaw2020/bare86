@@ -48,8 +48,11 @@ static _Alignas(PAGE_BYTES) uint8_t io_permission[3 * PAGE_BYTES];
 static _Alignas(PAGE_BYTES) uint8_t msr_permission[2 * PAGE_BYTES];
 static _Alignas(PAGE_BYTES) uint64_t npt[4][PAGE_BYTES / 8];
 static _Alignas(PAGE_BYTES) uint64_t npt_reset_alias[2][PAGE_BYTES / 8];
+#if UINTPTR_MAX > UINT32_MAX
 static _Alignas(PAGE_BYTES) uint8_t guest_page[PAGE_BYTES];
 static _Alignas(PAGE_BYTES) uint64_t guest_long_tables[3][PAGE_BYTES / 8];
+
+#endif
 
 static void vmcb_write32(unsigned offset, uint32_t value)
 {
@@ -78,10 +81,13 @@ _Static_assert(offsetof(SvmRegisters, fx) == 112, "FXSAVE offset in svm_entry.S"
 void bare_svm_enter(uintptr_t vmcb_address, SvmRegisters *regs, bool host_if,
                     uintptr_t host_aux_address);
 
+#if UINTPTR_MAX > UINT32_MAX
 static void svm_run_probe(SvmRegisters *regs)
 {
     bare_svm_enter((uintptr_t)vmcb, regs, false, (uintptr_t)host_aux);
 }
+
+#endif
 
 enum {
     APIC_BASE_MSR = 0x1b, APIC_X2 = 1u << 10, APIC_ENABLE = 1u << 11,
@@ -132,7 +138,11 @@ static void svm_deadline_close(const SvmDeadline *d)
     lapic_write(d->x2, APIC_SVR, d->svr);
     bare_set_interrupt_gate(TIMER_VECTOR, bare_fault);
     bare_set_interrupt_gate(SPURIOUS_VECTOR, bare_fault);
+#if UINTPTR_MAX > UINT32_MAX
     __asm__ volatile("mov %0, %%cr8" :: "r"(d->priority) : "memory");
+#else
+    lapic_write(d->x2, 0x80, d->priority);
+#endif
     out8(LEGACY_PIC_SLAVE_MASK, d->slave_mask);
     out8(LEGACY_PIC_MASTER_MASK, d->master_mask);
 }
@@ -162,10 +172,18 @@ static const char *svm_deadline_open(SvmDeadline *d)
         .svr = lapic_read(x2, APIC_SVR), .divide = lapic_read(x2, APIC_TIMER_DIVIDE),
         .master_mask = in8(LEGACY_PIC_MASTER_MASK), .slave_mask = in8(LEGACY_PIC_SLAVE_MASK)
     };
+#if UINTPTR_MAX > UINT32_MAX
     __asm__ volatile("mov %%cr8, %0" : "=r"(d->priority));
+#else
+    d->priority = lapic_read(x2, 0x80);
+#endif
     out8(LEGACY_PIC_MASTER_MASK, 0xff);
     out8(LEGACY_PIC_SLAVE_MASK, 0xff);
+#if UINTPTR_MAX > UINT32_MAX
     __asm__ volatile("mov %0, %%cr8" :: "r"((uintptr_t)14) : "memory");
+#else
+    lapic_write(x2, 0x80, 0xe0);
+#endif
     bare_set_interrupt_gate(TIMER_VECTOR, bare_svm_timer_irq);
     bare_set_interrupt_gate(SPURIOUS_VECTOR, bare_svm_spurious_irq);
     lapic_write(x2, APIC_SVR, (d->svr & ~0xffu) | APIC_SOFTWARE_ENABLE | SPURIOUS_VECTOR);
@@ -204,6 +222,7 @@ static bool svm_deadline_finish(const SvmDeadline *d)
     return bare_svm_timer_fired;
 }
 
+#if UINTPTR_MAX > UINT32_MAX
 static bool svm_run_bounded(const SvmDeadline *d, SvmRegisters *regs, unsigned periods)
 {
     svm_deadline_arm(d, periods);
@@ -255,6 +274,8 @@ static const char *svm_probe_timer(SvmRegisters *regs)
     return result;
 }
 
+#endif
+
 /* Called only after completing the I/O operation reported by SVM. */
 static void svm_retire_io(void)
 {
@@ -281,6 +302,7 @@ static bool svm_scalar_io(const CPU_CB *bus)
     return true;
 }
 
+#if UINTPTR_MAX > UINT32_MAX
 static bool svm_probe_pc_io(const CPU_CB *bus, SvmRegisters *regs)
 {
     enum { IO_CODE = 0x7100, PCI_ADDRESS = 0xcf8 };
@@ -320,6 +342,8 @@ static bool svm_probe_pc_io(const CPU_CB *bus, SvmRegisters *regs)
            vmcb[VMCB_RIP / 8] == IO_CODE + sizeof(code) - 1;
 }
 
+#endif
+
 #define SVM_EVENT_VALID (UINT64_C(1) << 31)
 
 static bool svm_inject_pic(const CPU_CB *bus)
@@ -337,6 +361,7 @@ static bool svm_inject_pic(const CPU_CB *bus)
     return true;
 }
 
+#if UINTPTR_MAX > UINT32_MAX
 static void fixture_pic_raise(void *opaque, PicState2 *pic)
 {
     (void)opaque;
@@ -587,6 +612,8 @@ static const struct {
     {0x176u, VMCB_SYSENTER_EIP, 0x7880}
 };
 
+#endif
+
 static void svm_allow_fixture_msr(uint32_t msr)
 {
     /* The fixture uses only the first and second architectural bitmap regions. */
@@ -594,6 +621,7 @@ static void svm_allow_fixture_msr(uint32_t msr)
     msr_permission[index / 4] &= (uint8_t)~(3u << ((index % 4) * 2));
 }
 
+#if UINTPTR_MAX > UINT32_MAX
 static bool svm_probe_system(SvmRegisters *regs)
 {
     enum { CODE = 0x7700, GDT = 0x7800, VALUES = 0x7900 };
@@ -1147,6 +1175,8 @@ static const char *svm_probe_guest(const CPU_CB *bus, uint8_t *ram, size_t ram_b
     return "real-mode I/O, nested page fault and resume verified; 32-bit protected-mode I/O and resume verified; virtual PC PCI port dispatch verified; virtual PIT IRQ delivery verified; host timer preemption verified; all guest GPRs verified; guest x87/SSE transfer verified; virtual PC RAM and VGA aperture isolation verified; guest auxiliary system state verified; loaded guest ROM PCI and PAM verified";
 }
 
+#endif
+
 static const char *svm_available(uint64_t *host_efer)
 {
     uint32_t cpu[4];
@@ -1169,6 +1199,7 @@ static const char *svm_available(uint64_t *host_efer)
     return (*host_efer & EFER_SVME) ? "SVME already set" : NULL;
 }
 
+#if UINTPTR_MAX > UINT32_MAX
 static const char *probe_svm(const CPU_CB *bus, void *ram, size_t ram_bytes)
 {
     uint64_t efer;
@@ -1190,6 +1221,18 @@ void bare_svm_probe(const CPU_CB *bus, void *ram, size_t ram_bytes)
     bare_serial(probe_svm(bus, ram, ram_bytes));
     bare_serial("\n");
 }
+
+#endif
+
+/* The nested walk follows host mode. PAE uses a four-entry PDPT
+ * with the R/W and U/S bits reserved, not a PML4. */
+#if UINTPTR_MAX == UINT32_MAX
+#define NPT_ROOT 1
+#define NPT_DIRECTORY 1u
+#else
+#define NPT_ROOT 0
+#define NPT_DIRECTORY PAGE_PRESENT_WRITE_USER
+#endif
 
 /* The live backend owns one virtual PC on the bootstrap processor. */
 static struct {
@@ -1253,7 +1296,7 @@ static void svm_sync_vga(PC *pc)
     const unsigned last = ((end - 1) >> 21) & 511u;
     uint64_t *directory = svm_vga_directory(base);
     if (base >> 30 != 3)
-        npt[1][base >> 30] = (uintptr_t)directory | PAGE_PRESENT_WRITE_USER;
+        npt[1][base >> 30] = (uintptr_t)directory | NPT_DIRECTORY;
     for (unsigned index = first; index <= last; ++index) {
         uint64_t *table = vga_npt_pages[index - first];
         memset(table, 0, PAGE_BYTES);
@@ -1282,8 +1325,9 @@ static void svm_map_live_ram(PC *pc)
         /* Let native reads and execution continue. Writes to a page occupied
          * by VGA ROM use the existing device-instruction fallback, which
          * applies live PAM permissions and handles partial pages. */
-        const bool vga_rom_page = address - 0xc0000u < pc->cpu->vga_rom_size;
-        const uint64_t permissions = vga_rom_page ? PAGE_PRESENT_WRITE_USER & ~UINT64_C(2) :
+        const bool rom_page = address - 0xc0000u < pc->cpu->vga_rom_size ||
+                              address - 0xf0000u < 0x10000u;
+        const uint64_t permissions = rom_page ? PAGE_PRESENT_WRITE_USER & ~UINT64_C(2) :
                                                     PAGE_PRESENT_WRITE_USER;
         live_svm.tables[index / 512][index % 512] =
             address >= 0xa0000 && address < 0xc0000 ? 0 :
@@ -1316,11 +1360,11 @@ void bare_svm_reset(PC *pc)
     live_svm.vga_fast_reported = false;
 
     npt[0][0] = (uintptr_t)npt[1] | PAGE_PRESENT_WRITE_USER;
-    npt[1][0] = (uintptr_t)npt[2] | PAGE_PRESENT_WRITE_USER;
+    npt[1][0] = (uintptr_t)npt[2] | NPT_DIRECTORY;
     size_t tables = ((size_t)pc->phys_mem_size + 0x1fffff) >> 21;
     for (size_t i = 0; i < tables; ++i)
         npt[2][i] = (uintptr_t)live_svm.tables[i] | PAGE_PRESENT_WRITE_USER;
-    npt[1][3] = (uintptr_t)npt_reset_alias[0] | PAGE_PRESENT_WRITE_USER;
+    npt[1][3] = (uintptr_t)npt_reset_alias[0] | NPT_DIRECTORY;
     npt_reset_alias[0][511] = (uintptr_t)npt_reset_alias[1] | PAGE_PRESENT_WRITE_USER;
     for (unsigned i = 0; i < 16; ++i)
         npt_reset_alias[1][496 + i] = ((uintptr_t)pc->phys_mem + 0xf0000 + i * PAGE_BYTES) | 5u;
@@ -1330,7 +1374,7 @@ void bare_svm_reset(PC *pc)
     vmcb[VMCB_MSRPM / 8] = (uintptr_t)msr_permission;
     vmcb_write32(VMCB_ASID, 1);
     vmcb[VMCB_NP / 8] = 1;
-    vmcb[VMCB_NCR3 / 8] = (uintptr_t)npt[0];
+    vmcb[VMCB_NCR3 / 8] = (uintptr_t)npt[NPT_ROOT];
     vmcb_write32(VMCB_INT_CTL, SVM_V_INTR_MASKING);
     vmcb_write32(VMCB_INTERCEPT, SVM_INTERCEPT_INTR | SVM_INTERCEPT_NMI |
                  SVM_INTERCEPT_HLT | SVM_INTERCEPT_IO | SVM_INTERCEPT_MSR |

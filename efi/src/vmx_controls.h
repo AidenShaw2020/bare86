@@ -27,7 +27,8 @@ static inline bool bare_vmx_controls(uint64_t basic, uint64_t (*read_caps)(uint3
     const uint32_t requested_primary = PROC_HLT_EXIT | PROC_USE_IO_BITMAPS |
                                        PROC_USE_MSR_BITMAPS | PROC_SECONDARY;
     const uint32_t requested_secondary = PROC2_EPT | PROC2_UNRESTRICTED_GUEST | PROC2_WBINVD_EXIT;
-    const uint32_t requested_exit = EXIT_HOST_64BIT | EXIT_SAVE_PAT | EXIT_LOAD_PAT |
+    const uint32_t requested_exit = (sizeof(uintptr_t) == 8 ? EXIT_HOST_64BIT : 0) |
+                                    EXIT_SAVE_PAT | EXIT_LOAD_PAT |
                                     EXIT_SAVE_EFER | EXIT_LOAD_EFER;
     BareVmxControls controls;
     if (!vmx_control_word(read_caps(true_controls ? 0x48d : 0x481),
@@ -40,7 +41,8 @@ static inline bool bare_vmx_controls(uint64_t basic, uint64_t (*read_caps)(uint3
                           requested_exit, EXIT_SAVE_PREEMPT, &controls.exit) ||
         !vmx_control_word(read_caps(true_controls ? 0x490 : 0x484),
                           ENTRY_LOAD_PAT | ENTRY_LOAD_EFER, 0, &controls.entry) ||
-        (controls.entry & ENTRY_IA32E_GUEST))
+        (controls.entry & ENTRY_IA32E_GUEST) ||
+        (sizeof(uintptr_t) == 4 && (controls.exit & EXIT_HOST_64BIT)))
         return false;
     *result = controls;
     return true;

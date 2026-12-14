@@ -1091,7 +1091,7 @@ void bare_ethernet_bind(NE2000State *card, bool uefi)
             bare_igc_attach(device, card, uefi) || bare_rtl8125_attach(device, card, uefi) ||
             bare_tg3_attach(device, card, uefi) ||
             bare_pcnet_attach(device, card) || bare_pro100_attach(device, card) ||
-            bare_atl1e_attach(device, card))
+            bare_atl1e_attach(device, card) || bare_atl1c_attach(device, card, uefi))
             return;
     }
     if (!bare_xhci_network_attach(card))

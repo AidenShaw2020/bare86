@@ -3,6 +3,7 @@
 #include "../efi/fatfs/ff.h"
 #include "../efi/fatfs/diskio.h"
 #include "usb_storage.h"
+#include "storage_pci.h"
 #include "ftp/volumes.h"
 #include "usb_images.h"
 #include "floppy_geometry.h"
@@ -18,8 +19,31 @@ static char directory[512];
 static unsigned count;
 static bool listing_floppy;
 
+/* Debug uses FatFs drive 2 only during the USB ESP visitor. The image
+ * browser stays read-only and the FTP volume stays on its own drive. */
+static struct {
+    BareEspBlockRead read;
+    BareStoragePage *page;
+    uint32_t first, sectors;
+    bool write;
+} log_volume;
+
+typedef struct {
+    const uint8_t *marker;
+    unsigned matches;
+    const char *text;
+    char *result;
+    bool commit, saved;
+} LogRequest;
+
+static bool log_range(LBA_t at, UINT count)
+{
+    return log_volume.page && count && at < log_volume.sectors && count <= log_volume.sectors-at;
+}
+
 DSTATUS disk_status(BYTE drive)
 {
+    if (drive == 2) return !log_volume.page ? STA_NOINIT : log_volume.write ? 0 : STA_PROTECT;
     if (drive) return !bare_ftp_sector_size(drive) ? STA_NOINIT :
                       bare_ftp_writable(drive) ? 0 : STA_PROTECT;
     return !drive && bare_usb_images_ready() ? STA_PROTECT : STA_NOINIT;
@@ -27,17 +51,37 @@ DSTATUS disk_status(BYTE drive)
 DSTATUS disk_initialize(BYTE drive) { return disk_status(drive); }
 DRESULT disk_read(BYTE drive, BYTE *dst, LBA_t lba, UINT n)
 {
+    if (drive == 2)
+        return log_range(lba,n) && log_volume.read(log_volume.page, log_volume.first+lba,n,dst)
+               ? RES_OK : RES_ERROR;
     if (drive) return bare_ftp_io(drive, lba, n, dst, false) ? RES_OK : RES_ERROR;
     return bare_usb_images_read(lba, n, dst) ? RES_OK : RES_ERROR;
 }
 DRESULT disk_write(BYTE drive, const BYTE *src, LBA_t lba, UINT n)
 {
+    if (drive == 2) {
+        if (!log_volume.write || !log_range(lba,n)) return RES_WRPRT;
+        log_volume.page->blocks = 0;
+        for (UINT i = 0; i < n; ++i)
+            if (!bare_usb_log_sector(log_volume.first+lba+i, src+i*512)) {
+                log_volume.write = false;
+                return RES_ERROR;
+            }
+        return RES_OK;
+    }
     if (bare_ftp_writable(drive))
         return bare_ftp_io(drive, lba, n, (uint8_t *)src, true) ? RES_OK : RES_ERROR;
     return RES_WRPRT;
 }
 DRESULT disk_ioctl(BYTE drive, BYTE cmd, void *arg)
 {
+    if (drive == 2) {
+        if (!log_volume.page) return RES_NOTRDY;
+        if (cmd == CTRL_SYNC) return RES_OK;
+        if (cmd != GET_SECTOR_SIZE || !arg) return RES_PARERR;
+        *(WORD *)arg = 512;
+        return RES_OK;
+    }
     if (cmd == GET_SECTOR_SIZE && arg) {
         *(WORD *)arg = drive ? bare_ftp_sector_size(drive) : 512;
         return *(WORD *)arg ? RES_OK : RES_ERROR;
@@ -141,4 +185,87 @@ void bare_image_close(unsigned slot)
     if (active[slot])
         f_close(&files[slot]);
     active[slot] = false;
+}
+
+static uint32_t log_word(const uint8_t *p)
+{
+    return p[0] | p[1]<<8 | p[2]<<16 | (uint32_t)p[3]<<24;
+}
+
+static bool export_visit(BareEspBlockRead read, void *disk, void *ctx)
+{
+    LogRequest *r = ctx;
+    BareStoragePage *page = disk;
+    uint8_t sector[512], marker[32];
+    if (page->block_bytes != 512 || !read(disk, 0, 1, sector) ||
+        sector[510] != 85 || sector[511] != 170 || sector[450] != 0xef)
+        return false;
+    uint32_t first = log_word(sector+454), size = log_word(sector+458);
+    if (first < 2048 || !size || first > UINT32_MAX-size ||
+        (uint64_t)(first+size)*512 > page->size || !read(disk, first, 1, sector) ||
+        sector[11] || sector[12] != 2 || memcmp(sector+82, "FAT32   ", 8) ||
+        log_word(sector+32) != size) return false;
+    static FATFS fs;
+    FIL f;
+    UINT n;
+    log_volume.read = read;
+    log_volume.page = page;
+    log_volume.first = first;
+    log_volume.sectors = size;
+    bool found = false;
+    if (f_mount(&fs, "2:", 1) == FR_OK &&
+        f_open(&f, "2:/LOGS/BARE86.ID", FA_READ) == FR_OK) {
+        found = f_size(&f) == 32 && f_read(&f, marker, 32, &n) == FR_OK && n == 32 &&
+                !memcmp(marker, r->marker, 32);
+        if (f_close(&f) != FR_OK) found = false;
+    }
+    if (found) ++r->matches;
+    if (found && r->commit) {
+        log_volume.write = true;
+        char path[] = "2:/LOGS/B8600000.TXT";
+        for (unsigned i = 1; i <= 9999; ++i) {
+            unsigned k = i;
+            for (int j = 15; j >= 12; --j) { path[j] = '0' + k%10; k /= 10; }
+            FRESULT opened = f_open(&f, path, FA_WRITE | FA_CREATE_NEW);
+            if (opened == FR_EXIST) continue;
+            if (opened != FR_OK) break;
+            UINT bytes = (UINT)strlen(r->text);
+            bool ok = f_write(&f, r->text, bytes, &n) == FR_OK && n == bytes;
+            if (f_close(&f) != FR_OK) ok = false;
+            log_volume.write = false;
+            if (ok && f_open(&f, path, FA_READ) == FR_OK) {
+                ok = f_size(&f) == bytes;
+                for (unsigned off = 0; ok && off < bytes; off += 512) {
+                    unsigned len = bytes-off < 512 ? bytes-off : 512;
+                    ok = f_read(&f, sector, len, &n) == FR_OK && n == len &&
+                         !memcmp(sector, r->text+off, len);
+                }
+                r->saved = f_close(&f) == FR_OK && ok;
+                if (r->saved) strcpy(r->result, path+2);
+            }
+            break;
+        }
+    }
+    log_volume.write = false;
+    f_mount(NULL, "2:", 0);
+    log_volume.page = NULL;
+    return found && r->commit;
+}
+
+bool bare_export_log(bool high, const uint8_t *marker, const char *text, char result[48])
+{
+    if (!marker || memcmp(marker, "B86LOG01", 8) || !*text) {
+        strcpy(result, "No installer USB identity");
+        return false;
+    }
+    LogRequest r = {.marker=marker, .text=text, .result=result};
+    bare_usb_storage_probe_esp(high, export_visit, &r);
+    if (r.matches != 1) {
+        strcpy(result, r.matches ? "Multiple matching installers" : "Installer USB not found");
+        return false;
+    }
+    r.commit = true;
+    bare_usb_storage_probe_esp(high, export_visit, &r);
+    if (!r.saved) strcpy(result, "Write or verification failed");
+    return r.saved;
 }

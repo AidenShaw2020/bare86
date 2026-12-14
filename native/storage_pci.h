@@ -58,6 +58,7 @@ bool bare_ahci_optical_read(uint32_t lba, uint8_t *output);
 uint64_t bare_ahci_size(void);
 unsigned bare_ahci_block_bytes(void);
 bool bare_ahci_write(uint32_t lba, const uint8_t *input);
+bool bare_ahci_write_batch(uint32_t lba, unsigned sectors, const uint8_t *input);
 uint64_t bare_ahci_games_size(void);
 unsigned bare_ahci_settings_count(void);
 bool bare_ahci_settings_read(uint32_t lba, uint8_t *output);
@@ -110,10 +111,24 @@ bool bare_storage_read_page(BareStoragePage *page, uint32_t lba,
 /* P48: Read-only BIOS ESP disk probing across AHCI and NVMe without touching guest drive slots. */
 typedef bool (*BareEspBlockRead)(void *ctx, uint32_t lba, unsigned sectors, uint8_t *buf);
 typedef bool (*BareEspDiskVisitor)(BareEspBlockRead read_fn, void *read_ctx, void *user_ctx);
+/* Only the 40-byte model field is exported, never the serial number. */
+static inline void bare_disk_model(char model[41], const volatile uint8_t *src, bool ata)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < 40; ++i) {
+        uint8_t c = src[i ^ (unsigned)ata];
+        if (!c) break;
+        if (c == ' ' && !n) continue;
+        model[n++] = c >= 32 && c <= 126 ? (char)c : '?';
+    }
+    while (n && model[n-1] == ' ') --n;
+    model[n] = 0;
+}
+
 /* A native setup test is read-only. Report failures as well as devices
  * which can be read. The callback must not retain the transient handle. */
 typedef void (*BareDiskTest)(const char *bus, unsigned port, uint64_t size, unsigned bytes,
-                             BareEspBlockRead read, void *disk, const char *failure);
+                             BareEspBlockRead read, void *disk, const char *failure, const char *model);
 void bare_ahci_test(BareDiskTest report);
 void bare_nvme_test(bool high_mmio, BareDiskTest report);
 bool bare_ahci_probe_esp(BareEspDiskVisitor visitor, void *user_ctx);

@@ -12,6 +12,7 @@ typedef struct {
     uint8_t packet_words;
     uint64_t sectors;
     uint8_t identity[32];
+    char model[41];
 } BareAta;
 
 bool bare_ata_open(BareAta *ata, unsigned slot);

@@ -58,3 +58,24 @@ bool bare_ec_write(BareAcpiEc *ec, uint8_t address, uint8_t value)
 {
     return transfer(ec, address, &value, true);
 }
+
+/* Called only for an asserted EC GPE, serialized with region accesses. */
+bool bare_ec_query(BareAcpiEc *ec, uint8_t *code)
+{
+    enum { EC_SCI = 0x20, EC_QUERY = 0x84 };
+    *code = 0;
+    if (ec->interrupted || !wait_status(ec, EC_INPUT_FULL | EC_OUTPUT_FULL, 0))
+        return false;
+    uint8_t status = ec->read(ec->context, ec->status_command);
+    if (status == UINT8_MAX)
+        return false;
+    if (!(status & EC_SCI))
+        return true;
+    ec->write(ec->context, ec->status_command, EC_QUERY);
+    if (!wait_status(ec, EC_INPUT_FULL | EC_OUTPUT_FULL, EC_OUTPUT_FULL)) {
+        ec->interrupted = true;
+        return false;
+    }
+    *code = ec->read(ec->context, ec->data);
+    return true;
+}

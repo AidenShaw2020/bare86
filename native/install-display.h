@@ -2,7 +2,7 @@
 #ifndef BARE86_INSTALL_DISPLAY_H
 #define BARE86_INSTALL_DISPLAY_H
 enum { BACKGROUND = 0, TRACK = 1, MUTED = 2, CYAN = 3, WHITE = 4, WARNING = 5, PANEL, SLATE, BLUE,
-       ERROR_INK = 15, KEY_UP = 256, KEY_DOWN, UPDATE = 100, CANCEL = 101, DIAGNOSTICS = 102, RESTART = 103, FTP_SETUP = 104 };
+       ERROR_INK = 15, KEY_UP = 256, KEY_DOWN, UPDATE = 100, CANCEL = 101, DIAGNOSTICS = 102, RESTART = 103, FTP_SETUP = 104, DEBUG_SETUP = 105 };
 static void rectangle(unsigned x, unsigned y, unsigned w, unsigned h, unsigned color);
 static void caption(unsigned row, unsigned center, const char *text, unsigned color);
 static void line(unsigned row, const char *text, unsigned color)

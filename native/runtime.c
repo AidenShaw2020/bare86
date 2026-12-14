@@ -80,12 +80,10 @@ static void set_interrupt_gate(unsigned vector, uintptr_t address)
 #endif
 }
 
-#if UINTPTR_MAX > UINT32_MAX
 void bare_set_interrupt_gate(uint8_t vector, void (*handler)(void))
 {
     set_interrupt_gate(vector, (uintptr_t)handler);
 }
-#endif
 
 static void initialize_idt(void)
 {
@@ -329,9 +327,10 @@ _Noreturn void bare_runtime(const BareBoot *boot)
 #endif
 
     BareBoot runtime_boot = *boot;
-    /* Avoid repeated PIT port reads in the diagnostic interpreter. The
-     * normal calibration and continuous PM cross-check still gate TSC use. */
-    if (runtime_boot.setup_test && !runtime_boot.setup_ftp)
+    /* Installed, RAM-backed and diagnostic guests share the host clock. A
+     * spurious PIT wrap must not accelerate virtual timers or USB deadlines. */
+    if (!runtime_boot.setup_ftp &&
+        (runtime_boot.local_disk || runtime_boot.setup_test || runtime_boot.disk.size))
         runtime_boot.flags |= BARE_FAST_HOST_TIMING;
     bare_timer_init(&runtime_boot);
     bare_gpu_driver_set_boot_info(&runtime_boot);
@@ -348,7 +347,7 @@ _Noreturn void bare_runtime(const BareBoot *boot)
         }
         cpu_pause();
     }
-    bare_serial(timer_ok ? "Bare86: PIT time advanced\n" : "Bare86: PIT unavailable\n");
+    bare_serial(timer_ok ? "Bare86: host time advanced\n" : "Bare86: host timer unavailable\n");
     BareFramebuffer framebuffer = boot->framebuffer;
     uint8_t native_edid[256];
     unsigned native_edid_bytes = 0;

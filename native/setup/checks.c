@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "font8x16.h"
-#include "disk-report.h"
+#include "info-report.h"
 
 enum { BASE, DIM, GRID, PHOSPHOR, LIGHT, AMBER, RED, BLUE, WHITE, GREEN, SLATE };
 enum { WAITING, PASS, FAIL, SKIP, UNAVAILABLE };
@@ -57,8 +57,11 @@ static void log_line(const char *s)
         out(0x3f8, *s++);
     out(0x3f8, '\n');
 }
+static bool debug_mode;
+static int debug_poll(void);
 static int poll(void)
 {
+    if (debug_mode) return debug_poll();
     unsigned status = in(0x64);
     if (!(status & 1))
         return 0;
@@ -110,37 +113,68 @@ static void text(int x, int y, const char *s, unsigned color)
 {
     label(2*x, 40+2*y, s, color);
 }
+/* Radius in pixels, evaluated at pixel centres. Anti-alias the edge
+ * against the panel colour using the four extra palette ramps. */
+static void arc_rect(int x, int y, int w, int h, int r, unsigned color)
+{
+    if (2*r > h) r = h/2;
+    if (2*r > w) r = w/2;
+    fill(x,y+r,w,h-2*r,color);
+    int d = r;
+    for (int j = 0; j < r; ++j) {
+        int dy = 2*(r-j)-1;
+        while (d && (2*(r-d)+1)*(2*(r-d)+1) + dy*dy <= 4*r*r) --d;
+        for (int k = 0; k < 2; ++k) {
+            int yy = y + (k ? h-1-j : j);
+            fill(x+d,yy,w-2*d,1,color);
+            if (r < 5 || (color != BLUE && color != GRID && color != DIM && color != SLATE)) continue;
+            int edge = d;
+            int dx = 2*(r-d)+1;
+            int error = dx*dx+dy*dy-4*r*r;
+            if (error <= 2*r) { --edge; }
+            else { dx -= 2; error = dx*dx+dy*dy-4*r*r; }
+            if (edge < 0 || error < -2*r || error > 2*r) continue;
+            int ramp = color == BLUE ? 0 : color == GRID ? 1 : color == DIM ? 2 : 3;
+            uint8_t c = 128 + ramp*16 + (2*r-error)*15/(4*r);
+            vga[yy*640+x+edge] = vga[yy*640+x+w-1-edge] = c;
+        }
+    }
+}
 static void rounded(int x, int y, int w, int h, unsigned color)
 {
-    fill(x+5, y, w-10, h, color);
-    fill(x+2, y+1, 3, h-2, color);
-    fill(x+w-5, y+1, 3, h-2, color);
-    fill(x, y+4, 2, h-8, color);
-    fill(x+w-2, y+4, 2, h-8, color);
+    arc_rect(x,y,w,h,10,color);
 }
 static void pill(int x, int y, int w, int h, unsigned color)
 {
-    int r = h/2, d = r;
-    for (int j = 0; j < r; ++j) {
-        int dy = 2*(r-j)-1;
-        while (d && (2*(r-d)+1)*(2*(r-d)+1)+dy*dy <= h*h) --d;
-        fill(x+d, y+j, w-2*d, 1, color);
-        fill(x+d, y+h-j-1, w-2*d, 1, color);
-    }
+    arc_rect(x,y,w,h,h/2,color);
 }
 static void panel(int x, int y, int h, const char *title)
 {
     int w = 640 - x*2, len = 0;
     while (title[len]) ++len;
-    rounded(x, y, w, h, GRID);
-    rounded(x+1, y+1, w-2, h-2, DIM);
+    arc_rect(x, y, w, h, 13, GRID);
+    arc_rect(x+1, y+1, w-2, h-2, 12, DIM);
     rounded(x+1, y+1, w-2, 32, SLATE);
     rounded(308-4*len, y+5, len*8+24, 24, DIM);
     center(y+9, title, WHITE);
 }
+/* Same 2x font, placement and fading rules as pc/osd.c::draw_wordmark. */
+static void backdrop(void)
+{
+    fill(0,0,640,480,BASE);
+    for (unsigned i = 0; i < 6; ++i) {
+        const uint8_t *glyph = font_8x16 + 16*(unsigned)"Bare86"[i];
+        for (int j = 0; j < 16; ++j)
+            for (int k = 0; k < 8; ++k)
+                if (glyph[j] & (1u<<k)) fill(272+16*i+2*k,444+2*j,2,2,i<4 ? LIGHT : 11);
+    }
+    for (int i = 0; i < 96; ++i)
+        vga[460*640+254-i] = vga[460*640+386+i] = 192+i/2;
+}
+
 static void hud(const char *title)
 {
-    fill(0, 0, 640, 480, BASE);
+    backdrop();
     panel(10, 48, 386, title + 7);
     log_line(title);
 }
@@ -494,6 +528,7 @@ static void metric(int x, int y, unsigned n, const char *unit)
     log_line(unit);
 }
 
+static void debug_cursor(bool show);
 static unsigned processor(void)
 {
     hud("07  /  CPU SPEED");
@@ -502,6 +537,7 @@ static unsigned processor(void)
     rounded(82, 202, 476, 74, BASE);
     center(231, "Measuring...", LIGHT);
     center(325, "Shift, XOR and multiply", LIGHT);
+    if (debug_mode) debug_cursor(true);
     rate = 0;
     if (!pause_ticks(1)) return SKIP;
     unsigned start = ticks, total = 0, x = 1;
@@ -512,12 +548,13 @@ static unsigned processor(void)
         total += 256;
         if (skip(poll())) return SKIP;
     } while (ticks - start < 18 && total < 0x0fffffff);
+    if (debug_mode) debug_cursor(false);
     unsigned elapsed = ticks - start;
     if (!elapsed) return FAIL;
     rate = (total / elapsed * 182u) / 10u;
     fill(102, 222, 436, 40, BASE);
     metric(118, 95, rate, "iterations/s");
-    return pause_ticks(24) ? PASS : SKIP;
+    return debug_mode || pause_ticks(24) ? PASS : SKIP;
 }
 
 static unsigned memory(void)
@@ -686,6 +723,187 @@ static unsigned storage_report(unsigned request)
     }
 }
 
+/* The pointer is a small saved rectangle, restored before repainting a page. */
+typedef struct {
+    int x, y, bytes;
+    bool visible, pressed;
+    uint8_t packet[3], saved[9*13];
+} Pointer;
+
+static void cursor(Pointer *p, bool show)
+{
+    if (p->visible == show) return;
+    p->visible = show;
+    for (int j = 0; j < 13; ++j) {
+        for (int i = 0; i < 9; ++i) {
+            unsigned k = j*9+i, at = (p->y+j)*640 + p->x+i;
+            if (!show) vga[at] = p->saved[k];
+            else {
+                p->saved[k] = vga[at];
+                if (i <= j && (j < 9 || i <= 12-j))
+                    vga[at] = i == 0 || i == j || j >= 9 ? BASE : WHITE;
+            }
+        }
+    }
+}
+
+static Pointer debug_pointer = {.x=320, .y=240};
+static void debug_cursor(bool show) { cursor(&debug_pointer, show); }
+
+static int pointer_poll(Pointer *p)
+{
+    for (int i = 0; i < 32; ++i) {
+        unsigned status = in(0x64);
+        if (!(status & 1)) break;
+        uint8_t c = in(0x60);
+        if (!(status & 32)) {
+            if (!(c & 128)) return c;
+            continue;
+        }
+        if (!p->bytes && (c == 0xfa || !(c & 8))) continue;
+        p->packet[p->bytes++] = c;
+        if (p->bytes != 3) continue;
+        p->bytes = 0;
+        cursor(p, false);
+        p->x += (int8_t)p->packet[1];
+        p->y -= (int8_t)p->packet[2];
+        if (p->x < 0) p->x = 0;
+        if (p->x > 631) p->x = 631;
+        if (p->y < 0) p->y = 0;
+        if (p->y > 467) p->y = 467;
+        cursor(p, true);
+        bool click = !p->pressed && (p->packet[0]&1);
+        p->pressed = p->packet[0]&1;
+        if (click) return 256;
+    }
+    return 0;
+}
+
+
+static int debug_poll(void) { return pointer_poll(&debug_pointer); }
+
+/* Present complete scanlines from guest scratch RAM. Never erase a visible
+ * cell before its replacement is ready. This screen runs outside RAM tests. */
+static void present(volatile uint8_t *screen, int x, int y, int width, int height)
+{
+    for (int j = 0; j < height; ++j) {
+        unsigned offset = (y+j)*640+x, words = width/4;
+        volatile uint8_t *dst = screen+offset, *src = vga+offset;
+        __asm__ volatile("rep movsl" : "+S"(src), "+D"(dst), "+c"(words) :: "memory");
+    }
+}
+
+static void computer_info(bool batch)
+{
+    InfoReport *info = (void *)REPORT_ADDR;
+    backdrop();
+    panel(64, 48, 386, "COMPUTER INFO");
+    log_line("COMPUTER INFO");
+    center(207, "Reading host information...", PHOSPHOR);
+    __atomic_store_n(&info->state, REPORT_INFO, __ATOMIC_RELEASE);
+    const unsigned start = ticks;
+    while (__atomic_load_n(&info->state, __ATOMIC_ACQUIRE) != REPORT_READY) {
+        if (skip(poll())) return;
+        if (ticks - start > 18*60) break;
+        __asm__ volatile("hlt" ::: "memory");
+    }
+    unsigned n = info->state == REPORT_READY && info->count <= INFO_LINES ? info->count : 0;
+    if (batch) return;
+    int focus = 1, focus_drawn = -1;
+    /* Keep a device and its details on one page whenever they fit. */
+    enum { ROWS = 12 };
+    uint8_t offsets[INFO_LINES + 2] = {0};
+    unsigned pages = 0, page = 0, painted = ~0u;
+    do {
+        unsigned end = offsets[pages] + ROWS;
+        if (end > n) end = n;
+        if (end < n) {
+            unsigned group = end;
+            while (group > offsets[pages] &&
+                   (!info->line[group].key[0] || info->line[group].key[0] == ' ')) --group;
+            if (group > offsets[pages]) end = group;
+        }
+        offsets[++pages] = end;
+    } while (offsets[pages] < n);
+    for (;;) {
+        bool repaint = page != painted;
+        bool visible = true;
+        volatile uint8_t *screen = vga;
+        if (repaint || focus_drawn != focus) {
+            cursor(&debug_pointer, false);
+            vga = (void *)0x300000;
+        }
+        if (repaint) {
+            fill(68, 88, 504, 339, DIM);
+            rounded(74, 93, 492, 25, SLATE);
+            label(83, 97, "Host", LIGHT);
+            label(212, 97, "Detected value", LIGHT);
+            if (n) {
+                label(460, 97, "Page", LIGHT);
+                quantity(500, 97, page+1);
+                label(520, 97, "/", LIGHT);
+                quantity(538, 97, pages);
+            } else center(209, "Host information unavailable", AMBER);
+            for (unsigned i = offsets[page]; i < offsets[page+1]; ++i) {
+                InfoLine *line = &info->line[i];
+                line->key[sizeof(line->key)-1] = 0;
+                line->value[44] = 0;
+                int y = 124 + 21*(i-offsets[page]);
+                bool pci = line->value[2] == ':' && line->value[5] == '.' && line->value[13] == ':';
+                label(83, y, line->key, pci ? AMBER : PHOSPHOR);
+                label(212, y, line->value, WHITE);
+            }
+            focus_drawn = -1;
+        }
+        if (focus != focus_drawn) {
+            fill(84,382,472,38,DIM);
+            static const char *const labels[] = {"Previous", "Back", "Next"};
+            for (int j = 0; j < 3; ++j) {
+                bool enabled = j == 0 ? page > 0 : j == 1 || page+1 < pages;
+                int x = 88+j*161;
+                pill(x,385,142,32,focus == j ? BLUE : GRID);
+                label(x+(j ? 55 : 39),393,labels[j], enabled ? WHITE : 12);
+            }
+            if (painted == ~0u) present(screen,68,88,504,339);
+            else {
+                if (repaint) {
+                    present(screen,496,96,24,18);
+                    for (int i=0; i<ROWS; ++i) present(screen,80,124+i*21,488,16);
+                }
+                for (int i=0; i<3; ++i)
+                    if (repaint || i == focus || i == focus_drawn) present(screen,88+161*i,385,144,32);
+            }
+            vga = screen;
+            cursor(&debug_pointer, visible);
+            focus_drawn = focus;
+            painted = page;
+            if (repaint) log_line("Computer info page");
+        }
+        int k = pointer_poll(&debug_pointer);
+        if (k == 256 && debug_pointer.y >= 385 && debug_pointer.y < 417) {
+            for (int i = 0; i < 3; ++i) {
+                int x = 88+i*161;
+                if (debug_pointer.x >= x && debug_pointer.x < x+142 &&
+                    (i == 0 ? page > 0 : i == 1 || page+1 < pages)) {
+                    focus = i;
+                    k = ENTER;
+                }
+            }
+        }
+        if (k == ESC || (k == ENTER && focus == 1)) break;
+        if (k == 0x48 || k == 0x4b || k == 0x50 || k == 0x4d || k == 15) {
+            int dir = k == 0x48 || k == 0x4b ? 2 : 1;
+            do { focus = (focus+dir)%3; }
+            while ((!focus && !page) || (focus == 2 && page+1 == pages));
+        }
+        if ((k == 0x49 || (k == ENTER && focus == 0)) && page) --page;
+        if ((k == 0x51 || (k == ENTER && focus == 2)) && page+1 < pages) ++page;
+        if ((!page && !focus) || (page+1 == pages && focus == 2)) focus = 1;
+        __asm__ volatile("hlt" ::: "memory");
+    }
+    cursor(&debug_pointer, false);
+}
+
 static unsigned native_disk(void) { return storage_report(REPORT_REQUEST); }
 static unsigned floppy_drive(void) { return storage_report(REPORT_FLOPPY); }
 static unsigned cd_drive(void) { return storage_report(REPORT_CD); }
@@ -733,21 +951,42 @@ static unsigned ethernet(void)
     return ok ? PASS : FAIL;
 }
 
-void diagnostic_main(void)
+static void restart_dialog(void)
 {
-    out(0x3fb, 3);
-    if (!screen()) {
-        log_line("VBE framebuffer unavailable");
-        for (;;) __asm__ volatile("hlt");
+    panel(116, 161, 158, "Restart computer?");
+    center(216, "Remove USB to boot the normal disk.", LIGHT);
+    int focus = 0, painted = -1;
+    log_line("Restart computer");
+    for (unsigned start = ticks; ticks - start < 455;) {
+        if (painted != focus) {
+            if (debug_mode) debug_cursor(false);
+            pill(150, 260, 160, 34, focus ? GRID : BLUE);
+            pill(330, 260, 160, 34, focus ? BLUE : GRID);
+            label(206, 269, "Cancel", WHITE);
+            label(382, 269, "Restart", WHITE);
+            painted = focus;
+        }
+        if (debug_mode) debug_cursor(true);
+        int answer = poll();
+        if (answer == 256 && debug_pointer.y >= 260 && debug_pointer.y < 294) {
+            if (debug_pointer.x >= 150 && debug_pointer.x < 310) break;
+            if (debug_pointer.x >= 330 && debug_pointer.x < 490) { focus = 1; answer = ENTER; }
+        }
+        if (answer == ESC) break;
+        if (answer == 0x4b || answer == 0x48) focus = 0;
+        if (answer == 0x4d || answer == 0x50) focus = 1;
+        if (answer == ENTER) {
+            if (focus) out(0x64, 0xfe);
+            break;
+        }
+        __asm__ volatile("hlt");
     }
-    const uint8_t colors[][3] = {{3,4,6},{7,9,13},{14,17,22},{36,53,58},{50,53,57},
-                                 {60,49,27},{56,23,23},{15,27,41},{63,63,63},{33,53,41},{10,12,16}};
-    out(0x3c8, 0);
-    for (unsigned i = 0; i < sizeof(colors); ++i)
-        out(0x3c9, ((const uint8_t *)colors)[i]);
-    out(0x3c8, 32);
-    for (int i = 0; i < 96; ++i)
-        out(0x3c9, i/3*2);
+}
+
+#include "debug-menu.h"
+
+static void hardware_tests(void)
+{
     static const char *const names[] = {"VGA graphics  /  2D", "Voodoo2  /  3D", "Sound Blaster",
         "OPL3 stereo", "Keyboard", "Mouse", "CPU speed", "Guest RAM", "IDE disk (RAM)",
         "Native disk test", "Floppy", "CD-ROM", "Ethernet"};
@@ -755,11 +994,12 @@ void diagnostic_main(void)
     static unsigned (*const tests[])(void) = {video, graphics, sound, music, keyboard, mouse,
                                               processor, memory, disk, native_disk, floppy_drive, cd_drive, ethernet};
     if (!nic_present()) results[TEST_COUNT-1] = UNAVAILABLE;
-    int sel = 0, old = -1;
+    static int sel;
+    int old = -1;
     for (;;) {
         /* Navigation touches only the former and current highlights. */
         if (old < 0) {
-            fill(0, 0, 640, 480, BASE);
+            backdrop();
             panel(86, 32, 416, "HARDWARE TEST");
             fill(100, 383, 440, 1, GRID);
         }
@@ -772,8 +1012,8 @@ void diagnostic_main(void)
                       "Restart computer", sel == i ? WHITE : LIGHT);
                 continue;
             }
-            int y = 78 + 23*i;
-            rounded(99, y-3, 442, 22, i == sel ? BLUE : DIM);
+            int y = 80 + 23*i;
+            rounded(99, y-3, 442, 21, i == sel ? BLUE : DIM);
             label(120, y, names[i], i == sel ? WHITE : LIGHT);
             unsigned r = results[i];
             unsigned ink = r == PASS ? GREEN : r == FAIL ? RED : r ? AMBER : PHOSPHOR;
@@ -793,31 +1033,7 @@ void diagnostic_main(void)
         if (k == ESC) { sel = RESTART; continue; }
         if (k != ENTER) continue;
         old = -1;
-        if (sel == RESTART) {
-            panel(116, 161, 158, "Restart computer?");
-            center(216, "Remove USB to boot the normal disk.", LIGHT);
-            int focus = 0, painted = -1;
-            log_line("Restart computer");
-            for (unsigned start = ticks; ticks - start < 455;) {
-                if (painted != focus) {
-                    pill(150, 260, 160, 34, focus ? GRID : BLUE);
-                    pill(330, 260, 160, 34, focus ? BLUE : GRID);
-                    label(206, 269, "Cancel", WHITE);
-                    label(382, 269, "Restart", WHITE);
-                    painted = focus;
-                }
-                int answer = poll();
-                if (answer == ESC) break;
-                if (answer == 0x4b || answer == 0x48) focus = 0;
-                if (answer == 0x4d || answer == 0x50) focus = 1;
-                if (answer == ENTER) {
-                    if (focus) out(0x64, 0xfe);
-                    break;
-                }
-                __asm__ volatile("hlt");
-            }
-            continue;
-        }
+        if (sel == RESTART) { restart_dialog(); continue; }
         automatic = sel == RUN_ALL;
         for (int i = 0; i < TEST_COUNT; ++i) {
             if (!automatic && i != sel) continue;
@@ -825,4 +1041,36 @@ void diagnostic_main(void)
             log_line(states[results[i]]);
         }
     }
+}
+
+void diagnostic_main(void)
+{
+    out(0x3fb, 3);
+    if (!screen()) {
+        log_line("VBE framebuffer unavailable");
+        for (;;) __asm__ volatile("hlt");
+    }
+    const uint8_t colors[][3] = {{3,4,6},{7,9,13},{14,17,22},{36,53,58},{50,53,57},
+                                 {60,49,27},{56,23,23},{15,27,41},{63,63,63},{33,53,41},{10,12,16},{63,34,32},{26,29,34}};
+    out(0x3c8, 0);
+    for (unsigned i = 0; i < sizeof(colors); ++i)
+        out(0x3c9, ((const uint8_t *)colors)[i]);
+    out(0x3c8, 32);
+    for (int i = 0; i < 96; ++i)
+        out(0x3c9, i/3*2);
+    out(0x3c8,128);
+    static const uint8_t ramps[4] = {BLUE, GRID, DIM, SLATE};
+    for (int i = 0; i < 4; ++i)
+        for (int t = 0; t < 16; ++t)
+            for (int c = 0; c < 3; ++c)
+                out(0x3c9,(colors[DIM][c]*(15-t)+colors[ramps[i]][c]*t+7)/15);
+    out(0x3c8,192);
+    for (int i = 0; i < 48; ++i) {
+        int t = 200 - i*200/48;
+        for (int c = 0; c < 3; ++c)
+            out(0x3c9,(colors[BASE][c]*(255-t)+colors[BLUE][c]*t)/255);
+    }
+    if (*(volatile uint8_t *)0x7df3 == 1) debug_menu();
+    hardware_tests();
+    for (;;) __asm__ volatile("hlt");
 }

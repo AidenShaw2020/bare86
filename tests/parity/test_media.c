@@ -64,6 +64,20 @@ uint64_t __umoddi3(uint64_t n, uint64_t d)
 
 /* Minimal stubs for native/media.c */
 void *malloc(size_t n) { (void)n; return NULL; }
+int snprintf(char *dst, size_t n, const char *fmt, ...)
+{
+    (void)fmt;
+    if (n) dst[0] = 0;
+    return 0;
+}
+bool bare_ata_next_native(BareAta *a, unsigned *cursor) { (void)a; (void)cursor; return false; }
+uint32_t bare_image_open(unsigned slot, unsigned i) { (void)slot; (void)i; return 0; }
+void bare_image_close(unsigned slot) { (void)slot; }
+bool bare_image_read(unsigned slot, uint32_t off, void *b, unsigned n)
+{ (void)slot; (void)off; (void)b; (void)n; return false; }
+bool bare_ata_open_primary_master(BareAta *ata) { (void)ata; return false; }
+const char *bare_ahci_identify_status(void) { return ""; }
+void *calloc(size_t n, size_t size) { (void)n; (void)size; return NULL; }
 void free(void *p) { (void)p; }
 void bare_serial(const char *s) { (void)s; }
 bool bare_settings_reserved(unsigned s) { (void)s; return false; }
@@ -79,6 +93,8 @@ bool bare_atapi_s3_probe(BareAta *a, uint64_t s, uint8_t d[32]) { (void)a; (void
 uint64_t bare_ahci_size(void) { return 0; }
 bool bare_ahci_read(uint32_t l, unsigned s, uint8_t *o) { (void)l; (void)s; (void)o; return false; }
 bool bare_ahci_write(uint32_t l, const uint8_t *i) { (void)l; (void)i; return false; }
+bool bare_ahci_write_batch(uint32_t l, unsigned n, const uint8_t *i)
+{ (void)l; (void)n; (void)i; return false; }
 unsigned bare_ahci_block_bytes(void) { return 512; }
 uint64_t bare_ahci_games_size(void) { return 0; }
 bool bare_ahci_games_read(uint32_t l, unsigned s, uint8_t *o) { (void)l; (void)s; (void)o; return false; }

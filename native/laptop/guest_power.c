@@ -5,31 +5,9 @@
 #include <uacpi/uacpi.h>
 #include <uacpi/utilities.h>
 
-static uacpi_namespace_node *bays[ACPI_BATTERY_COUNT];
-static unsigned bay_count;
+#include "events.h"
+
 static AcpiPower snapshot;
-
-static uacpi_iteration_decision find_bay(void *unused, uacpi_namespace_node *node, uacpi_u32 depth)
-{
-    static const char *const battery_ids[] = {"PNP0C0A", NULL};
-    (void)unused;
-    (void)depth;
-    if (uacpi_device_matches_pnp_id(node, battery_ids)) {
-        bays[bay_count++] = node;
-        if (bay_count == ACPI_BATTERY_COUNT)
-            return UACPI_ITERATION_DECISION_BREAK;
-    }
-    return UACPI_ITERATION_DECISION_CONTINUE;
-}
-
-bool bare_guest_power_discover(void)
-{
-    bay_count = 0;
-    snapshot = (AcpiPower){0};
-    uacpi_namespace_for_each_child(uacpi_namespace_root(), find_bay, NULL,
-                                   UACPI_OBJECT_DEVICE_BIT, UACPI_MAX_DEPTH_ANY, NULL);
-    return bay_count != 0;
-}
 
 static bool battery_package(uacpi_namespace_node *node, const char *name,
                             const uint8_t *indices, uint32_t *output, unsigned count)
@@ -59,7 +37,7 @@ static uint32_t convert_charge_units(uint32_t value, uint32_t millivolts)
     return converted <= INT32_MAX ? (uint32_t)converted : UINT32_MAX;
 }
 
-static void sample_bay(uacpi_namespace_node *node, AcpiBattery *battery)
+static void sample_bay(uacpi_namespace_node *node, AcpiBattery *battery, BareLaptopPower *osd)
 {
     uint32_t status;
     if (uacpi_eval_sta(node, &status) != UACPI_STATUS_OK)
@@ -81,6 +59,21 @@ static void sample_bay(uacpi_namespace_node *node, AcpiBattery *battery)
         current.value[i] = info[i] <= INT32_MAX ? info[i] : UINT32_MAX;
     battery_package(node, "_BST", bst_indices, &current.value[ACPI_BAT_STATE], sizeof(bst_indices));
 
+    /* The OSD and the guest share one firmware reading. Compute the
+     * percentage before charge-to-energy conversion and rounding. */
+    BareBattery *pack = &osd->battery[osd->battery_count++];
+    uint32_t state = current.value[ACPI_BAT_STATE];
+    uint32_t full = current.value[ACPI_BAT_FULL], remaining = current.value[ACPI_BAT_REMAINING];
+    *pack = (BareBattery){.percent = BARE_BATTERY_UNKNOWN_PERCENT};
+    if (state != UINT32_MAX) {
+        pack->state_known = true;
+        pack->discharging = (state & 1) != 0;
+        pack->charging = (state & 2) != 0;
+        pack->critical = (state & 4) != 0;
+    }
+    if (full && full != UINT32_MAX && remaining != UINT32_MAX)
+        pack->percent = remaining >= full ? 100 : (uint8_t)(((uint64_t)remaining * 100 + full / 2) / full);
+
     /* A guest can combine multiple packs only when they use the same units. */
     const uint32_t unit = info[BARE_BATTERY_INFO_UNIT];
     if (unit != 0) {
@@ -100,11 +93,24 @@ static void sample_bay(uacpi_namespace_node *node, AcpiBattery *battery)
     *battery = current;
 }
 
-const AcpiPower *bare_guest_power_sample(AcpiAdapter adapter)
+const AcpiPower *bare_guest_power_sample(BareLaptopPower *osd, unsigned events)
 {
-    for (unsigned i = 0; i < bay_count; ++i)
-        sample_bay(bays[i], &snapshot.battery[i]);
-    if (adapter != ACPI_ADAPTER_UNKNOWN)
-        snapshot.adapter = adapter;
+    _Static_assert((int)EVENT_DEVICE_LIMIT <= (int)ACPI_BATTERY_COUNT &&
+                   (int)EVENT_DEVICE_LIMIT <= (int)BARE_LAPTOP_MAX_BATTERIES, "battery array bounds");
+    if (events & EVENT_AC) {
+        osd->ac = bare_laptop_ac_read();
+        if (osd->ac != BARE_AC_UNKNOWN)
+            snapshot.adapter = osd->ac == BARE_AC_ONLINE ? ACPI_ADAPTER_ONLINE : ACPI_ADAPTER_OFFLINE;
+    }
+    if (events & EVENT_BATTERY) {
+        osd->battery_count = 0;
+        osd->battery_list_incomplete = bare_event_overflow(EVENT_BATTERY);
+        for (unsigned i = 0; i < ACPI_BATTERY_COUNT; ++i) {
+            uacpi_namespace_node *node = bare_event_node(EVENT_BATTERY, i);
+            if (!node)
+                break;
+            sample_bay(node, &snapshot.battery[i], osd);
+        }
+    }
     return &snapshot;
 }

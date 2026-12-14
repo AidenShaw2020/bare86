@@ -88,7 +88,7 @@ struct PCIDevice {
 
 struct PCIBus {
     int bus_num;
-#if defined(BARE86_BUILD) && UINTPTR_MAX > UINT32_MAX
+#if defined(BARE86_BUILD)
     uint64_t mapping_generation;
 #endif
     PCIDevice *device[256];
@@ -258,7 +258,7 @@ void pci_register_bar(PCIDevice *d, unsigned int bar_num,
     put_le32(&d->config[config_addr], val);
 }
 
-#if defined(BARE86_BUILD) && UINTPTR_MAX > UINT32_MAX
+#if defined(BARE86_BUILD)
 uint64_t bare_pci_mapping_generation(const PCIBus *bus)
 {
     return bus ? bus->mapping_generation : 0;
@@ -304,7 +304,7 @@ static void pci_update_mappings(PCIDevice *d)
     PCIIORegion *r;
     
     cmd = get_le16(&d->config[PCI_COMMAND]);
-#if defined(BARE86_BUILD) && UINTPTR_MAX > UINT32_MAX
+#if defined(BARE86_BUILD)
     ++d->bus->mapping_generation;
 #endif
 

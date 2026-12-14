@@ -744,6 +744,21 @@ static bool target_ready(const BotTarget *target)
            (!transport->generation || target->generation == transport->generation());
 }
 
+/* Called only inside the ESP visitor with a matching diagnostic volume.
+ * Do not change the live guest disk or replay an uncertain write. */
+bool bare_usb_log_sector(uint32_t lba, const uint8_t *input)
+{
+    const BotTarget *t = esp_usb_target;
+    if (!t || !input || t->block_bytes != 512 || t->transport == disk.transport ||
+        t->ufi || t->cbi || lba >= t->size/512 || !target_ready(t))
+        return false;
+    const uint8_t write[10] = {0x2a, 0, lba>>24, lba>>16, lba>>8, lba, 0, 0, 1, 0};
+    const uint8_t sync[10] = {0x35};
+    memcpy(write_block, input, 512);
+    return bot_transfer(t, write, 10, write_block, 512, false, false) == BOT_SUCCESS &&
+           target_ready(t) && bot_transfer(t, sync, 10, NULL, 0, false, false) == BOT_SUCCESS;
+}
+
 static BotTarget images;
 bool bare_usb_images_start(bool high_mmio)
 {

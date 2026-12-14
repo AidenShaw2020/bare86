@@ -41,8 +41,8 @@ typedef struct {
 
 typedef struct {
     uint32_t since;
-    uint8_t child, waiting;
-    bool visited;
+    uint8_t child, waiting, retries;
+    bool visited, probe_failed;
 } Port;
 
 typedef struct {
@@ -316,8 +316,10 @@ static bool configure_hid(Controller *host, unsigned root, unsigned device, bool
             continue;
         }
         if (!configured && control_speed(host, root, device, low, packet, 0x0900,
-                                         configuration, 0, NULL, 0) != 0)
+                                         configuration, 0, NULL, 0) != 0) {
+            port->probe_failed = true;
             return false;
+        }
         configured = true;
         BareUsbMouseLayout mouse = {0};
         const bool report_mode = protocol == MOUSE && hid.report_descriptor &&
@@ -1053,8 +1055,10 @@ static bool configure_input(Controller *host, unsigned root, unsigned device, Po
     unsigned packet, device_class;
     unsigned total = read_configuration(host, root, device, low, desc, sizeof(desc),
                                         &packet, &device_class);
-    if (!total)
+    if (!total) {
+        port->probe_failed = true;
         return false;
+    }
     if (!low && device_class == 9 && depth < HUB_DEPTH)
         return configure_hub(host, root, device, packet, desc[5], depth, &host->hubs[device]);
     return configure_hid(host, root, device, low, packet, port, desc, total, depth);
@@ -1089,7 +1093,8 @@ static bool should_visit(Controller *host, Port *port, uint32_t now)
 {
     if (!port->since)
         port->since = now;
-    if (host->blocked.address || now - port->since < 100000 ||
+    const uint32_t settle_us = port->retries ? 250000u << (port->retries - 1) : 100000u;
+    if (host->blocked.address || now - port->since < settle_us ||
         (port->visited && (!port->waiting || in_use(port->waiting))))
         return false;
     port->visited = true;
@@ -1186,11 +1191,24 @@ static void poll_root(Controller *host, unsigned root, uint32_t now)
     if (!(status & CONNECTED) || !should_visit(host, port, now))
         return;
 
-    if (reset_root(host, root) &&
-        configure_input(host, root, root + 1, port, (in16(reg) & LOW_SPEED) != 0, 0))
+    port->probe_failed = !reset_root(host, root);
+    if (!port->probe_failed &&
+        configure_input(host, root, root + 1, port, (in16(reg) & LOW_SPEED) != 0, 0)) {
         port->child = root + 1;
-    else
-        out16(reg, PORT_CHANGES);
+        port->retries = 0;
+        return;
+    }
+    out16(reg, PORT_CHANGES);
+    /* A device may still be starting when the firmware releases the port.
+     * Retry transient control failures only. Leave unsupported devices,
+     * standby input and roots owned by storage alone. */
+    if (port->probe_failed && !port->waiting && port->retries < 3 &&
+        (in16(reg) & (CONNECTED | CONNECTION_CHANGE)) == CONNECTED) {
+        ++port->retries;
+        port->visited = false;
+        port->since = (uint32_t)bare_time_us();
+        bare_serial("Bare86: retrying UHCI root enumeration\n");
+    }
 }
 
 static void poll_hubs(Controller *host, uint32_t now)
@@ -1253,6 +1271,15 @@ void bare_uhci_poll(void)
     /* The synchronous storage path checks its own controller and port. */
     if (!wanted[KEYBOARD] && !wanted[MOUSE])
         return;
+    /* UHCI posts an interrupt transfer at most once per 1 ms frame.
+     * Sample status up to four times a frame instead of doing port I/O
+     * on every interpreter step. Storage completions are synchronous. */
+    if (bare_timer_fast()) {
+        static uint64_t previous;
+        uint64_t now = bare_time_us();
+        if (now - previous < 250) return;
+        previous = now;
+    }
     for (unsigned i = 0; i < controller_count; ++i)
         poll_controller(&controllers[i]);
 }

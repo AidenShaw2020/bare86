@@ -2,6 +2,8 @@
 #include "laptop_power.h"
 #include <uacpi/uacpi.h>
 #include <uacpi/utilities.h>
+#include "events.h"
+#include <uacpi/acpi.h>
 
 static bool package_integer(uacpi_object_array values, unsigned index, uacpi_u64 *value)
 {
@@ -54,95 +56,44 @@ void bare_laptop_battery_static(uacpi_namespace_node *node, uint32_t info[BARE_B
         info[i] = UINT32_MAX;
 }
 
-static BareBattery read_battery(uacpi_namespace_node *node)
+static bool available(uacpi_namespace_node *node)
 {
-    BareBattery battery = {.percent = BARE_BATTERY_UNKNOWN_PERCENT};
-    uacpi_object *result;
-    if (uacpi_eval_package(node, "_BST", NULL, &result) != UACPI_STATUS_OK)
-        return battery;
-    uacpi_object_array values;
-    uacpi_u64 state, remaining = UINT32_MAX;
-    if (uacpi_object_get_package(result, &values) == UACPI_STATUS_OK) {
-        if (package_integer(values, 0, &state) && state < UINT32_MAX) {
-            battery.state_known = true;
-            battery.discharging = (state & 1) != 0;
-            battery.charging = (state & 2) != 0;
-            battery.critical = (state & 4) != 0;
-        }
-        package_integer(values, 2, &remaining);
-    }
-    uacpi_object_unref(result);
-    if (remaining < UINT32_MAX) {
-        uint32_t info[BARE_BATTERY_INFO_COUNT];
-        bare_laptop_battery_static(node, info);
-        const uint32_t full = info[BARE_BATTERY_INFO_FULL];
-        if (full && full != UINT32_MAX)
-            battery.percent = remaining >= full ? 100 : (uint8_t)((remaining * 100 + full / 2) / full);
-    }
-    return battery;
-}
-
-static uacpi_iteration_decision battery_device(void *user, uacpi_namespace_node *node, uacpi_u32 depth)
-{
-    (void)depth;
-    BareLaptopPower *power = user;
-    uacpi_u64 state;
-    const uacpi_status status = uacpi_eval_integer(node, "_STA", NULL, &state);
-    if (status != UACPI_STATUS_NOT_FOUND && (status != UACPI_STATUS_OK || !(state & 0x10)))
-        return UACPI_ITERATION_DECISION_CONTINUE;
-    if (power->battery_count == BARE_LAPTOP_MAX_BATTERIES) {
-        power->battery_list_incomplete = true;
-        return UACPI_ITERATION_DECISION_BREAK;
-    }
-    power->battery[power->battery_count++] = read_battery(node);
-    return UACPI_ITERATION_DECISION_CONTINUE;
-}
-
-static uacpi_iteration_decision lid_device(void *user, uacpi_namespace_node *node, uacpi_u32 depth)
-{
-    (void)depth;
-    uacpi_u64 state;
-    if (uacpi_eval_integer(node, "_LID", NULL, &state) != UACPI_STATUS_OK)
-        return UACPI_ITERATION_DECISION_CONTINUE;
-    BareLid *sample = user;
-    const BareLid reported = state ? BARE_LID_OPEN : BARE_LID_CLOSED;
-    if (*sample != BARE_LID_UNKNOWN && *sample != reported) {
-        *sample = BARE_LID_UNKNOWN;
-        return UACPI_ITERATION_DECISION_BREAK;
-    }
-    *sample = reported;
-    return UACPI_ITERATION_DECISION_CONTINUE;
-}
-
-static uacpi_iteration_decision ac_device(void *user, uacpi_namespace_node *node, uacpi_u32 depth)
-{
-    (void)depth;
-    uacpi_u64 state;
-    if (uacpi_eval_integer(node, "_PSR", NULL, &state) != UACPI_STATUS_OK || state > 1)
-        return UACPI_ITERATION_DECISION_CONTINUE;
-    ((BareLaptopPower *)user)->ac = state ? BARE_AC_ONLINE : BARE_AC_OFFLINE;
-    return state ? UACPI_ITERATION_DECISION_BREAK : UACPI_ITERATION_DECISION_CONTINUE;
-}
-
-void bare_laptop_power_read(BareLaptopPower *power)
-{
-    *power = (BareLaptopPower){0};
-    uacpi_find_devices("PNP0C0A", battery_device, power);
-    power->lid = bare_laptop_lid_read();
-    uacpi_find_devices("ACPI0003", ac_device, power);
+    uacpi_u32 flags;
+    return uacpi_eval_sta(node, &flags) == UACPI_STATUS_OK &&
+           (flags & (ACPI_STA_RESULT_DEVICE_PRESENT | ACPI_STA_RESULT_DEVICE_FUNCTIONING));
 }
 
 BareLid bare_laptop_lid_read(void)
 {
     BareLid sample = BARE_LID_UNKNOWN;
-    if (uacpi_find_devices("PNP0C0D", lid_device, &sample) != UACPI_STATUS_OK)
-        return BARE_LID_UNKNOWN;
-    return sample;
+    if (bare_event_overflow(EVENT_LID))
+        return sample;
+    for (unsigned i = 0; ; ++i) {
+        uacpi_namespace_node *node = bare_event_node(EVENT_LID, i);
+        if (!node)
+            return sample;
+        uacpi_u64 state;
+        if (!available(node) || uacpi_eval_integer(node, "_LID", NULL, &state) != UACPI_STATUS_OK)
+            continue;
+        BareLid lid = state ? BARE_LID_OPEN : BARE_LID_CLOSED;
+        if (sample != BARE_LID_UNKNOWN && sample != lid)
+            return BARE_LID_UNKNOWN;
+        sample = lid;
+    }
 }
 
 BareAcPower bare_laptop_ac_read(void)
 {
-    BareLaptopPower power = {0};
-    uacpi_find_devices("ACPI0003", ac_device, &power);
-    return power.ac;
+    BareAcPower sample = BARE_AC_UNKNOWN;
+    for (unsigned i = 0; ; ++i) {
+        uacpi_namespace_node *node = bare_event_node(EVENT_AC, i);
+        if (!node)
+            return bare_event_overflow(EVENT_AC) ? BARE_AC_UNKNOWN : sample;
+        uacpi_u64 state;
+        if (!available(node) || uacpi_eval_integer(node, "_PSR", NULL, &state) != UACPI_STATUS_OK || state > 1)
+            continue;
+        if (state)
+            return BARE_AC_ONLINE;
+        sample = BARE_AC_OFFLINE;
+    }
 }

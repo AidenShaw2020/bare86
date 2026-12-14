@@ -342,7 +342,7 @@ static bool probe_devices(bool high_mmio, BareEspDiskVisitor visitor, void *user
     while (bare_pci_next(0x0108, &cursor, &device)) {
         uintptr_t base = bare_nvme_base(device, high_mmio);
         if (!base) {
-            if (report) report("NVMe", 0, 0, 0, NULL, NULL, "controller unavailable");
+            if (report) report("NVMe", 0, 0, 0, NULL, NULL, "controller unavailable", NULL);
             continue;
         }
         active = probe_ctrl;
@@ -353,8 +353,11 @@ static bool probe_devices(bool high_mmio, BareEspDiskVisitor visitor, void *user
         bare_pci_enable_dma(device);
         bool done = false;
         if (initialize()) {
+            char model[41] = {0};
+            if (report && admin_command(6, 0, active->probe_data, 1, 0))
+                bare_disk_model(model, active->probe_data + 24, false);
             uint32_t namespace_ids[1024];
-            if (admin_command(6, 0, active->probe_data, 2, 0)) {
+            if (!active->failed && admin_command(6, 0, active->probe_data, 2, 0)) {
                 memcpy(namespace_ids, active->probe_data, sizeof(namespace_ids));
                 for (unsigned i = 0; i < 1024 && !done; ++i) {
                     const uint32_t nsid = namespace_ids[i];
@@ -362,7 +365,7 @@ static bool probe_devices(bool high_mmio, BareEspDiskVisitor visitor, void *user
                         break;
                     Namespace ns = identify_namespace(nsid);
                     if (active->failed || !ns.bytes || !ns.block_bytes) {
-                        if (report) report("NVMe", nsid, 0, 0, NULL, NULL, "identify failed");
+                        if (report) report("NVMe", nsid, 0, 0, NULL, NULL, "identify failed", NULL);
                         if (active->failed) break;
                         continue;
                     }
@@ -373,13 +376,13 @@ static bool probe_devices(bool high_mmio, BareEspDiskVisitor visitor, void *user
                         .fetch = nvme_esp_fetch,
                     };
                     if (report)
-                        report("NVMe", nsid, ns.bytes, ns.block_bytes, nvme_esp_read, &page, NULL);
+                        report("NVMe", nsid, ns.bytes, ns.block_bytes, nvme_esp_read, &page, NULL, model);
                     else
                         done = visitor(nvme_esp_read, &page, user_ctx);
                     if (active->failed) break;
                 }
-            } else if (report) report("NVMe", 0, 0, 0, NULL, NULL, "namespace scan failed");
-        } else if (report) report("NVMe", 0, 0, 0, NULL, NULL, "initialization failed");
+            } else if (report) report("NVMe", 0, 0, 0, NULL, NULL, "namespace scan failed", NULL);
+        } else if (report) report("NVMe", 0, 0, 0, NULL, NULL, "initialization failed", NULL);
         REG(CC) = 0;
         const bool stopped = ready(false);
         active = NULL;

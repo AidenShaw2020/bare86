@@ -5,7 +5,7 @@
 #include "acpi_power.h"
 #include <stdbool.h>
 
-bool bare_guest_power_discover(void);
-const AcpiPower *bare_guest_power_sample(AcpiAdapter adapter);
+#include "laptop_power.h"
+const AcpiPower *bare_guest_power_sample(BareLaptopPower *osd, unsigned events);
 
 #endif

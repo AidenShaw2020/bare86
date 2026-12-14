@@ -16,7 +16,23 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "efi/build/native-laptop"
-MARKERS = [b"Bare86: PIT time advanced", b"Bare86: runtime ready"]
+MARKERS = [b"Bare86: host time advanced", b"Bare86: runtime ready"]
+
+
+def test_lid_ssdt():
+    """A synthetic ACPI lid (PNP0C0D) with a constant open state."""
+    import struct
+
+    # Device (BTLD) { Name (_HID, "PNP0C0D") Method (_LID) { Return (One) } }
+    hid = b"\x08_HID\x0dPNP0C0D\0"
+    lid = b"\x14\x08_LID\x00\xa4\x01"
+    device = b"BTLD" + hid + lid
+    aml = b"\x5b\x82" + bytes([len(device) + 1]) + device
+    header = struct.pack("<4sIBB6s8sI4sI", b"SSDT", 36 + len(aml), 2, 0,
+                         b"BARE86", b"SCI_TEST", 1, b"BARE", 1)
+    table = bytearray(header + aml)
+    table[9] = (-sum(table)) & 255
+    return table
 
 
 class Monitor:
@@ -218,6 +234,8 @@ def main():
     graphics = parser.add_mutually_exclusive_group()
     graphics.add_argument("--virgl", action="store_true", help="Use QEMU SDL/OpenGL with a secondary VirtIO GPU")
     graphics.add_argument("--virgl-vga", action="store_true", help="Use QEMU SDL/OpenGL with a visible VirtIO VGA")
+    parser.add_argument("--svm-test", action="store_true", help="Require actual nested AMD-V entry in QEMU TCG")
+    parser.add_argument("--acpi-button-test", action="store_true", help="Exercise host SCI and guest PM1 via QMP")
     parser.add_argument("--expect", action="append", default=[],
                         help="Additional required serial text. Repeatable.")
     parser.add_argument("--trace", action="append", default=[],
@@ -301,14 +319,18 @@ def main():
     handoff = b"after ExitBootServices" if args.firmware == "uefi" else b"after BIOS handoff"
     cpu = b"x86-64" if args.arch == "x64" else b"IA-32"
     required = MARKERS + [handoff + b" " + cpu]
-    if payload:
+    if args.svm_test:
+        required += [b"Bare86: AMD-V guest backend active", b"Bare86: AMD-V entered guest firmware"]
+    elif payload:
         required.append(b"Bare86: software CPU backend")
     required.extend(item.encode() for item in args.expect)
 
-    machine = "qemu-system-x86_64.exe" if args.arch == "x64" else "qemu-system-i386.exe"
+    machine = "qemu-system-x86_64.exe" if args.arch == "x64" or args.svm_test else "qemu-system-i386.exe"
     default_cpu = "qemu64" if args.arch == "x64" else (
         "qemu32" if args.firmware == "uefi" else "pentium3"
     )
+    if args.svm_test:
+        default_cpu = "max,svm=on,npt=on"
     command = [
         qemu / machine, "-L", firmware, "-machine", "pc,accel=tcg",
         "-cpu", args.cpu or default_cpu, "-smp", args.smp, "-m", "512M",
@@ -462,6 +484,9 @@ def main():
     if args.ethernet:
         command += ["-netdev", "user,id=isolated,restrict=on",
                     "-device", f"{args.nic_model},id=isolated-nic,netdev=isolated,mac=52:54:00:12:34:56"]
+    if args.acpi_button_test:
+        (temp / "test-lid.aml").write_bytes(test_lid_ssdt())
+        command += ["-acpitable", "file=test-lid.aml"]
     for trace_opt in args.trace:
         command += ["-trace", trace_opt]
 
@@ -496,6 +521,11 @@ def main():
                 time.sleep(2)
                 monitor.call("human-monitor-command", **{"command-line": "sendkey b 100"})
                 wait_serial(vm, log, "ARP recovered OK", args.seconds)
+            elif args.acpi_button_test:
+                for prompt in ("guest waiting for host SCI", "guest cleared first power event"):
+                    wait_serial(vm, log, prompt, args.seconds)
+                    monitor.call("system_powerdown")
+                wait_serial(vm, log, "guest host SCI delivery OK", args.seconds)
             elif args.wait_for:
                 wait_serial(vm, log, args.wait_for, args.seconds)
             elif args.ready_exit:

@@ -45,7 +45,7 @@ struct uacpi_namespace_node;
 /* Power unit and the following eight numeric _BIF fields, or UINT32_MAX. */
 void bare_laptop_battery_static(struct uacpi_namespace_node *node, uint32_t info[BARE_BATTERY_INFO_COUNT]);
 
-/* Read an already initialized host ACPI namespace on its owning thread. */
+/* Copy the last event-driven snapshot. Only the BSP service runs AML. */
 void bare_laptop_power_read(BareLaptopPower *power);
 BareLid bare_laptop_lid_read(void);
 BareAcPower bare_laptop_ac_read(void);

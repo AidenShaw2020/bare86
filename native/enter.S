@@ -29,6 +29,16 @@ _bare_enter:
     pushl %ecx
     call _bare_runtime
 
+.globl _bare_sci_spurious
+_bare_sci_spurious:
+    movb $2, _bare_sci_pending
+    iretl
+
+.globl _bare_sci_irq
+_bare_sci_irq:
+    movb $1, _bare_sci_pending
+    iretl
+
 .globl _bare_fault
 _bare_fault:
 #else
@@ -62,6 +72,16 @@ bare_enter:
     movq %rdx, %cr3
     subq $32, %rsp
     call bare_runtime
+
+.globl bare_sci_spurious
+bare_sci_spurious:
+    movb $2, bare_sci_pending(%rip)
+    iretq
+
+.globl bare_sci_irq
+bare_sci_irq:
+    movb $1, bare_sci_pending(%rip)
+    iretq
 
 .globl bare_svm_timer_irq
 bare_svm_timer_irq:

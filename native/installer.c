@@ -373,7 +373,7 @@ uint16_t install_key(EFI_SYSTEM_TABLE *system)
     }
 }
 
-bool bare_setup_ftp;
+bool bare_setup_ftp, bare_setup_debug;
 extern EFI_STATUS setup_diagnostics(EFI_HANDLE image, EFI_SYSTEM_TABLE *system);
 
 EFI_STATUS bare_install_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
@@ -463,17 +463,18 @@ EFI_STATUS bare_install_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
     }
     for (;;) {
         selected = choose(items, count, installed);
-        if (selected != DIAGNOSTICS && selected != FTP_SETUP) break;
+        if (selected != DIAGNOSTICS && selected != FTP_SETUP && selected != DEBUG_SETUP) break;
         setup_ftp = selected == FTP_SETUP;
-        if (setup_ftp || host_tests((void *)data, items, count)) {
+        if (selected != DIAGNOSTICS || host_tests((void *)data, items, count)) {
             if (setup_ftp) {
                 trace("Bare86 installer: FTP selected\n");
                 message("FTP server", "Starting network services...", 0);
-            } else message("HARDWARE TEST", "Starting the diagnostic PC...", 0);
+            } else message(selected == DEBUG_SETUP ? "DEBUG" : "HARDWARE TEST", "Starting the diagnostic PC...", 0);
             for (unsigned i = 0; i < bundle_count; ++i)
                 bundles[i].file->close(bundles[i].file);
             bs->FreePages(allocation, pages);
             bare_setup_ftp = setup_ftp;
+            bare_setup_debug = selected == DEBUG_SETUP;
             EFI_STATUS ret = setup_diagnostics(image, system);
             message("Diagnostic PC could not start", "Press a key to exit.", 0);
             key();

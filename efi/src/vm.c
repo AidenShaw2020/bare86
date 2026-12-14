@@ -83,7 +83,7 @@ static inline __attribute__((unused)) void wrmsr(uint32_t msr, uint64_t v) {
 static inline void write_cr0(uint64_t v) { __asm__ volatile("mov %0, %%cr0" :: "r"(v)); }
 static inline void write_cr4(uint64_t v) { __asm__ volatile("mov %0, %%cr4" :: "r"(v)); }
 #endif
-static inline uint64_t read_cr3(void) { uint64_t v; __asm__ volatile("mov %%cr3, %0" : "=r"(v)); return v; }
+static inline uint64_t read_cr3(void) { uintptr_t v; __asm__ volatile("mov %%cr3, %0" : "=r"(v)); return v; }
 
 uint64_t vm_read(uint64_t field) { return vmx_vmread(field); }
 
@@ -109,7 +109,7 @@ static uint32_t adjust_ctls(uint32_t want, uint32_t msr) {
 
 typedef struct __attribute__((packed)) {
     uint16_t limit;
-    uint64_t base;
+    uintptr_t base;
 } dtr_t;
 
 static uint64_t host_gdt[64] __attribute__((aligned(16)));
@@ -136,7 +136,7 @@ static bool host_gdt_prepare(void) {
     host_gdt[n + 1] = base >> 32;
     host_tr_sel = (uint16_t)(n * 8);
     host_tss[102] = sizeof(host_tss);
-    vmx_host_gdtr = (dtr_t){(uint16_t)((n + 2) * 8 - 1), (uint64_t)host_gdt};
+    vmx_host_gdtr = (dtr_t){(uint16_t)((n + 2) * 8 - 1), (uintptr_t)host_gdt};
     return true;
 }
 
@@ -222,6 +222,10 @@ static bool ept_build(vm_t *vm) {
         uint64_t gpa = p * 4096;
         if (gpa >= 0xA0000 && gpa < 0xC0000) continue;  // VGA window: trapped
         ept_pt_low[p] = ((uint64_t)vm->ram + gpa) | EPT_RWX | EPT_WB;
+#ifdef BARE86_BUILD
+        if (gpa >= 0xf0000 && gpa < 0x100000)
+            ept_pt_low[p] &= ~(uint64_t)EPT_W;
+#endif
     }
     for (uint64_t gpa = 0x200000; gpa < vm->ram_size;) {
         uint64_t hpa = (uintptr_t)vm->ram + gpa;
@@ -365,8 +369,13 @@ static void vmcs_host_state(void) {
     vm_write(VMCS_HOST_CR0, read_cr0());
     vm_write(VMCS_HOST_CR3, read_cr3());
     vm_write(VMCS_HOST_CR4, read_cr4());
+#if UINTPTR_MAX == UINT32_MAX
+    vm_write(VMCS_HOST_FS_BASE, 0);
+    vm_write(VMCS_HOST_GS_BASE, 0);
+#else
     vm_write(VMCS_HOST_FS_BASE, rdmsr(MSR_FS_BASE));
     vm_write(VMCS_HOST_GS_BASE, rdmsr(MSR_GS_BASE));
+#endif
     vm_write(VMCS_HOST_TR_BASE, (uint64_t)host_tss);
     dtr_t idtr;
     __asm__ volatile("sidt %0" : "=m"(idtr));
@@ -485,7 +494,12 @@ const char *vm_create(vm_t *vm, void *ram, uint64_t ram_size) {
     memset(vm, 0, sizeof(*vm));
 #ifdef BARE86_BUILD
     if (!ram || ((uintptr_t)ram & 4095) || ram_size < 0x100000 || (ram_size & 4095) ||
-        ram_size > 0xffff0000ULL || (uintptr_t)ram >= EPT_ADDR + 4096 ||
+        ram_size > 0xffff0000ULL ||
+#if UINTPTR_MAX > UINT32_MAX
+        (uintptr_t)ram >= EPT_ADDR + 4096 ||
+#else
+        ram_size > UINT64_C(0x100000000) - (uintptr_t)ram ||
+#endif
         ram_size > (EPT_ADDR + 4096) - (uintptr_t)ram)
         return native_vm_create_failed(vm, "invalid guest RAM span");
     vm->ram = ram;
@@ -553,10 +567,10 @@ void vm_x87_store_commit(const WyseFxState *next) {
 bool vm_run(vm_t *vm) {
     // the guest's x87/SSE state lives in the hardware registers while it runs
     __asm__ volatile("cli");
-    __asm__ volatile("fxsave64 %0" : "=m"(host_fx));
-    __asm__ volatile("fxrstor64 %0" :: "m"(guest_fx));
+    __asm__ volatile(WYSE_FXSAVE "%0" : "=m"(host_fx));
+    __asm__ volatile(WYSE_FXRSTOR "%0" :: "m"(guest_fx));
 #ifdef BARE86_BUILD
-    uint64_t host_cr2, guest_cr2 = vm->cr2;
+    uintptr_t host_cr2, guest_cr2 = vm->cr2;
     __asm__ volatile("mov %%cr2, %0" : "=r"(host_cr2));
     __asm__ volatile("mov %0, %%cr2" :: "r"(guest_cr2) : "memory");
 #endif
@@ -566,8 +580,8 @@ bool vm_run(vm_t *vm) {
     __asm__ volatile("mov %0, %%cr2" :: "r"(host_cr2) : "memory");
     vm->cr2 = (uint32_t)guest_cr2;
 #endif
-    __asm__ volatile("fxsave64 %0" : "=m"(guest_fx));
-    __asm__ volatile("fxrstor64 %0" :: "m"(host_fx));
+    __asm__ volatile(WYSE_FXSAVE "%0" : "=m"(guest_fx));
+    __asm__ volatile(WYSE_FXRSTOR "%0" :: "m"(host_fx));
 #ifndef BARE86_BUILD
     __asm__ volatile("sti");
 #endif
@@ -612,8 +626,14 @@ bool bare_vmx_reset_guest(vm_t *vm)
 void bare_vmx_bind_pc_cpu(vm_t *vm, CPUI386 *cpu)
 {
     vm->pc_cpu = cpu;
-    if (cpu)
+    if (cpu) {
         vm->cpu_gen = cpu->gen;
+        /* Defer ROM writes to the same PAM-aware path as the interpreter. */
+        for (unsigned off = 0; off < cpu->vga_rom_size && off < 0x30000; off += 4096)
+            ept_pt_low[(0xc0000 + off) >> 12] &= ~(uint64_t)EPT_W;
+        if (!ept_flush())
+            vm->blocked = true;
+    }
 }
 
 static bool vmx_sync_a20(vm_t *vm)
@@ -869,7 +889,7 @@ static bool vmx_step_device(vm_t *vm)
     return true;
 }
 
-static bool vmx_is_vga_access(const vm_t *vm)
+static bool vmx_is_device_access(const vm_t *vm)
 {
     enum { EPT_FETCH = 1u << 2, EPT_GLA_VALID = 1u << 7, EPT_FINAL_ADDRESS = 1u << 8 };
     if ((vm->exit_qual & (EPT_FETCH | EPT_GLA_VALID | EPT_FINAL_ADDRESS)) !=
@@ -878,7 +898,10 @@ static bool vmx_is_vga_access(const vm_t *vm)
     uint64_t gpa = vm->exit_gpa;
     if (!vm->a20_enabled && gpa < vm->ram_size)
         gpa &= ~(UINT64_C(1) << 20);
-    return gpa >= 0xa0000 && gpa < 0xc0000;
+    if (gpa >= 0xa0000 && gpa < 0xc0000)
+        return true;
+    return (vm->exit_qual & 2) && gpa >= 0xc0000 && gpa < 0x100000 &&
+           !(ept_pt_low[gpa >> 12] & EPT_W);
 }
 
 static BareVmxSliceResult vmx_slice_failed(vm_t *vm) {
@@ -949,7 +972,7 @@ BareVmxSliceResult bare_vmx_run_slice(vm_t *vm, const PC *pc, uint32_t timer_tic
                 return vmx_slice_failed(vm);
             break;
         case EXIT_EPT_VIOLATION:
-            if (!vmx_is_vga_access(vm) || !vmx_step_device(vm))
+            if (!vmx_is_device_access(vm) || !vmx_step_device(vm))
                 return BARE_VMX_SLICE_EXIT_PENDING;
             stepped_device = true;
             if (!vmx_sync_a20(vm))

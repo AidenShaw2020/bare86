@@ -7,6 +7,8 @@
 
 /* Load the host AML namespace on the bootstrap CPU before installing handlers. */
 bool bare_laptop_acpi_load(const BareBoot *boot);
+uint32_t bare_laptop_ec_events(void);
+bool bare_laptop_ec_dispatch(uint32_t bit);
 unsigned bare_laptop_acpi_register_ec(const BareBoot *boot);
 
 /* Dim the firmware-described internal LCD and restore its previous brightness. */

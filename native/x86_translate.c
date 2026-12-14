@@ -322,7 +322,48 @@ static void compile(Block *block, uint8_t *out, const uint8_t *source, unsigned 
                 break;
             unsigned reg = (source[pos + 1] >> 3) & 7, rm = source[pos + 1] & 7;
             length = 2;
-            if (opcode == ALU_BYTE || opcode == ALU_IMM || opcode == ALU_IMM8) {
+            if (!code16 && opcode == 0xf7 && reg == 3) {
+                /* NEG r32. The only memory operand refers to the register file. */
+                *out++ = 0xf7;
+                *out++ = 0x59;
+                *out++ = rm * 4;
+                block->flag_mask = STATUS_FLAGS;
+            } else if (!code16 && (opcode == 0xd1 || opcode == 0xc1 || opcode == 0x69 || opcode == 0x6b)) {
+                /* Shift and multiply leave some flags undefined. Fuse only
+                 * with a following arithmetic or logical op that defines the
+                 * live status flags. AF stays unspecified for logical ops. */
+                bool shift = opcode == 0xd1 || opcode == 0xc1;
+                if (shift && (reg != 4 && reg != 5 && reg != 7))
+                    break;
+                unsigned immediate = opcode == 0xd1 ? 0 : opcode == 0x69 ? 4 : 1;
+                length += immediate;
+                if (length + 2 > bytes - pos)
+                    break;
+                const uint8_t *next = source + pos + length;
+                unsigned group = (next[1] >> 3) & 7;
+                unsigned following = next[0] == ALU_IMM ? 6 : next[0] == ALU_IMM8 ? 3 : 2;
+                if (next[1] < 0xc0 || length + following > bytes - pos ||
+                    (following == 2 ? (bare_x86_block_start[next[0]] != BARE_X86_BLOCK_MODRM ||
+                                       !register_flags(next[0] & ~2u)) :
+                                      (group == 2 || group == 3)))
+                    break;
+                if (shift) {
+                    *out++ = opcode;
+                    *out++ = 0x41 | (reg << 3);
+                    *out++ = rm * 4;
+                } else {
+                    *out++ = opcode;
+                    *out++ = 0x41;  /* imul eax, [cx + source], immediate */
+                    *out++ = rm * 4;
+                }
+                memcpy(out, source + pos + 2, immediate);
+                out += immediate;
+                if (!shift) {
+                    *out++ = 0x89;
+                    *out++ = 0x41;
+                    *out++ = reg * 4;
+                }
+            } else if (opcode == ALU_BYTE || opcode == ALU_IMM || opcode == ALU_IMM8) {
                 static const uint8_t alu_group[8] = {ADD, OR, 0, 0, AND, SUB, XOR, CMP};
                 bool byte = opcode == ALU_BYTE;
                 unsigned width = opcode == ALU_IMM ? (code16 ? 2 : 4) : 1;

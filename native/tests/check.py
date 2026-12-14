@@ -125,14 +125,15 @@ def check_voodoo_scanout(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fixture",
-                        choices=("acpi", "rtc", "fpu_rounding", "fpu_i64", "nt5_cpu", "ata_dma", "chs255", "optical", "speaker", "sb16", "ethernet", "storage", "overlay_capacity", "vbe", "edid",
-                                 "usb_keyboard", "usb_mouse", "ps2_wheel", "usb_hotplug", "voodoo2", "render_rect", "x86_translate", "x86_byte", "x86_ram_mov", "x86_ram_rmw"))
+                        choices=("acpi", "acpi_events", "acpi_timer", "rtc", "fpu_rounding", "fpu_i64", "nt5_cpu", "ata_dma", "chs255", "optical", "speaker", "sb16", "ethernet", "storage", "overlay_capacity", "vbe", "edid",
+                                 "usb_keyboard", "usb_mouse", "ps2_wheel", "usb_hotplug", "voodoo2", "render_rect", "x86_translate", "x86_byte", "x86_ram_mov", "x86_ram_rmw", "x86_strings", "x86_native", "x86_segments"))
     parser.add_argument("firmware", choices=("bios", "uefi"))
     parser.add_argument("arch", choices=("ia32", "x64"))
     parser.add_argument("work", type=Path)
     parser.add_argument("--llvm", type=Path, default=Path("C:/Program Files/LLVM/bin"))
     parser.add_argument("--qemu", type=Path, default=Path("C:/Program Files/qemu"))
     parser.add_argument("--seconds", type=float, help="QEMU test deadline or recording duration")
+    parser.add_argument("--svm-test", action="store_true")
     parser.add_argument("--cpu")
     parser.add_argument("--no-edid", action="store_true")
     parser.add_argument("--wgpu-memory-mib", type=int, choices=(1, 32, 64, 128),
@@ -313,6 +314,11 @@ def main():
     extra = []
     if args.fixture == "acpi":
         extra = ["--expect", "guest ACPI tables and PM I/O OK"]
+    elif args.fixture == "acpi_timer":
+        extra = ["--wait-for", "guest PM timer wake OK", "--expect", "guest PM timer wake OK"]
+    elif args.fixture == "acpi_events":
+        extra = ["--acpi-button-test", "--expect", "Bare86: ACPI SCI events armed",
+                 "--expect", "guest host SCI delivery OK"]
     elif args.fixture == "fpu_rounding":
         extra = ["--wait-for", "guest x87 integral rounding ", "--expect", "guest x87 integral rounding OK"]
     elif args.fixture == "fpu_i64":
@@ -326,6 +332,13 @@ def main():
         if args.x86_translate:
             extra += ["--expect", "Bare86: translated 16-bit guest x86 block executed",
                       "--expect", "Bare86: translated 32-bit guest x86 block executed"]
+    elif args.fixture == "x86_native":
+        extra = ["--wait-for", "guest native ALU ", "--expect", "guest native ALU OK",
+                 "--expect", "Bare86: translated 32-bit guest x86 block executed"]
+    elif args.fixture == "x86_strings":
+        extra = ["--wait-for", "REP strings ", "--expect", "REP strings OK"]
+    elif args.fixture == "x86_segments":
+        extra = ["--wait-for", "Segment test ", "--expect", "Segment test OK"]
     elif args.fixture == "x86_ram_mov":
         extra = ["--wait-for", "MOV test ", "--expect", "MOV test OK"]
         if args.x86_translate:
@@ -508,6 +521,8 @@ def main():
         extra += ["--expect", f"Bare86: UHCI USB disk{disk_path} ready"]
     if args.uhci_model:
         extra += ["--uhci-model", args.uhci_model, "--expect", "Bare86: UHCI frame schedule ready"]
+    if args.svm_test:
+        extra.append("--svm-test")
     if args.cpu:
         extra += ["--cpu", args.cpu]
     if args.smp:

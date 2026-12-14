@@ -2211,7 +2211,7 @@ peek8_miss(CPUI386 *cpu, u8 *val)
  * became 63.6 million, and host instructions per guest instruction rose by a
  * third.  The gate is not a leftover from the small board; it is superseded.
  */
-#if FAST_FETCH
+#if FAST_FETCH || (defined(BARE86_BUILD) && UINTPTR_MAX == UINT32_MAX)
 static inline __attribute__((always_inline))
 bool peek8(CPUI386 *cpu, u8 *val)
 {
@@ -2256,7 +2256,11 @@ bool jit_phys_of(CPUI386 *cpu, uint32_t off, uint32_t *phys)
 }
 #endif
 
+#if defined(BARE86_BUILD) && UINTPTR_MAX == UINT32_MAX
+static inline __attribute__((always_inline)) bool IRAM_ATTR fetch8(CPUI386 *cpu, u8 *val)
+#else
 static bool IRAM_ATTR fetch8(CPUI386 *cpu, u8 *val)
+#endif
 {
 	TRY(peek8(cpu, val));
 	cpu->next_ip++;
@@ -2504,6 +2508,28 @@ static bool read_desc(CPUI386 *cpu, int sel, uword *w1, uword *w2)
 		dolog("read_desc: sel %04x base %x limit %x off %x\n", sel, base, limit, off);
 		THROW(EX_GP, sel & ~0x3);
 	}
+#if defined(BARE86_BUILD) && !REMOTE_MEM
+	/* A protected-mode segment reload must see any descriptor edits,
+	 * including changes made through aliases. Read both halves together
+	 * only from one already translated, ordinary RAM page. */
+	uword linear = base + off;
+	if (w1 && (linear & 4095u) <= 4088u) {
+		uword phys = linear & guest_a20_mask(cpu);
+		if (cpu->cr0 & CR0_PG) {
+			struct tlb_entry *entry = lookup_page(cpu, linear, 1, 8, 0);
+			if (!entry)
+				goto walk_descriptor;
+			phys = linear ^ entry->xaddr;
+		}
+		if (!in_iomem(phys) && cpu->phys_mem_size >= 8 &&
+		    phys <= (uword)cpu->phys_mem_size - 8) {
+			__builtin_memcpy(w1, cpu->phys_mem + phys, 4);
+			__builtin_memcpy(w2, cpu->phys_mem + phys + 4, 4);
+			return true;
+		}
+	}
+walk_descriptor:
+#endif
 	if (w1) {
 		TRY(translate_laddr(cpu, &meml, 1, base + off, 4, 0));
 		*w1 = load32(cpu, &meml);
@@ -2539,11 +2565,11 @@ static void seg_set_bounds(CPUI386 *cpu, int seg)
 	}
 }
 
-#if defined(WYSE_BUILD) || (defined(BARE86_BUILD) && UINTPTR_MAX > UINT32_MAX)
+#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
 static u8 wyse_real_loaded;
 #endif
 
-static bool set_seg(CPUI386 *cpu, int seg, int sel)
+static inline __attribute__((always_inline)) bool set_seg_impl(CPUI386 *cpu, int seg, int sel)
 {
 	if (seg == SEG_CS) {
 		/* The stack is read straight out of physical memory: every guest
@@ -2562,7 +2588,7 @@ static bool set_seg(CPUI386 *cpu, int seg, int sel)
 		cpu->seg[seg].base = sel << 4;
 		cpu->seg[seg].limit = 0xffff;
 		cpu->seg[seg].flags = 0; // D_BIT is not set
-#if defined(WYSE_BUILD) || (defined(BARE86_BUILD) && UINTPTR_MAX > UINT32_MAX)
+#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
 		if (!(cpu->cr0 & 1) && seg < SEG_LDT)
 			wyse_real_loaded |= 1u << seg;
 #endif
@@ -2643,6 +2669,11 @@ static bool set_seg(CPUI386 *cpu, int seg, int sel)
 		cpu->sp_mask = cpu->seg[SEG_SS].flags & SEG_B_BIT ? 0xffffffff : 0xffff;
 	}
 	return true;
+}
+
+static bool set_seg(CPUI386 *cpu, int seg, int sel)
+{
+	return set_seg_impl(cpu, seg, sel);
 }
 
 void seg_note_cleared(CPUI386 *cpu, int seg);
@@ -3208,8 +3239,35 @@ static inline void note_direct_rmw(CPUI386 *cpu, uword phys, unsigned size)
 		INST(&meml, reg, laddr16, saddr16, lseg, 0) \
 	}
 
+#if defined(BARE86_BUILD) && !REMOTE_MEM
+/* MOV ES,[BP+disp8] loads a selector from a 16-bit stack frame.
+ * Specialize set_seg for ES but keep all descriptor reads and faults. */
+static __attribute__((noinline)) bool bare_stack_es(CPUI386 *cpu)
+{
+	u8 disp;
+	TRY(fetch8(cpu, &disp));
+	uword addr = (u16)(REGi(5) + (s8)disp);
+	uword value;
+	if (!read_cached_ram(cpu, SEG_SS, addr, 2, &value)) {
+		OptAddr mem;
+		TRY(translate16(cpu, &mem, 1, SEG_SS, addr));
+		value = load16(cpu, &mem);
+	}
+	return set_seg_impl(cpu, SEG_ES, value);
+}
+#define BARE_STACK_ES() \
+	if (modrm == 0x46 && adsz16 && curr_seg < 0 && bare_x86_direct_mov_enabled && \
+	    !(cpu->flags & (TF | RF)) && !(cpu->dr[7] & 0xff)) { \
+		TRY(bare_stack_es(cpu)); \
+		ebreak; \
+	}
+#else
+#define BARE_STACK_ES()
+#endif
+
 #define SwEw(rwm, INST) \
 	TRY(fetch8(cpu, &modrm)); \
+	BARE_STACK_ES() \
 	int reg = (modrm >> 3) & 7; \
 	int mod = modrm >> 6; \
 	int rm = modrm & 7; \
@@ -4240,7 +4298,7 @@ static bool call_isr(CPUI386 *cpu, int no, bool pusherr, int ext);
  * elements already completed. Zero means the decoder may finish the REP. */
 static inline uword device_repeat_floor(const CPUI386 *cpu, uword count)
 {
-#if defined(BARE86_BUILD) && UINTPTR_MAX > UINT32_MAX
+#if defined(BARE86_BUILD)
 	if (cpu->device_repeat_limit && count > cpu->device_repeat_limit)
 		return count - cpu->device_repeat_limit;
 #else
@@ -4340,6 +4398,27 @@ static inline uword device_repeat_floor(const CPUI386 *cpu, uword count)
 		else { STRING_COMPARE_REPEAT(BIT, 32, lddi) } \
 	}
 
+/* Each span has already passed the normal read/write translations and
+ * the caller clips both operands to the current page. Leave overlapping
+ * strings to the element loop: forward REP MOVS can propagate a pattern. */
+#if defined(BARE86_BUILD) && !defined(TINY386_JIT) && !defined(CPU_STACK_WATCH) && !REMOTE_MEM
+static inline bool bare_copy_string(CPUI386 *cpu, uword src, uword dst, uword bytes)
+{
+	if (bytes < 32 || (src | 4095u) >= cpu->phys_mem_size ||
+	    (dst | 4095u) >= cpu->phys_mem_size ||
+	    in_iomem(src) || in_iomem(dst) || in_rom(dst) ||
+	    overlaps_vga_rom(cpu, dst, bytes) ||
+	    (src < dst ? dst - src : src - dst) < bytes)
+		return false;
+	if ((dst >> 12) == (cpu->prefetch_pbase >> 12))
+		cpu_prefetch_invalidate(cpu);
+	memcpy(cpu->phys_mem + dst, cpu->phys_mem + src, bytes);
+	return true;
+}
+#else
+#define bare_copy_string(cpu, src, dst, bytes) false
+#endif
+
 #define MOVS_helper2(BIT, ABIT) \
 	OptAddr memls, memld; \
 	uword cx = lreg ## ABIT(1); \
@@ -4382,10 +4461,13 @@ static inline uword device_repeat_floor(const CPUI386 *cpu, uword count)
 				continue; \
 			} \
 		} \
-		for (uword i = 0; i <= count - 1; i++) { \
-			store ## BIT(cpu, &memld, load ## BIT(cpu, &memls)); \
-			memld.addr1 += dir; \
-			memls.addr1 += dir; \
+		if (!(dir > 0 && memls.res == ADDR_OK1 && memld.res == ADDR_OK1 && \
+		      bare_copy_string(cpu, memls.addr1, memld.addr1, count * (BIT / 8)))) { \
+			for (uword i = 0; i <= count - 1; i++) { \
+				store ## BIT(cpu, &memld, load ## BIT(cpu, &memls)); \
+				memld.addr1 += dir; \
+				memls.addr1 += dir; \
+			} \
 		} \
 		sreg ## ABIT(6, lreg ## ABIT(6) + count * dir); \
 		sreg ## ABIT(7, lreg ## ABIT(7) + count * dir); \
@@ -5753,7 +5835,7 @@ int i386_hot_report(char *out, int len)
 }
 #endif
 
-#if defined(WYSE_BUILD) || (defined(BARE86_BUILD) && UINTPTR_MAX > UINT32_MAX)
+#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
 /*
  * Should the interpreter hand the guest back to VT-x before this instruction?
  *
@@ -5766,7 +5848,7 @@ int i386_hot_report(char *out, int len)
  */
 static bool wyse_peek(CPUI386 *cpu, uword ip, u8 *b)
 {
-#if defined(BARE86_BUILD) && UINTPTR_MAX > UINT32_MAX
+#if defined(BARE86_BUILD)
 	/* Most bytes inspected in a device burst are in an already
 	 * translated code page. Misses still use the ordinary walk. */
 	if ((cpu->cr0 & CR0_PG) && segment_contains(cpu, SEG_CS, ip, 1)) {
@@ -5839,7 +5921,7 @@ static bool wyse_burst_stop(CPUI386 *cpu)
 	return native_instruction_required(cpu);
 }
 
-#if defined(BARE86_BUILD) && UINTPTR_MAX > UINT32_MAX
+#if defined(BARE86_BUILD)
 unsigned cpui386_step_device(CPUI386 *cpu, bool burst, unsigned repeat_limit)
 {
 	if ((cpu->flags & (TF | RF)) || native_instruction_required(cpu))
@@ -6316,6 +6398,43 @@ static unsigned bare_vga_copy_loop(CPUI386 *cpu, unsigned budget)
 }
 #endif
 
+#if defined(BARE86_BUILD) && !REMOTE_MEM
+/* Opportunistically run consecutive register operations from an already
+ * translated instruction page. No page walk, speculative MMIO, unchecked
+ * guest branches or guest data pointers are allowed here. */
+static __attribute__((noinline)) unsigned bare_register_run(CPUI386 *cpu, unsigned budget)
+{
+    const uword ip = cpu->ip;
+    const uword linear = cpu->seg[SEG_CS].base + ip;
+    if (cpu->a20_mask != UINT32_MAX || (cpu->flags & (TF | RF | VM)) ||
+        (cpu->dr[7] & 0xff) || cpu->burst_quiet_max || cpu->device_repeat_limit ||
+        cpu->ifetch.laddr == UINT32_MAX || (linear ^ cpu->ifetch.laddr) >= 4096 ||
+        ip < cpu->seg[SEG_CS].lo)
+        return 0;
+    uword end = cpu->seg[SEG_CS].hi;
+    if (cpu->code16 && end > 65535)
+        end = 65535;
+    if (ip > end || end - ip < 5)
+        return 0;
+    const uword phys = cpu->ifetch.xaddr ^ linear;
+    if ((phys | 4095u) >= cpu->phys_mem_size || in_iomem(phys))
+        return 0;
+    unsigned bytes = 4096 - (phys & 4095);
+    if (bytes > 32) bytes = 32;
+    if (bytes - 1 > end - ip) bytes = end - ip + 1;
+    if (bytes < 6)
+        return 0;
+    const uint8_t *code = cpu->phys_mem + phys;
+    if ((code[0] != 0x89 && code[0] != 0x8b) || code[1] < 0xc0)
+        return 0;
+    cpu->next_ip = ip;
+    unsigned done = bare_x86_translate(cpu, code, phys, bytes, budget);
+    if (!done)
+        cpu->next_ip = ip + 1;
+    return done;
+}
+#endif
+
 static bool IRAM_ATTR_CPU_EXEC1 cpu_exec1(CPUI386 *cpu, int stepcount)
 {
 #ifndef I386_OPT2
@@ -6351,7 +6470,7 @@ static bool IRAM_ATTR_CPU_EXEC1 cpu_exec1(CPUI386 *cpu, int stepcount)
 	if (cpu->burst > 0 && wyse_burst_stop(cpu))
 		return true;
 	cpu->burst++;
-#elif defined(BARE86_BUILD) && UINTPTR_MAX > UINT32_MAX
+#elif defined(BARE86_BUILD)
 	if (unlikely(cpu->burst_quiet_max)) {
 		if (cpu->burst > 0 && ((cpu->flags & (TF | RF)) || wyse_burst_stop(cpu)))
 			return true;
@@ -6429,8 +6548,32 @@ static bool IRAM_ATTR_CPU_EXEC1 cpu_exec1(CPUI386 *cpu, int stepcount)
 	}
 #endif
 	TRY(fetch8(cpu, &b1));
+#if defined(BARE86_BUILD) && !REMOTE_MEM
+	if ((b1 & 0xfd) == 0x89 && stepcount >= 2 && !bare_x86_translate_enabled &&
+	    ((cpu->seg[SEG_CS].base + cpu->ip) & 31u) <= 29 &&
+	    cpu->prefetch_base != UINT32_MAX &&
+	    cpu->prefetch[(cpu->seg[SEG_CS].base + cpu->ip + 1) & 31u] >= 0xc0 &&
+	    ((cpu->prefetch[(cpu->seg[SEG_CS].base + cpu->ip + 2) & 31u] & 0xef) == 0xc1)) {
+		unsigned done = bare_register_run(cpu, (unsigned)stepcount + 1);
+		if (done) {
+			cpu->cycle += done;
+			stepcount -= (int)done - 1;
+			continue;
+		}
+	}
+#endif
 #ifdef BARE86_BUILD
 	if (!code16 && stepcount >= 9 && (b1 == 0x85 || b1 == 0x8a || b1 == 0x0f || b1 == 0x8b || b1 == 0x66 || b1 == 0xc1) && cpu->a20_mask == UINT32_MAX) {
+		/* Reject unrelated register, byte-copy and MOVZX operations before
+		 * doing the more expensive pattern and memory checks. */
+		static const uint8_t second[256] = {
+			[0x85]=0xd2, [0x8a]=0x4c, [0x0f]=0xb7,
+			[0x8b]=0x55, [0x66]=0x8b, [0xc1]=0xee
+		};
+		unsigned off = (cpu->seg[SEG_CS].base + cpu->ip) - cpu->prefetch_base;
+		if (off < 31 && (cpu->prefetch[off+1] != second[b1] ||
+		    (b1 == 0x0f && off < 30 && cpu->prefetch[off+2] != 0x10)))
+			goto normal_decode;
 		unsigned budget = (unsigned)stepcount + 1;
 		unsigned done;
 		if (b1 == 0x85)
@@ -6448,13 +6591,12 @@ static bool IRAM_ATTR_CPU_EXEC1 cpu_exec1(CPUI386 *cpu, int stepcount)
 		if (done) {
 			cpu->cycle += done;
 			stepcount -= (int)done - 1;
-#if UINTPTR_MAX > UINT32_MAX
 			if (cpu->burst_quiet_max)
 				cpu->burst += (int)done - 1;
-#endif
 			continue;
 		}
 	}
+normal_decode:
 	if (bare_x86_profile_enabled && !--bare_x86_profile_countdown)
 		bare_x86_profile_opcode(cpu, b1);
 #endif
@@ -8282,7 +8424,7 @@ uword cpu_getflags(CPUI386 *cpu)
 
 void cpui386_reset(CPUI386 *cpu)
 {
-#if defined(BARE86_BUILD) && UINTPTR_MAX > UINT32_MAX
+#if defined(BARE86_BUILD)
 	cpu->device_repeat_limit = 0;
 #endif
 	for (int i = 0; i < 8; i++) {
@@ -8661,7 +8803,7 @@ void cpu_set_int2f_handler(CPUI386 *cpu, int2f_handler_t handler, void *opaque)
 	cpu->int2f_opaque  = opaque;
 }
 
-#if defined(WYSE_BUILD) || (defined(BARE86_BUILD) && UINTPTR_MAX > UINT32_MAX)
+#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
 /*
  * State exchange with VT-x (Wyse port).
  *
@@ -8726,7 +8868,7 @@ void cpui386_import_state(CPUI386 *cpu, const WyseCpuState *s)
 	tlb_clear(cpu);
 }
 
-#if defined(WYSE_BUILD) || (defined(BARE86_BUILD) && UINTPTR_MAX > UINT32_MAX)
+#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
 bool cpui386_deliver(CPUI386 *cpu, int no, bool pusherr, uint32_t err, int ext)
 {
 	cpu->ip = cpu->next_ip;

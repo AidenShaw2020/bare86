@@ -6,7 +6,7 @@
 
 enum {
     PIT_COUNTER2 = 0x42, PIT_COMMAND = 0x43, PIT_GATE = 0x61,
-    PIT_US_Q16 = 54925, PIT_CALIBRATION_TICKS = 20000,
+    PIT_US_Q16 = 54925,
     PM_HZ = 3579545, PM_CHECK_US = 10000, PM_CHECK_CALLS = 262144,
     PM_MAX_SKEW_US = 2000, PM_BAD_SAMPLES = 3,
     PM_MAX_SAMPLE_US = 1500000, PM_MAX_RECOVERABLE_US = 2000000,
@@ -21,6 +21,8 @@ static uint64_t pit_us;
 static uint16_t pm_port;
 static uint32_t pm_mask, pm_previous, pm_fraction;
 static uint64_t pm_us;
+static bool pm_qualified;
+static unsigned pm_stalled;
 static uint32_t tsc_us_q24;
 static uint64_t tsc_start, tsc_previous, tsc_limit, tsc_start_us, clock_us;
 static unsigned tsc_samples, pm_bad_samples;
@@ -98,42 +100,43 @@ static void try_tsc(const BareBoot *boot)
         return;
     }
 
+    pm_qualified = false;
     pm_port = acpi_pm_port(boot);
     if (!pm_port) {
         bare_serial("Bare86: ACPI PM timer unavailable\n");
         return;
     }
 
-    pit_advance(pit_count());
-    const uint64_t pit_before = pit_us;
+    /* PIT channel 2 can occasionally count backwards across a latched
+     * read. Its unsigned delta then looks like nearly 55 ms even within
+     * a single millisecond. Never use that delta to calibrate the CPU. */
     const uint32_t pm_first = pm_count();
     const uint64_t first = read_tsc();
-    const uint16_t initial_pit = pit_previous;
-    uint16_t now = initial_pit;
-    uint16_t elapsed = 0;
-    for (unsigned i = 0; i < 400000 && elapsed < PIT_CALIBRATION_TICKS; ++i) {
-        now = pit_count();
-        elapsed = (uint16_t)(initial_pit - now);
+    uint32_t pm_ticks = 0, samples = 0;
+    for (unsigned i = 0; i < 400000 && pm_ticks < PM_HZ / 60; ++i) {
+        const uint32_t delta = (pm_count() - pm_first) & pm_mask;
+        if (delta < pm_ticks || delta >= PM_HZ / 10)
+            break;
+        if (delta != pm_ticks) ++samples;
+        pm_ticks = delta;
     }
     const uint64_t last = read_tsc();
+    pit_previous = pit_count();
+    pit_fraction = 0;
     pm_previous = pm_count();
-    const uint32_t pm_ticks = (pm_previous - pm_first) & pm_mask;
-    const uint64_t ticks = last - first;
-    pit_advance(now);
-    const uint64_t duration = pit_us - pit_before;
-    if (elapsed < PIT_CALIBRATION_TICKS || elapsed >= PIT_CALIBRATION_TICKS * 2) {
+    pm_fraction = pm_stalled = 0;
+    pm_qualified = samples >= 16 && pm_ticks >= PM_HZ / 60;
+    if (!pm_qualified) {
         startup_tsc_failed = true;
-        bare_serial("Bare86: PIT calibration interval out of range\n");
+        bare_serial("Bare86: ACPI PM calibration interval out of range\n");
         return;
     }
+    const uint64_t duration = (uint64_t)pm_ticks * 1000000 / PM_HZ;
+    pit_us += duration;
+    const uint64_t ticks = last - first;
     if (last <= first || ticks < duration * 100 || ticks > duration * 12000) {
         startup_tsc_failed = true;
         bare_serial("Bare86: TSC calibration rate out of range\n");
-        return;
-    }
-    if (pm_ticks < PM_HZ / 200 || pm_ticks > PM_HZ / 10) {
-        startup_tsc_failed = true;
-        bare_serial("Bare86: ACPI PM calibration interval out of range\n");
         return;
     }
 
@@ -177,16 +180,21 @@ void bare_timer_after_s3(void)
     shared_skew_ticks = 0;
     pit_fraction = 0;
     start_pit();
+    pm_qualified = false;
     bare_serial("Bare86: host clock rebased to PIT after S3\n");
 }
 
 /* The caller holds clock_lock or has yet to release the AP workers. */
-static uint64_t switch_to_pit(void)
+static uint64_t switch_to_reference(void)
 {
     __atomic_store_n(&tsc_us_q24, 0, __ATOMIC_RELAXED);
     /* The PIT may have wrapped while idle. Start a new measured interval. */
     pit_previous = pit_count();
     pit_fraction = 0;
+    if (pm_qualified) {
+        pm_previous = pm_count();
+        pm_fraction = pm_stalled = 0;
+    }
     pit_us = clock_us;
     return pit_us;
 }
@@ -194,8 +202,9 @@ static uint64_t switch_to_pit(void)
 void bare_timer_before_workers(void)
 {
     if (bare_timer_fast()) {
-        switch_to_pit();
-        bare_serial("Bare86: host timer uses PIT with AP workers\n");
+        switch_to_reference();
+        bare_serial(pm_qualified ? "Bare86: host timer uses ACPI PM with AP workers\n" :
+                                   "Bare86: host timer uses PIT with AP workers\n");
     }
 }
 
@@ -219,8 +228,9 @@ void bare_timer_enable_shared(uint32_t limit)
 static uint64_t tsc_failure(const char *reason)
 {
     startup_tsc_failed = true;
-    const uint64_t result = switch_to_pit();
-    bare_serial("Bare86: guarded TSC fell back to PIT\n");
+    const uint64_t result = switch_to_reference();
+    bare_serial(pm_qualified ? "Bare86: guarded TSC fell back to ACPI PM\n" :
+                               "Bare86: guarded TSC fell back to PIT\n");
     bare_serial(reason);
     return result;
 }
@@ -298,6 +308,33 @@ static uint64_t read_fast_clock(void)
     return clock_us;
 }
 
+/* Keep the validated PM timer as the slow path, including on machines
+ * whose worker cores cannot share TSC. Reject a bad PM sample before
+ * publishing its time. A stopped clock must never hang a device timeout. */
+static void advance_reference(void)
+{
+    if (!pm_qualified) {
+        pit_advance(pit_count());
+        return;
+    }
+    const uint32_t now = pm_count();
+    const uint32_t delta = (now - pm_previous) & pm_mask;
+    if (delta > 2 * PM_HZ || (!delta && ++pm_stalled >= 4096)) {
+        pm_qualified = false;
+        pit_previous = pit_count();
+        pit_fraction = 0;
+        bare_serial("Bare86: ACPI PM reference lost, using PIT\n");
+        return;
+    }
+    if (!delta) return;
+    pm_stalled = 0;
+    pm_previous = now;
+    const uint64_t scaled = (uint64_t)delta * 1000000 + pm_fraction;
+    const uint32_t elapsed = scaled / PM_HZ;
+    pm_fraction = (uint32_t)(scaled - (uint64_t)elapsed * PM_HZ);
+    pit_us += elapsed;
+}
+
 /* Sample PIT at least once per period (54.9 ms) when it is active. */
 uint64_t bare_time_us(void)
 {
@@ -307,7 +344,7 @@ uint64_t bare_time_us(void)
     if (tsc_us_q24)
         result = read_fast_clock();
     else {
-        pit_advance(pit_count());
+        advance_reference();
         result = pit_us;
     }
     __atomic_clear(&clock_lock, __ATOMIC_RELEASE);

@@ -23,6 +23,7 @@
 #include "ne2000.h"
 #include "floppy_host.h"
 #include "laptop/service.h"
+#include "laptop/events.h"
 #include "laptop/suspend.h"
 #include "ohci.h"
 #include "osd.h"
@@ -35,9 +36,9 @@
 #include "storage_pci.h"
 #include "ata.h"
 #include "volume.h"
-#include "setup/disk-report.h"
-#include "svm.h"
-#include "vmx_guest.h"
+#include "computer_info.h"
+#include "cpu_backend.h"
+#include "debug_host.h"
 #include "uikeys.h"
 #include "uhci.h"
 #include "xhci.h"
@@ -396,7 +397,6 @@ bool bare_lid_available(void) { return host_suspend_available && bare_virgl_s3_r
 bool bare_cpu_speed_available(void) { return !accelerated_cpu; }
 static BareLid suspend_lid = BARE_LID_UNKNOWN;
 static const char *suspend_status;
-static uint64_t menu_power_refresh;
 
 static void menu_power_draw(void)
 {
@@ -437,7 +437,6 @@ static void menu_power_draw(void)
     } else {
         osd_print(22, 19, "Esc   Back", OSD_ATTR_HINT);
     }
-    menu_power_refresh = bare_time_us() + 1000000;
 }
 
 static bool installed_osd, image_high_mmio;
@@ -766,7 +765,6 @@ static void menu_key(PC *pc, unsigned key)
             host_suspend_pending = true;
         } else if (host_suspend_available && bare_virgl_s3_ready() && key == 0x26) { /* L */
             bare_lid_set(!bare_lid_get());
-            suspend_lid = bare_laptop_lid_read();
             menu_power_draw();
         }
         return;
@@ -1329,6 +1327,7 @@ static void boot_irq(void *pic, int irq, int level)
 
 static unsigned disk_rows, disk_failed_count, disk_installed;
 static DiskResult disk_results[DISK_RESULTS];
+static char disk_models[DISK_RESULTS][41];
 
 static bool test_ide_read(void *ctx, uint32_t lba, unsigned count, uint8_t *out)
 {
@@ -1338,7 +1337,7 @@ static bool test_ide_read(void *ctx, uint32_t lba, unsigned count, uint8_t *out)
 /* Sector numbers passed to these drivers are always in guest 512-byte units.
  * Inspect the table and private header only when they claim a Bare86 install. */
 static void test_disk(const char *bus, unsigned port, uint64_t size, unsigned bytes,
-                      BareEspBlockRead read, void *disk, const char *failure)
+                      BareEspBlockRead read, void *disk, const char *failure, const char *model)
 {
     uint8_t data[4096];
     Volume v;
@@ -1383,6 +1382,7 @@ static void test_disk(const char *bus, unsigned port, uint64_t size, unsigned by
     bare_serial("\n");
     if (disk_rows < DISK_RESULTS) {
         DiskResult *r = &disk_results[disk_rows];
+        if (model) snprintf(disk_models[disk_rows], 41, "%s", model);
         snprintf(r->drive, sizeof(r->drive), "%s %u", bus, port);
         r->mib = (unsigned)(size >> 20);
         r->sector = bytes;
@@ -1450,7 +1450,7 @@ static void removable_test(DiskReport *report, bool high, bool floppy)
 
 /* The test guest can only request a fixed read-only snapshot. Never use
  * guest-provided addresses, counts or disk selectors for host I/O. */
-static void service_disk_test(PC *pc, bool high)
+static void service_disk_test(PC *pc, bool high, const BareBoot *boot)
 {
     static bool scanned;
     if (!pc->phys_mem || (size_t)pc->phys_mem_size < REPORT_ADDR + sizeof(DiskReport)) return;
@@ -1460,7 +1460,7 @@ static void service_disk_test(PC *pc, bool high)
         removable_test(report, high, request == REPORT_FLOPPY);
         return;
     }
-    if (request != REPORT_REQUEST) return;
+    if (request != REPORT_REQUEST && request != REPORT_INFO) return;
     if (!scanned) {
         scanned = true;
         bare_ahci_test(test_disk);
@@ -1471,8 +1471,23 @@ static void service_disk_test(PC *pc, bool high)
             if (i < 4) {
                 if (!(i ? bare_ata_open(&d, i-1) : bare_ata_open_primary_master(&d))) continue;
             } else if (!bare_ata_next_native(&d, &cursor)) break;
-            test_disk("IDE", i, d.sectors * 512, 512, test_ide_read, &d, NULL);
+            test_disk("IDE", i, d.sectors * 512, 512, test_ide_read, &d, NULL, d.model);
         }
+    }
+    if (request == REPORT_INFO) {
+        if (!info.count) {
+            uint32_t features[4];
+            cpuid(1, 0, features);
+            const char *engine = accelerated_cpu ? (features[2] & 32 ? "Intel VT-x" : "AMD-V") :
+                                                   "Software + native register blocks";
+            bare_info_report(boot, engine, &info, disk_results, disk_models, disk_rows);
+        }
+        InfoReport *out = (void *)report;
+        memcpy(out->line, info.line, sizeof(info.line));
+        out->count = info.count;
+        __atomic_store_n(&out->state, REPORT_READY, __ATOMIC_RELEASE);
+        bare_serial("Bare86: computer info ready\n");
+        return;
     }
     report->count = disk_rows < DISK_RESULTS ? disk_rows : DISK_RESULTS;
     report->failed = disk_failed_count;
@@ -1650,8 +1665,8 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
     config_bind_pc(pc);
     bare_settings_restore();
     bare_x86_translate_enabled = (boot->flags & (BARE_X86_TRANSLATE | BARE_X86_BLOCKS)) != 0;
-    bare_x86_direct_mov_enabled = (boot->flags & (BARE_X86_TRANSLATE | BARE_X86_DIRECT_MOV)) != 0;
-    bare_x86_direct_rmw_enabled = (boot->flags & (BARE_X86_TRANSLATE | BARE_X86_DIRECT_RMW)) != 0;
+    bare_x86_direct_mov_enabled = true;
+    bare_x86_direct_rmw_enabled = true;
     bare_x86_profile_enabled = (boot->flags & BARE_X86_TRANSLATE_PROFILE) != 0;
     load_bios_and_reset(pc);
     if (pc->voodoo2 && (boot->flags & BARE_EXPERIMENTAL_GEN8)) {
@@ -1666,20 +1681,8 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
         }
         voodoo2_set_virgl_submit(pc->voodoo2, (Voodoo2VirglSubmitFn)bare_gpu_driver_triangle);
     }
-    bool hardware_cpu = false;
-#if UINTPTR_MAX > UINT32_MAX
-    if (boot->flags & BARE_GUEST_HARDWARE) {
-        uint32_t features[4];
-        cpuid(0x80000000u, 0, features);
-        const bool extended = features[0] >= 0x80000001u;
-        if (extended)
-            cpuid(0x80000001u, 0, features);
-        hardware_cpu = (extended && (features[2] & (1u << 2)))
-                     ? bare_svm_start(pc) : bare_vmx_start(pc);
-    } else {
-        bare_svm_probe(&pc->cpu->cb, pc->phys_mem, (size_t)pc->phys_mem_size);
-    }
-#endif
+    /* CPU choice is automatic, including for previously packaged guests. */
+    const bool hardware_cpu = bare_auto_cpu(pc);
     accelerated_cpu = hardware_cpu;
     if (hardware_cpu)
         pace_pending = false;
@@ -1693,8 +1696,14 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
     bare_start_step("Starting Ethernet");
     if (boot->flags & BARE_ETHERNET)
         bare_ethernet_bind(pc->ne2000, boot->firmware == BARE_UEFI);
-    if (testing_pc)
-        ((uint8_t *)(uintptr_t)boot->disk.base)[500] = ne2000_host_attached();
+    if (testing_pc) {
+        uint8_t *sector = (uint8_t *)(uintptr_t)boot->disk.base;
+        sector[500] = ne2000_host_attached();
+        if (boot->setup_debug && boot->disk.size == 1440*1024) {
+            sector[499] = 1;
+            memcpy(log_marker, sector + 1440*1024 - sizeof(log_marker), sizeof(log_marker));
+        }
+    }
     const bool wgpu_smp = wgpu_workspace_mib && (boot->flags & BARE_WGPU_SMP);
     if (have_voodoo && have_fb)
         voodoo_helper = pc->voodoo2;
@@ -1724,7 +1733,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
     }
     bare_start_step("Starting keyboard and mouse");
     initialize_ps2();
-    host_suspend_available = menu_power_available && bare_s3_available(boot, framebuffer);
+    host_suspend_available = !hardware_cpu && menu_power_available && bare_s3_available(boot, framebuffer);
     if (host_suspend_available && bare_virgl_s3_ready())
         bare_serial("Bare86: host S3 available\n");
 
@@ -1732,7 +1741,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
     uint64_t pcm_wall_until = 0;
     bool reported_pcm_clock = false;
     uint64_t next_text = 0;
-    uint64_t next_acpi = 0;
+    uint64_t next_guest_pm_edge = 0, next_profile = 0;
     const bool display_ddi = boot->display_kind == BARE_DISPLAY_INTEL_DDI;
     const bool display_recovery = display_ddi && (boot->flags & BARE_NATIVE_DISPLAY);
     uint16_t previous_boot_order = 0;
@@ -1742,6 +1751,8 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
     uint64_t audio_now = 0;
     bool usb_audio_clock_pending = false;
     if (have_fb) clear_framebuffer(framebuffer);
+    if (menu_power_available)
+        bare_events_start(hardware_cpu);
     bool guest_started = false;
     uint64_t speed_anchor = 0;
     unsigned speed_budget = 0;
@@ -1754,7 +1765,9 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
             if (!audio_output_live && pc->sb16_enabled && !guest_paused && !guest_powered_off)
                 sb16_pump_silent(pc->sb16);
         }
-        const BareLid lid = bare_laptop_poll(pc, !guest_started);
+        const unsigned events = menu_power_available ? bare_events_take() : 0;
+        const BareLid lid = events || !guest_started ?
+            bare_laptop_event(pc, !guest_started, events) : BARE_LID_UNKNOWN;
         if (lid != BARE_LID_UNKNOWN) {
             host_suspend_pending |= bare_lid_get() && bare_lid_available() && suspend_lid == BARE_LID_OPEN &&
                                     lid == BARE_LID_CLOSED;
@@ -1765,6 +1778,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
             const uint64_t started = bare_time_us();
             const bool resumed = bare_s3_suspend(boot, framebuffer);
             if (resumed) {
+                bare_events_resume();
                 usb_audio_clock_pending = audio && !workers && !bare_audio_has_worker();
                 initialize_ps2();
                 if (g_bare_vga_worker)
@@ -1786,7 +1800,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
             if (menu_power_open)
                 menu_power_draw();
         }
-        if (testing_pc && !guest_paused) service_disk_test(pc, image_high_mmio);
+        if (testing_pc && !guest_paused) service_disk_test(pc, image_high_mmio, boot);
         poll_ps2(pc);
         if (installed_osd || boot->fdc_floppy)
             bare_fdc_poll();
@@ -1807,7 +1821,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
         if (display_ddi)
             bare_display_ddi_s3_poll();
         if (guest_paused) {
-            if (menu_power_open && bare_time_us() >= menu_power_refresh)
+            if (menu_power_open && events)
                 menu_power_draw();
             if (osd_take_dirty()) {
                 osd_render((uint8_t *)menu_surface, (uint32_t)surface_width * 4,
@@ -1845,10 +1859,8 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
                 next_boot_order = 0;
             }
             load_bios_and_reset(pc);
-#if UINTPTR_MAX > UINT32_MAX
             if (hardware_cpu && !bare_vmx_reset_pc(pc))
                 bare_svm_reset(pc);
-#endif
             if (g_bare_vga_worker)
                 pc_vga_hold(0);
         }
@@ -1873,7 +1885,10 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
             }
             speed_budget += 512;
         } else speed_budget = 0;
+        uint64_t debug_tick = bare_debug_measuring ? bare_time_us() : 0;
         pc_step(pc);
+        if (bare_debug_measuring) debug_pc_us += bare_time_us() - debug_tick;
+        if (testing_pc && !guest_paused && boot->setup_debug) service_debug(pc, image_high_mmio);
         if (pc->shutdown_state == 8) {
             pc->shutdown_state = 0;
             ide_sync_idle(1);
@@ -1956,11 +1971,14 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
                 bare_serial("Bare86: NT5 idle HALT uses wall clock\n");
             }
         }
-        if (now >= next_acpi) {
-            if (bare_x86_profile_enabled)
-                bare_x86_profile_report(pc->cpu, now);
-            acpi_step();
-            next_acpi = now + 1000;
+        /* Guest time never advances faster than wall time. A pause or
+         * paced clock can make this deadline early. Recompute from the
+         * actual guest phase, leaving register reads exact in between. */
+        if (now >= next_guest_pm_edge)
+            next_guest_pm_edge = now + acpi_timer_delay_us();
+        if (bare_x86_profile_enabled && now >= next_profile) {
+            bare_x86_profile_report(pc->cpu, now);
+            next_profile = now + 1000;
         }
         static uint64_t next_vga_snapshot;
         if (now >= next_vga_snapshot && bare_virgl_legacy_requested()) {
