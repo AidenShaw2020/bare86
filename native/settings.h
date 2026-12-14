@@ -18,7 +18,7 @@ bool bare_settings_identity(const uint8_t *header);
 bool bare_settings_block_identity(const uint8_t *header, unsigned block_bytes);
 void bare_settings_open(uint32_t flags);
 void bare_settings_load(void);
-void bare_settings_local(int memory, int cpu, int vga, bool voodoo);
+void bare_settings_profile(int memory, int cpu, int vga, bool voodoo, bool installed);
 bool bare_settings_machine(void);
 const int *bare_machine_ram_options(int *count);
 const int *bare_machine_vga_options(int *count);

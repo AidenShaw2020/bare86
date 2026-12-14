@@ -191,39 +191,69 @@ static bool framebuffer_pixel_changed(BareFramebufferShadow *shadow, unsigned po
     return true;
 }
 
-/* Inverse edges for nearest-neighbour scaling. Calculate once before
- * starting workers, so each dirty source pixel is converted just once. */
-static unsigned setup_x[641], setup_y[481];
+/* Scale the active guest rectangle, excluding the padding that VGA and
+ * Voodoo put around it. Cache the inverse edges across dirty rectangles. */
+static VGAState *display_vga;
+static int voodoo_w, voodoo_h;
+static unsigned edge_x[SURFACE_WIDTH+1], edge_y[SURFACE_HEIGHT+1];
+static int cached_w, cached_h, cached_mode;
+static void clear_framebuffer(const BareFramebuffer *fb);
 
-static void setup_edges(const BareFramebuffer *fb)
+static void present_scaled(const BareFramebuffer *fb, const uint32_t *pixels,
+                           int x, int y, int width, int height)
 {
-    unsigned w = fb->width, h = fb->height;
-    if (w*3 > h*4) w = h*4/3;
-    else h = w*3/4;
-    for (unsigned i = 0; i <= 640; ++i)
-        setup_x[i] = (fb->width-w)/2 + (i*w + 639)/640;
-    for (unsigned i = 0; i <= 480; ++i)
-        setup_y[i] = (fb->height-h)/2 + (i*h + 479)/480;
-}
-
-static void present_setup(const BareFramebuffer *fb, const uint32_t *pixels,
-                          int x, int y, int width, int height)
-{
+    int sx = 0, sy = 0, sw = surface_width, sh = surface_height;
+    int mode = testing_pc ? PICTURE_4_3 : g_picture;
+    if (!testing_pc && voodoo_w && voodoo_h) {
+        sw = voodoo_w; sh = voodoo_h;
+        sx = (surface_width - sw)/2;
+        sy = (surface_height - sh)/2;
+    } else if (!testing_pc && display_vga && display_vga->graphic_mode &&
+               display_vga->last_draw_w > 0 && display_vga->last_draw_h > 0 &&
+               display_vga->last_draw_w <= surface_width && display_vga->last_draw_h <= surface_height &&
+               display_vga->last_draw_x >= 0 && display_vga->last_draw_y >= 0 &&
+               display_vga->last_draw_x <= surface_width - display_vga->last_draw_w &&
+               display_vga->last_draw_y <= surface_height - display_vga->last_draw_h) {
+        sw = display_vga->last_draw_w; sh = display_vga->last_draw_h;
+        sx = display_vga->last_draw_x; sy = display_vga->last_draw_y;
+    }
+    const bool changed = cached_w != sw || cached_h != sh || cached_mode != mode;
+    if (changed) {
+        unsigned w = fb->width, h = fb->height;
+        if (mode == PICTURE_4_3) {
+            if (w*3 > h*4) w = h*4/3;
+            else h = w*3/4;
+        }
+        for (int i = 0; i <= sw; ++i)
+            edge_x[i] = (fb->width-w)/2 + (i*w + sw-1)/sw;
+        for (int i = 0; i <= sh; ++i)
+            edge_y[i] = (fb->height-h)/2 + (i*h + sh-1)/sh;
+        cached_w = sw; cached_h = sh; cached_mode = mode;
+        x = sx; y = sy; width = sw; height = sh;
+    } else {
+        int right = x+width < sx+sw ? x+width : sx+sw;
+        int bottom = y+height < sy+sh ? y+height : sy+sh;
+        if (x < sx) x = sx;
+        if (y < sy) y = sy;
+        if (x >= right || y >= bottom) return;
+        width = right-x; height = bottom-y;
+    }
     BareFramebufferShadow *shadow = framebuffer_shadow;
     if (shadow && shadow->framebuffer != fb)
         shadow = NULL;
+    if (changed && shadow) memset(shadow->valid, 0, sizeof(shadow->valid));
     const unsigned bytes = bare_pixel_bytes(fb->format);
     for (int j = y; j < y + height; ++j) {
-        unsigned pos = j * 640 + x;
+        unsigned pos = j * surface_width + x;
         for (int i = x; i < x + width; ++i, ++pos) {
             uint32_t pixel = pixels[pos];
             if (shadow && !framebuffer_pixel_changed(shadow, pos, pixel))
                 continue;
             uint32_t color = bare_pack_color(fb->format, pixel);
-            for (unsigned row = setup_y[j]; row < setup_y[j+1]; ++row) {
+            for (unsigned row = edge_y[j-sy]; row < edge_y[j-sy+1]; ++row) {
                 volatile uint8_t *dst = (void *)(uintptr_t)
                     (fb->span.base + (uint64_t)row * fb->stride_bytes);
-                for (unsigned col = setup_x[i]; col < setup_x[i+1]; ++col)
+                for (unsigned col = edge_x[i-sx]; col < edge_x[i-sx+1]; ++col)
                     bare_store_pixel(dst, col, bytes, color);
             }
         }
@@ -246,33 +276,15 @@ static void present_surface(const BareFramebuffer *fb, const uint32_t *pixels,
     if ((unsigned)height > fb->height - (unsigned)y)
         height = (int)(fb->height - (unsigned)y);
 
-    if (testing_pc && !boot_server && surface_width == 640 && surface_height == 480 &&
-        (pixels == surface || pixels == menu_surface)) {
-        present_setup(fb, pixels, x, y, width, height);
+    if (!boot_server && ((testing_pc && (pixels == surface || pixels == menu_surface)) ||
+        (pixels == surface && bare_settings_machine() && g_picture != PICTURE_SHARP_2X))) {
+        present_scaled(fb, pixels, x, y, width, height);
         return;
     }
-    if (((testing_pc && (pixels == surface || pixels == menu_surface)) ||
-         (pixels == surface && bare_settings_machine() && g_picture != PICTURE_SHARP_2X)) && !boot_server) {
-        unsigned w = fb->width, h = fb->height;
-        if (testing_pc || g_picture == PICTURE_4_3) {
-            if (w*3 > h*4) w = h*4/3;
-            else h = w*3/4;
-        }
-        if (w && h && (w != (unsigned)surface_width || h != (unsigned)surface_height)) {
-            unsigned bytes = bare_pixel_bytes(fb->format);
-            unsigned left = (fb->width-w)/2, top = (fb->height-h)/2;
-            unsigned x0 = (x*w + surface_width-1)/surface_width;
-            unsigned x1 = ((x+width)*w + surface_width-1)/surface_width;
-            unsigned y0 = (y*h + surface_height-1)/surface_height;
-            unsigned y1 = ((y+height)*h + surface_height-1)/surface_height;
-            for (unsigned j = y0; j < y1; ++j) {
-                volatile uint8_t *dst = (void *)(uintptr_t)(fb->span.base + (uint64_t)(top+j)*fb->stride_bytes);
-                const uint32_t *src = pixels + (j*surface_height/h)*surface_width;
-                for (unsigned i = x0; i < x1; ++i)
-                    bare_store_pixel(dst, left+i, bytes, bare_pack_color(fb->format, src[i*surface_width/w]));
-            }
-            return;
-        }
+    /* A menu or a native-pixel frame invalidates the source-space cache. */
+    if (cached_w) {
+        cached_w = 0;
+        if (framebuffer_shadow) memset(framebuffer_shadow->valid, 0, sizeof(framebuffer_shadow->valid));
     }
     BareFramebufferShadow *shadow = framebuffer_shadow;
     if (shadow && shadow->framebuffer != fb)
@@ -327,6 +339,7 @@ bool bare_voodoo_scanout(PC *pc, int *full_update)
         !voodoo2_frame_update(pc->voodoo2, voodoo_frame, VOODOO_FRAME_PIXELS,
                               &width, &height, *full_update || !previous_width, &updated)) {
         if (previous_width) {
+            voodoo_w = voodoo_h = 0;
             previous_width = previous_height = 0;
             memset(surface, 0, (size_t)surface_width * surface_height * sizeof(*surface));
             pc->redraw(pc->redraw_data, 0, 0, surface_width, surface_height);
@@ -361,6 +374,8 @@ bool bare_voodoo_scanout(PC *pc, int *full_update)
             for (unsigned col = 0; col < output_width; ++col)
                 target[col] = source[col * width / output_width];
     }
+    voodoo_w = (int)output_width;
+    voodoo_h = (int)output_height;
     previous_width = width;
     previous_height = height;
     if (resized || *full_update)
@@ -439,7 +454,7 @@ static void menu_power_draw(void)
     }
 }
 
-static bool installed_osd, image_high_mmio;
+static bool machine_osd, image_high_mmio;
 static enum { PICK_NONE, PICK_DRIVE, PICK_FILE } picker;
 static unsigned pick_row;
 static char image_path[512], mounted_label[IMAGE_SLOTS][37];
@@ -464,7 +479,7 @@ static unsigned menu_order(unsigned *order)
 {
     unsigned n = 0;
     for (unsigned i = 0; i < IMAGE_SLOTS; ++i)
-        if (installed_osd || i == IMAGE_A || i == IMAGE_IDE2) order[n++] = drive_rows[i];
+        if (machine_osd || i == IMAGE_A || i == IMAGE_IDE2) order[n++] = drive_rows[i];
     order[n++] = MENU_BOOT_FLOPPY;
     order[n++] = MENU_BOOT_DISK;
     order[n++] = MENU_BOOT_CD;
@@ -549,9 +564,9 @@ static void menu_draw(void)
                        unavailable ? OSD_ATTR_DISABLED : OSD_ATTR_NORMAL;
         osd_fill(11, line, 58, 1, ' ', attr);
         if (labels[i]) { osd_print(12, line, labels[i], attr); continue; }
-        unsigned slot = installed_osd ? j : i == MENU_FLOPPY ? IMAGE_A : IMAGE_IDE2;
+        unsigned slot = machine_osd ? j : i == MENU_FLOPPY ? IMAGE_A : IMAGE_IDE2;
         bool f = slot < IMAGE_IDE1, present = slot_present(slot);
-        bool has_source = installed_osd || (f ? bare_media_floppy_name() : bare_media_name(BARE_MEDIA_OPTICAL));
+        bool has_source = machine_osd || (f ? bare_media_floppy_name() : bare_media_name(BARE_MEDIA_OPTICAL));
         char label[26];
         short_label(label, !present ? "[empty]" : mounted_label[slot][0] ?
                     mounted_label[slot] : "Physical medium", 24);
@@ -705,7 +720,6 @@ static void menu_open(unsigned row)
     bare_serial("Bare86: OSD opened\n");
 }
 
-static void clear_framebuffer(const BareFramebuffer *fb);
 static void menu_close(void)
 {
     picker = PICK_NONE;
@@ -733,6 +747,72 @@ static void menu_close(void)
     if (g_bare_vga_worker)
         pc_vga_hold(0);
     bare_serial("Bare86: OSD closed\n");
+}
+
+static bool shutdown_prompt, shutdown_selected, shutdown_from_menu, shutdown_confirmed;
+static const char *shutdown_error;
+
+static void shutdown_draw(void)
+{
+    osd_clear();
+    osd_draw_box_titled(15, 7, 50, 11, "Power off computer", OSD_ATTR_NORMAL);
+    osd_print_center(10, "Turn off this computer?", OSD_ATTR_NORMAL);
+    osd_print_center(12, shutdown_error ? shutdown_error : "Unsaved work will be lost.",
+                     shutdown_error ? OSD_ATTR(OSD_LIGHTRED, OSD_BLUE) : OSD_ATTR_HIGHLIGHT);
+    osd_print(24, 15, "   Cancel   ", shutdown_selected ? OSD_ATTR_NORMAL : OSD_ATTR_SELECTED);
+    osd_print(44, 15, "  Power off  ", shutdown_selected ? OSD_ATTR_SELECTED : OSD_ATTR_NORMAL);
+}
+
+static void shutdown_open(void)
+{
+    if (shutdown_prompt)
+        return;
+    shutdown_from_menu = guest_paused;
+    if (!guest_paused)
+        menu_open(MENU_RESUME);
+    if (!guest_paused) {
+        bare_serial("Bare86: no display for power confirmation\n");
+        return;
+    }
+    shutdown_prompt = true;
+    shutdown_selected = shutdown_confirmed = false;
+    shutdown_error = NULL;
+    shutdown_draw();
+    bare_serial("Bare86: host power confirmation opened\n");
+}
+
+static void shutdown_key(unsigned key)
+{
+    if (key == 0xe04b || key == 0xe04d || key == 0x0f) {
+        shutdown_selected = key == 0x0f ? !shutdown_selected : key == 0xe04d;
+        shutdown_draw();
+    } else if (key == 1 || key == 0x1c || key == 0xe01c) {
+        if (key != 1 && shutdown_selected) {
+            /* Perform the transition outside keyboard and USB callbacks. */
+            shutdown_confirmed = true;
+            return;
+        }
+        shutdown_prompt = shutdown_confirmed = false;
+        bare_serial("Bare86: host power cancelled\n");
+        if (!shutdown_from_menu) menu_close();
+        else if (settingsui_is_open()) settingsui_redraw();
+        else if (picker != PICK_NONE) picker_draw();
+        else if (menu_power_open) menu_power_draw();
+        else menu_draw();
+    }
+}
+
+static void shutdown_apply(PC *pc, const BareBoot *boot)
+{
+    shutdown_selected = shutdown_confirmed = false;
+    if (!ide_poweroff_ready(pc->ide) || !ide_poweroff_ready(pc->ide2)) {
+        shutdown_error = "Disk busy or sync failed. Resume and retry.";
+    } else {
+        shutdown_error = bare_host_power_off(boot);
+    }
+    bare_serial(shutdown_error);
+    bare_serial("\n");
+    shutdown_draw();
 }
 
 static void menu_key(PC *pc, unsigned key)
@@ -809,7 +889,7 @@ static void menu_key(PC *pc, unsigned key)
             return;
         }
         bool floppy = menu_row == MENU_FLOPPY;
-        if (installed_osd) {
+        if (machine_osd) {
             picker = PICK_DRIVE;
             unsigned slot = drive_slot();
             if (slot >= IMAGE_SLOTS) return;
@@ -919,7 +999,15 @@ static void keyboard_event(PC *pc, unsigned key, bool make, InputSource input)
         if (!make) consumed[slot] = false;
         return;
     }
-    if (installed_osd && make && !previous && slot != LEFT_META && slot != RIGHT_META) {
+    if (shutdown_prompt && make) {
+        if (!previous) {
+            consumed[slot] = true;
+            pending_meta[0] = pending_meta[1] = false;
+            shutdown_key(key);
+        }
+        return;
+    }
+    if (machine_osd && make && !previous && slot != LEFT_META && slot != RIGHT_META) {
         bool modified = held[29] || held[157] || held[42] || held[54] || held[56] || held[184];
         if (guest_paused && settingsui_is_open() && settingsui_binding_key(slot, meta, modified)) {
             consumed[slot] = true;
@@ -1545,7 +1633,6 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
     if (testing_pc && have_fb && surface_width >= 640 && surface_height >= 480) {
         surface_width = 640;
         surface_height = 480;
-        setup_edges(framebuffer);
     }
     bare_start_step("Preparing guest memory");
     if (!bare_heap_init(boot->memory))
@@ -1564,17 +1651,19 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
     }
 
     bare_start_step("Starting USB controllers");
-    installed_osd = boot->local_disk;
+    machine_osd = boot->local_disk || ((boot->flags & BARE_INLINE_HDD) &&
+                  !boot->setup_test && !(boot->flags & (BARE_EXTERNAL_DISKS | BARE_EXTERNAL_ATAPI |
+                                                        BARE_SETTINGS_DISK | BARE_PCI_GAMES)));
     image_high_mmio = boot->firmware == BARE_UEFI;
     rom = boot->rom;
     video_rom = boot->video_rom;
-    if (installed_osd || (boot->flags & (BARE_USE_XHCI | BARE_ETHERNET)) || boot->usb_optical || boot->usb_floppy) {
+    if (machine_osd || (boot->flags & (BARE_USE_XHCI | BARE_ETHERNET)) || boot->usb_optical || boot->usb_floppy) {
         bool keyboard = (boot->flags & BARE_USB_KEYBOARD) != 0;
         bool mouse = (boot->flags & BARE_USB_MOUSE) != 0;
         bare_xhci_start(boot->firmware == BARE_UEFI, keyboard, mouse,
-                        (installed_osd || testing_pc) ? 3 : ((boot->flags & BARE_EXTERNAL_USB) != 0) + boot->usb_optical + boot->usb_floppy,
-                        installed_osd || testing_pc || boot->usb_optical || boot->usb_floppy,
-                        installed_osd || testing_pc || boot->usb_floppy,
+                        (machine_osd || testing_pc) ? 3 : ((boot->flags & BARE_EXTERNAL_USB) != 0) + boot->usb_optical + boot->usb_floppy,
+                        machine_osd || testing_pc || boot->usb_optical || boot->usb_floppy,
+                        machine_osd || testing_pc || boot->usb_floppy,
                         (boot->flags & BARE_USB_AUDIO) != 0,
                         (boot->flags & BARE_ETHERNET) != 0);
         bare_uhci_start(keyboard, mouse);
@@ -1605,32 +1694,32 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
     if (nvme || settings)
         bare_nvme_scan(boot->firmware == BARE_UEFI, nvme ? pci_disks : 0, settings);
     bare_start_step("Reading device settings");
-    bare_settings_open(installed_osd ? boot->flags & ~BARE_SETTINGS_DISK : boot->flags);
+    bare_settings_open(boot->local_disk ? boot->flags & ~BARE_SETTINGS_DISK : boot->flags);
     bare_start_step("Opening the guest disk");
     if (!bare_media_init(boot))
         wyse_fatal(boot->local_disk ? bare_media_error() :
                    "configured companion guest disk missing or unsupported");
     int cpu_profile = pace_pending ? PC_CPU_PENTIUM_III : PC_CPU_PENTIUM;
     int vga_kb = bare_wgpu_workspace_mib(boot->flags) ? 8192 : 4096;
-    if (installed_osd)
-        bare_settings_local(boot->guest_mib, cpu_profile, vga_kb, have_voodoo);
+    if (machine_osd)
+        bare_settings_profile(boot->guest_mib, cpu_profile, vga_kb, have_voodoo, boot->local_disk);
     bare_settings_load();
     const unsigned wgpu_workspace_mib = (unsigned)bare_settings_wgpu_get();
     PCConfig config = {
         .bios = "bios.bin",
         .vga_bios = video_rom.size ? "vgabios.bin" : NULL,
-        .mem_size = (long)(installed_osd ? (unsigned)config_get_mem_size_mb() : boot->guest_mib) << 20,
+        .mem_size = (long)(machine_osd ? (unsigned)config_get_mem_size_mb() : boot->guest_mib) << 20,
         /* Leave room for textures beside 32-bit color and depth buffers. */
-        .vga_mem_size = (installed_osd ? config_get_vga_mem_kb() : vga_kb) * 1024,
+        .vga_mem_size = (machine_osd ? config_get_vga_mem_kb() : vga_kb) * 1024,
         .width = surface_width,
         .height = surface_height,
         .vga_force_8dm = surface_width < 720,
         .ide_bus_master = pace_pending,
-        .cpu_gen = installed_osd ? config_get_cpu_gen() : cpu_profile,
-        .fpu = installed_osd ? config_get_fpu() : 1,
+        .cpu_gen = machine_osd ? config_get_cpu_gen() : cpu_profile,
+        .fpu = machine_osd ? config_get_fpu() : 1,
         .wgpu_mb = wgpu_workspace_mib,
-        .voodoo2 = installed_osd ? config_get_voodoo2() : have_voodoo,
-        .voodoo2_mem = installed_osd ? config_get_voodoo2_mem() : 12,
+        .voodoo2 = machine_osd ? config_get_voodoo2() : have_voodoo,
+        .voodoo2_mem = machine_osd ? config_get_voodoo2_mem() : 12,
         .enable_serial = 1,
     };
     config.fdd[0] = bare_media_floppy_name();
@@ -1661,9 +1750,12 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
                     (uint8_t *)surface, &config);
     if (!pc)
         wyse_fatal("could not create the guest PC");
+    display_vga = pc->vga;
     pc->vga->setup_display = testing_pc;
     config_bind_pc(pc);
     bare_settings_restore();
+    if (machine_osd && !boot->local_disk)
+        config_set_picture(PICTURE_FILL);
     bare_x86_translate_enabled = (boot->flags & (BARE_X86_TRANSLATE | BARE_X86_BLOCKS)) != 0;
     bare_x86_direct_mov_enabled = true;
     bare_x86_direct_rmw_enabled = true;
@@ -1754,6 +1846,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
     if (menu_power_available)
         bare_events_start(hardware_cpu);
     bool guest_started = false;
+    uint64_t physical_shutdown_deadline = 0;
     uint64_t speed_anchor = 0;
     unsigned speed_budget = 0;
     for (;;) {
@@ -1768,12 +1861,18 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
         const unsigned events = menu_power_available ? bare_events_take() : 0;
         const BareLid lid = events || !guest_started ?
             bare_laptop_event(pc, !guest_started, events) : BARE_LID_UNKNOWN;
+        if (events & EVENT_BUTTON) {
+            if (guest_powered_off || !acpi_guest_controls_power())
+                shutdown_open();
+            else
+                physical_shutdown_deadline = bare_time_us() + 120000000;
+        }
         if (lid != BARE_LID_UNKNOWN) {
             host_suspend_pending |= bare_lid_get() && bare_lid_available() && suspend_lid == BARE_LID_OPEN &&
                                     lid == BARE_LID_CLOSED;
             suspend_lid = lid;
         }
-        if (host_suspend_pending) {
+        if (host_suspend_pending && !shutdown_prompt) {
             host_suspend_pending = false;
             const uint64_t started = bare_time_us();
             const bool resumed = bare_s3_suspend(boot, framebuffer);
@@ -1802,7 +1901,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
         }
         if (testing_pc && !guest_paused) service_disk_test(pc, image_high_mmio, boot);
         poll_ps2(pc);
-        if (installed_osd || boot->fdc_floppy)
+        if (machine_osd || boot->fdc_floppy)
             bare_fdc_poll();
         bare_xhci_poll();
         if (!guest_powered_off && !audio && late_usb_audio && bare_xhci_audio_class())
@@ -1821,7 +1920,9 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
         if (display_ddi)
             bare_display_ddi_s3_poll();
         if (guest_paused) {
-            if (menu_power_open && events)
+            if (shutdown_confirmed)
+                shutdown_apply(pc, boot);
+            if (menu_power_open && events && !shutdown_prompt)
                 menu_power_draw();
             if (osd_take_dirty()) {
                 osd_render((uint8_t *)menu_surface, (uint32_t)surface_width * 4,
@@ -1834,6 +1935,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
             continue;
         }
         if (pc->reset_request) {
+            physical_shutdown_deadline = 0;
             pc->reset_request = 0;
             if (testing_pc && bare_time_us() < reset_confirm) {
                 bare_serial("Bare86: confirmed diagnostic restart\n");
@@ -1892,7 +1994,9 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
         if (pc->shutdown_state == 8) {
             pc->shutdown_state = 0;
             ide_sync_idle(1);
-            if (installed_osd && bare_restart_get()) {
+            bool physical = physical_shutdown_deadline && bare_time_us() < physical_shutdown_deadline;
+            physical_shutdown_deadline = 0;
+            if (!physical && machine_osd && bare_restart_get()) {
                 pc->reset_request = 1;
                 continue;
             }
@@ -1900,6 +2004,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
             __atomic_store_n(&g_audio_pause, 1, __ATOMIC_RELEASE);
             bare_serial("Bare86: Guest powered off\n");
             menu_open(MENU_RESET);
+            if (physical) shutdown_open();
             continue;
         }
         if (!reported_ide_dma && g_ide_dma_completed) {

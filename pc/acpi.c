@@ -170,6 +170,11 @@ static void sci_update(void) {
     if (machine) i8259_set_irq(machine->pic,9,(pm_control&1) && pending);
 }
 #ifdef BARE86_LAPTOP_ACPI
+bool acpi_guest_controls_power(void)
+{
+    return (pm_control & 1) != 0;
+}
+
 void acpi_power_button(void)
 {
     pm_status |= 1u << 8;

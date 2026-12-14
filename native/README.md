@@ -261,6 +261,13 @@ selected xHCI, EHCI, UHCI, or OHCI controller. It acknowledges a write only
 after the drive completes SYNCHRONIZE CACHE and does not automatically retry
 a write whose completion was lost.
 
+A standalone inline hard disk (`--hdd`) also offers the five Settings tabs
+and the full Disk Manager. Live changes and key bindings last for the
+session. Settings that require a restart are unavailable without a settings
+area. This profile starts with **Fill screen**. In the GPU tab, **Picture**
+also offers 4:3 and native pixels. Scaling uses the active video rectangle
+inside the VGA or Voodoo framebuffer.
+
 For persistent OSD settings, build the guest payload with `--settings-disk` and create a dedicated image using `python native/settings-image.py work/settings.img`. In QEMU, attach the image as a dedicated NVMe namespace with 512-byte logical blocks, to a SATA AHCI port, or to the IDE secondary slave (index 3) or secondary master (index 2). For a dedicated SATA disk or NVMe namespace with 4096-byte logical blocks, create the settings image with `--block-size 4096`. Each record occupies the first 512 bytes of its own native block. Press Enter to save in Settings. If no settings disk is found or multiple copies are present, changes apply for the current session. The guest and settings disks can use separate AHCI ports or NVMe namespaces.
 
 `--audio` enables the shared PCM mixer on a detected analog HDA or Intel ICH ACĂ˘â‚¬â„˘97 output.
@@ -1077,7 +1084,10 @@ enabled. Opening or repainting the panel does not run AML.
 
 The QEMU `acpi_events` fixture supplies a synthetic lid and sends two
 power-button events to the outer VM. The nested guest acknowledges each
-event through PM1. The separate `acpi_timer` guest waits for two timer
+event through PM1. After the guest disables ACPI, the test checks the
+default Cancel action, repeated presses, Escape and a confirmed host
+shutdown. QEMU must report the outer machine in the shutdown state.
+The separate `acpi_timer` guest waits for two timer
 interrupts with HLT and no intervening polling.
 
 Host interrupts currently require a software guest, a legacy xAPIC virtual
@@ -1086,8 +1096,19 @@ events. The bootstrap CPU services pending interrupts outside the guest
 interpreter. AML runs after interrupt return. EC queries release the firmware
 lock before invoking query methods. A failed GPE is masked. Platforms without
 a supported route retain the initial snapshot and cannot track changes
-automatically. The fixed power button signals guest ACPI. This alone does
-not implement host soft power-off.
+automatically.
+
+With a supported SCI route, an ACPI guest receives the physical power
+button through its virtual PM1 registers. If it shuts down within two
+minutes of that request, Bare86 offers to turn off the host as well.
+A guest reset clears the pending request. When guest ACPI is off, as in
+DOS, a short press opens **Power off computer**. Cancel is selected
+initially. Press Escape to return, or select **Power off** with the right
+arrow and press Enter to turn off the whole PC. Save your work first.
+Bare86 checks for pending IDE writes and synchronizes attached writable
+disks before requesting S5 using the host firmware's sleep type. A busy
+disk, a failed sync or missing firmware support prevents shutdown.
+A second press cannot confirm the dialog.
 
 Bare86 supports port-mapped and firmware-reserved memory-mapped embedded
 controllers. For devices marked as shared, Bare86 uses the firmware global lock

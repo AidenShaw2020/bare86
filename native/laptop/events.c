@@ -235,6 +235,25 @@ void bare_events_resume(void)
     changes |= EVENT_LID | EVENT_POWER;
 }
 
+bool bare_events_prepare_off(void)
+{
+    if (!active)
+        return false;
+    /* This route owns one PM1a bank and GPE0. Stop runtime events after
+     * _PTS so a pending EC notification cannot immediately wake the host. */
+    enable_bank(0);
+    out16(status_port, (1u << 15) | BUTTON);
+    for (unsigned i = 0; i < width; ++i)
+        out8(gpe_port + i, in8(gpe_port + i));
+    return true;
+}
+
+void bare_events_cancel_off(void)
+{
+    enable_bank(enabled);
+    changes |= EVENT_LID | EVENT_POWER;
+}
+
 static void dispatch(void)
 {
     if (in16(status_port) & in16(status_port + 2) & BUTTON) {

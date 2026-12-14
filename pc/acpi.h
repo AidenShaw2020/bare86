@@ -9,6 +9,7 @@ void acpi_reset(PC *pc);
 void acpi_select_laptop_profile(bool enabled);
 /* Before the first guest instruction, an initially present lid is already
  * discoverable via _STA. A later addition or change still generates its GPE. */
+bool acpi_guest_controls_power(void);
 void acpi_power_button(void);
 void acpi_set_lid_state(PC *pc, bool open, bool before_guest_start);
 void acpi_set_power(PC *pc, const AcpiPower *power);

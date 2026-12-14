@@ -47,7 +47,7 @@ BareLid bare_laptop_event(PC *pc, bool before_guest_start, unsigned events)
 {
     if (!laptop_present)
         return BARE_LID_UNKNOWN;
-    if (events & EVENT_BUTTON)
+    if ((events & EVENT_BUTTON) && acpi_guest_controls_power())
         acpi_power_button();
     if (events & EVENT_POWER)
         guest_snapshot = bare_guest_power_sample(&power, events);

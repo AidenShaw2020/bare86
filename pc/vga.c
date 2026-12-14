@@ -771,6 +771,13 @@ static void vga_text_refresh(VGAState *s,
     x1 = (fb_dev->width - width1) / 2;
     y1 = (fb_dev->height - height1) / 2;
     int stride = fb_dev->stride;
+#ifdef BARE86_BUILD
+    /* Publish the text viewport just as the scanline and graphics paths do. */
+    s->last_draw_x = x1;
+    s->last_draw_y = y1;
+    s->last_draw_w = width1;
+    s->last_draw_h = height1;
+#endif
 #endif
     if (s->last_line_offset != line_offset ||
         s->last_start_addr != start_addr ||

@@ -526,6 +526,33 @@ def main():
                     wait_serial(vm, log, prompt, args.seconds)
                     monitor.call("system_powerdown")
                 wait_serial(vm, log, "guest host SCI delivery OK", args.seconds)
+                opened = "Bare86: host power confirmation opened"
+                cancelled = "Bare86: host power cancelled"
+                if opened.encode() in log.read_bytes():
+                    raise AssertionError("power prompt intercepted the ACPI guest")
+                for attempt in (1, 2, 3):
+                    monitor.call("system_powerdown")
+                    wait_serial(vm, log, opened, args.seconds, attempt)
+                    time.sleep(.25)
+                    if attempt == 1:
+                        monitor.call("screendump", filename="power.ppm")
+                        # A second physical press must not confirm or change focus.
+                        monitor.call("system_powerdown")
+                        time.sleep(.2)
+                    else:
+                        monitor.call("human-monitor-command", **{"command-line": "sendkey right 80"})
+                        time.sleep(.3)
+                    key = "esc" if attempt == 2 else "ret"
+                    monitor.call("human-monitor-command", **{"command-line": f"sendkey {key} 80"})
+                    if attempt < 3:
+                        wait_serial(vm, log, cancelled, args.seconds, attempt)
+                        time.sleep(.25)
+                wait_serial(vm, log, "Bare86: entering host S5", args.seconds)
+                deadline = time.monotonic() + args.seconds
+                while monitor.call("query-status")["status"] != "shutdown":
+                    if time.monotonic() >= deadline:
+                        raise AssertionError("confirmed host S5 did not power off QEMU")
+                    time.sleep(.1)
             elif args.wait_for:
                 wait_serial(vm, log, args.wait_for, args.seconds)
             elif args.ready_exit:
@@ -576,7 +603,8 @@ def main():
 
     serial = (temp / "serial.log").read_bytes()
     sys.stdout.write(serial.decode("ascii", errors="replace"))
-    if not status["running"] or any(marker not in serial for marker in required):
+    reached = status["status"] == "shutdown" if args.acpi_button_test else status["running"]
+    if not reached or any(marker not in serial for marker in required):
         raise SystemExit(f"Bare86 boot gate failed. See {temp}")
 
 

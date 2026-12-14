@@ -5,6 +5,7 @@
 #include "../boot.h"
 #include "../pci_host.h"
 
+const char *bare_host_power_off(const BareBoot *boot);
 bool bare_s3_available(const BareBoot *boot, const BareFramebuffer *framebuffer);
 bool bare_s3_suspend(const BareBoot *boot, const BareFramebuffer *framebuffer);
 

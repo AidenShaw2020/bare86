@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "suspend.h"
+#include "events.h"
 #include "acpi_platform.h"
 #include "../framebuffer.h"
 #include "../display.h"
@@ -47,10 +48,10 @@ static uint16_t word_io(struct acpi_gas gas, uint32_t legacy, unsigned length)
     return port >= 0x100 && port <= UINT16_MAX - length + 1 && !(port & 1) ? (uint16_t)port : 0;
 }
 
-static bool sleep_type(uacpi_u64 *type)
+static bool sleep_type(const char *name, uacpi_u64 *type)
 {
     uacpi_object *result;
-    if (uacpi_eval_package(NULL, "\\_S3", NULL, &result) != UACPI_STATUS_OK)
+    if (uacpi_eval_package(NULL, name, NULL, &result) != UACPI_STATUS_OK)
         return false;
     uacpi_object_array values;
     const bool ok = uacpi_object_get_package(result, &values) == UACPI_STATUS_OK && values.count >= 2 &&
@@ -68,12 +69,85 @@ static bool firmware_method(const char *method, unsigned sleep_state)
     const uacpi_status status = uacpi_execute(NULL, method, &args);
     uacpi_object_unref(state);
     if (status != UACPI_STATUS_OK && status != UACPI_STATUS_NOT_FOUND) {
-        bare_serial("Bare86: S3 method error ");
+        bare_serial("Bare86: ACPI method error ");
         bare_serial(method);
         bare_serial("\n");
         return false;
     }
     return true;
+}
+
+/* Returning means firmware declined the transition. Only use the single
+ * PM1a system-I/O bank handled by the host SCI path. Never guess SLP_TYP. */
+const char *bare_host_power_off(const BareBoot *boot)
+{
+    struct acpi_fadt *f;
+    uacpi_u64 type;
+    const char *error = "Firmware power off unavailable.";
+    if (uacpi_table_fadt(&f) != UACPI_STATUS_OK || (f->flags & ACPI_HW_REDUCED_ACPI) ||
+        f->pm1b_cnt_blk || f->x_pm1b_cnt_blk.address || f->pm1_cnt_len != 2 ||
+        !sleep_type("\\_S5", &type))
+        return error;
+    uint16_t port = word_io(f->x_pm1a_cnt_blk, f->pm1a_cnt_blk, 2);
+    if (!port || port != f->pm1a_cnt_blk || !bare_s3_park_workers())
+        return error;
+
+    /* S5 does not use a wake trampoline. Quiesce bus masters using the
+     * reversible device paths before asking firmware to cut power. */
+    unsigned audio_port = boot->display_kind == BARE_DISPLAY_INTEL_DDI ?
+                          bare_display_ddi_s3_port() : 0;
+    if (!bare_s3_audio_suspend(audio_port)) {
+        error = "Audio controller busy.";
+        goto done;
+    }
+    if (!bare_s3_ahci_suspend()) {
+        error = "SATA controller busy.";
+        goto audio;
+    }
+    if (!bare_s3_nvme_suspend()) {
+        error = "NVMe controller busy.";
+        goto sata;
+    }
+    if (!bare_s3_usb_suspend(boot->persistent_disk)) {
+        error = "USB controller busy.";
+        goto nvme;
+    }
+    if ((boot->flags & BARE_ETHERNET) && !bare_s3_ethernet_suspend()) {
+        error = "Network controller busy.";
+        goto usb;
+    }
+    enum { SLEEP_ENABLE = 1u << 13, SLEEP_TYPE = 7u << 10 };
+    if (firmware_method("\\_PTS", 5)) {
+        if (bare_events_prepare_off()) {
+            uint16_t control = in16(port);
+            if (control != UINT16_MAX && (control & 1) && !(control & SLEEP_ENABLE)) {
+                uint16_t off = (control & ~(SLEEP_TYPE | (1u << 2))) | (uint16_t)(type << 10);
+                bare_serial("Bare86: entering host S5\n");
+                out16(port, off);
+                __asm__ volatile ("wbinvd" ::: "memory");
+                out16(port, off | SLEEP_ENABLE);
+                uint64_t start = bare_time_us();
+                while (bare_time_us() - start < 2000000)
+                    cpu_pause();
+                out16(port, control);
+                error = "Firmware did not turn off this computer.";
+            }
+            bare_events_cancel_off();
+        }
+        firmware_method("\\_WAK", 5);
+    }
+usb:
+    if (!bare_s3_usb_resume()) bare_halt();
+    if (boot->flags & BARE_ETHERNET) bare_s3_ethernet_resume();
+nvme:
+    if (!bare_s3_nvme_resume()) bare_halt();
+sata:
+    if (!bare_s3_ahci_resume()) bare_halt();
+audio:
+    if (!bare_s3_audio_resume()) bare_halt();
+done:
+    bare_s3_unpark_workers();
+    return error;
 }
 
 enum {
@@ -280,7 +354,7 @@ static bool platform_plan(const BareBoot *boot, const BareFramebuffer *framebuff
 
     struct acpi_fadt *fadt;
     uacpi_u64 type;
-    if (uacpi_table_fadt(&fadt) != UACPI_STATUS_OK || !sleep_type(&type) ||
+    if (uacpi_table_fadt(&fadt) != UACPI_STATUS_OK || !sleep_type("\\_S3", &type) ||
         fadt->pm1b_evt_blk || fadt->pm1b_cnt_blk || fadt->x_pm1b_evt_blk.address ||
         fadt->x_pm1b_cnt_blk.address || fadt->pm1_evt_len != 4 || fadt->pm1_cnt_len != 2)
         return false;

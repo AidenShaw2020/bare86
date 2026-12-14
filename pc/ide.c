@@ -2711,6 +2711,26 @@ void ide_sync_ata(IDEIFState *s, int drive, BlockDev *dev,
             s->cur_drive = s->drives[0];
     }
 }
+/* Called while the guest is paused. Never cancel an active transfer,
+ * or discard dirty data if a device cannot be synchronized. */
+bool ide_poweroff_ready(IDEIFState *bus)
+{
+    if (!bus) return true;
+    if (bus->bm.drive) return false;
+    for (unsigned i = 0; i < 2; ++i) {
+        IDEState *d = bus->drives[i];
+        if (!d) continue;
+        if (d->pio_write_pending || (d->xfer_left && d->xfer_is_write))
+            return false;
+        if (d->wcache_len && ide_wcache_flush(d) < 0)
+            return false;
+        if (d->dev && !d->dev->readonly && blk_present(d->dev) &&
+            blk_size(d->dev) && blk_sync(d->dev) < 0)
+            return false;
+    }
+    return true;
+}
+
 int ide_prepare_media(IDEIFState *s,int drive,int discard) {
     if (!s || drive<0 || drive>=2 || !s->drives[drive]) return 0;
     IDEState *d=s->drives[drive];

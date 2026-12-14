@@ -331,16 +331,21 @@ void bare_settings_hda_analog_set(int preference)
 }
 
 static int ram_limit, vga_limit;
-static bool voodoo_present;
+static bool voodoo_present, session_machine;
 static Record saved_machine;
 
-bool bare_settings_machine(void) { return transport == SETTINGS_LOCAL; }
+bool bare_settings_machine(void) { return transport == SETTINGS_LOCAL || session_machine; }
 bool bare_machine_voodoo(void) { return voodoo_present; }
 
-void bare_settings_local(int memory, int cpu, int vga, bool voodoo)
+void bare_settings_profile(int memory, int cpu, int vga, bool voodoo, bool installed)
 {
-    transport = SETTINGS_LOCAL;
-    available = true;
+    /* Expose the same pages for an inline DOS image, without selecting
+     * an on-disk settings area or claiming that changes survive a reboot. */
+    session_machine = !installed;
+    if (installed) {
+        transport = SETTINGS_LOCAL;
+        available = true;
+    }
     ram_limit = memory;
     vga_limit = vga;
     voodoo_present = voodoo;
@@ -348,7 +353,8 @@ void bare_settings_local(int memory, int cpu, int vga, bool voodoo)
     config_note_vga_mem(vga);
     config_note_fpu(1);
     config_note_voodoo2(voodoo, 12);
-    bare_serial("Bare86: installed settings area selected\n");
+    bare_serial(installed ? "Bare86: installed settings area selected\n" :
+                            "Bare86: inline machine settings for this session\n");
 }
 
 const int *bare_machine_ram_options(int *count)
@@ -398,7 +404,8 @@ static void apply_machine(const Record *r)
 
 void bare_settings_revert_boot_changes(void)
 {
-    memcpy(bindings, saved_bindings, sizeof(bindings));
+    if (!session_machine || available)
+        memcpy(bindings, saved_bindings, sizeof(bindings));
     wgpu_pending = wgpu_saved;
     if (wgpu_saved) wgpu_preferred = wgpu_saved;
     audio_pending = audio_saved;

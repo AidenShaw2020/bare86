@@ -15,12 +15,18 @@ _start:
     movw $0x600, %dx
     movw $0x100, %ax
     outw %ax, %dx
+    /* Take ownership as an ACPI-aware OS would. */
+    movb $0xf1, %al
+    outb %al, $0xb2
     movw $ready, %si
     call print
     call button
     movw $first, %si
     call print
     call button
+    /* Release ownership. Further pulses must need host confirmation. */
+    movb $0xf0, %al
+    outb %al, $0xb2
     movw $passed, %si
     call print
 stop:

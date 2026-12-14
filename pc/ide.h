@@ -84,6 +84,7 @@ int ide_trace_line(int i, char *buf, int size);
 /* Flush drives written since the last flush once the disk has been quiet
  * for a while, or at once with force; see ide.c. */
 void ide_sync_idle(int force);
+bool ide_poweroff_ready(IDEIFState *bus);
 
 #include "pci.h"
 PCIDevice *piix3_ide_init(PCIBus *pci_bus, int devfn);

@@ -202,7 +202,7 @@ static void append_row(const Row *r)
     rows[row_count++] = *r;
 }
 
-/* Non-installed payloads keep the original SOUND / INPUT / GPU layout.
+/* Minimal firmware fixtures keep the original SOUND / INPUT / GPU layout.
  * They have no machine record and must not advertise machine settings. */
 static void prepare_pages(void)
 {
@@ -281,6 +281,13 @@ void settingsui_init(void)
 }
 
 bool settingsui_is_open(void) { return state != STATE_CLOSED; }
+
+#ifdef BARE86_BUILD
+void settingsui_redraw(void)
+{
+    draw();
+}
+#endif
 
 void settingsui_open(void)
 {
