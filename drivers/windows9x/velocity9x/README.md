@@ -46,6 +46,12 @@ When the backend advertises direct resident presentation, the HAL can
 present an exclusive RGB565 flip chain from the GPU. Bare86 offers this mode only after preparing the OSD and software scanout
 resources. If setup fails, the driver continues to use firmware scanout.
 
+The HAL negotiates synchronous completion on private RAM backends. It
+caches the capabilities only for the current control and aperture mappings.
+One register write submits the packet. The HAL checks the tagged result
+and the completion fence in memory. An invalid result clears the cache.
+Older runtimes continue to use separate fence and submission registers.
+
 ## DirectDraw rectangles
 
 When the native WGPU device advertises coherent rectangle commands, the
@@ -59,8 +65,10 @@ The WGPU rectangle path runs on the host CPU and also works when triangle
 draws use a GPU backend.
 A runtime with the WGPU texture batch capability receives up to eight
 textured triangles per synchronous submission, in original draw order.
-The large-batch capability raises the limit to 24. The HAL allocates the
-list from the process heap and uses individual draws if allocation fails.
+The large-batch capability raises the limit to 24. The HAL keeps pairs on the stack
+and allocates longer lists from the process heap. Allocation failure falls
+back to individual draws. With WGPU_FEATURE_FLAT_BATCH, untextured
+triangles can also share a submission. Their texture fields must be zero.
 A rejected list is replayed through the existing single-triangle path.
 A runtime without the base batch capability receives single draws.
 

@@ -113,6 +113,11 @@ void     mock_out16(uint16_t port, uint16_t v)
 void bare_serial(const char *s) { (void)s; }
 void bare_serial_hex(uint64_t v) { (void)v; }
 void bare_serial_init(void) {}
+void bare_scanout_cache_init(void) {}
+/* The S3 model has no event source for host shutdown. */
+bool bare_events_prepare_off(void) { return false; }
+void bare_events_cancel_off(void) {}
+uint64_t bare_time_us(void) { static uint64_t now; return now += 1000; }
 void bare_timer_after_s3(void) {}
 void bare_halt(void) { g.halt_cnt++; exit(99); }
 
@@ -240,6 +245,13 @@ int main(void)
     boot.wake_page.base = 0x8000u;
     boot.wake_page.size = 4096u;
 
+    /* No S3 restore path for the firmware-initialized SDHCI controller. */
+    reset_s3();
+    boot.emmc_guest = true;
+    if (bare_s3_available(&boot, &fb) || bare_s3_suspend(&boot, &fb) || g.n_events)
+        return 9;
+    boot.emmc_guest = false;
+
     /* Scenario 1: PATA disks suspend fails itself -> PATA optical MUST NOT be suspended or resumed! */
     reset_s3(); g.fail_pata_disks = true;
     if (bare_s3_suspend(&boot, &fb)) return 10;
@@ -311,6 +323,6 @@ int main(void)
         find_ev(EV_PATA_OPT_RES, 0u) > find_ev(EV_RESTART_WORKERS, 0u))
         return 92;
 
-    printf("PASS S3 SUSPEND/ROLLBACK BEHAVIORAL SUITE (9/9 scenarios on real native/laptop/suspend.c)\n");
+    printf("PASS S3 SUSPEND/ROLLBACK BEHAVIORAL SUITE (10/10 scenarios on real native/laptop/suspend.c)\n");
     return 0;
 }

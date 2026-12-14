@@ -6,6 +6,10 @@
 #include "x87_store.h"
 #ifdef BARE86_BUILD
 #include "i386.h"
+typedef struct {
+    uint32_t base, size;
+    uint8_t *memory;
+} GuestVideoWindow;
 #endif
 
 typedef struct {
@@ -15,6 +19,8 @@ typedef struct {
     bool launched;
 #ifdef BARE86_BUILD
     bool blocked, halted, a20_enabled, interrupted_event;
+    bool chain_window;
+    GuestVideoWindow video[2]; /* VGA framebuffer and WGPU RAM */
     CPUI386 *pc_cpu;
     int cpu_gen;
     uint32_t cr2;

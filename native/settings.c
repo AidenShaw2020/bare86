@@ -44,7 +44,8 @@ typedef struct {
     uint8_t ui_version, mouse, joystick, headphones, picture, speed_lo, speed_hi, restart, lid;
     uint16_t bindings[BIND_COUNT];
     uint8_t binding_version;
-    uint8_t reserved[512 - 37 - 2 * FIELD_COUNT - 2 * BIND_COUNT];
+    uint8_t mirror;
+    uint8_t reserved[512 - 38 - 2 * FIELD_COUNT - 2 * BIND_COUNT];
     uint32_t crc;
 } Record;
 
@@ -102,7 +103,10 @@ void bare_3d_set(int enabled) { wgpu_pending = enabled ? wgpu_preferred : 0; }
 
 
 static uint32_t audio_allowed;
-static int audio_options[4] = { BARE_AUDIO_AUTO };
+static int mirror_saved;
+static bool pins_available, live_audio;
+bool bare_audio_live(void) { return live_audio; }
+static int audio_options[5] = { BARE_AUDIO_AUTO };
 static int audio_count = 1, audio_pending, audio_saved;
 static const int hda_analog_options[] = {
     BARE_HDA_ANALOG_AUTO, BARE_HDA_ANALOG_SPEAKER, BARE_HDA_ANALOG_HEADPHONES, BARE_HDA_ANALOG_LINE_OUT,
@@ -110,7 +114,8 @@ static const int hda_analog_options[] = {
 static int hda_analog_pending, hda_analog_saved;
 bool bare_settings_dirty(void)
 {
-    return memcmp(bindings, saved_bindings, sizeof(bindings)) || wgpu_pending != wgpu_saved || audio_pending != audio_saved ||
+    return (bare_mirror_available() && bare_mirror_get() != mirror_saved) ||
+           memcmp(bindings, saved_bindings, sizeof(bindings)) || wgpu_pending != wgpu_saved || audio_pending != audio_saved ||
            hda_analog_pending != hda_analog_saved;
 }
 enum { WGPU_SAVED_OFF = 255 };
@@ -187,6 +192,9 @@ void bare_settings_open(uint32_t flags)
     wgpu_ceiling = (int)bare_wgpu_workspace_mib(flags);
     wgpu_preferred = wgpu_pending = wgpu_saved = wgpu_ceiling;
     audio_allowed = flags & BARE_AUDIO_FLAGS;
+    mirror_saved = 0;
+    live_audio = false;
+    pins_available = (audio_allowed & BARE_HDA_AUDIO) != 0;
     audio_count = 1;
     audio_pending = audio_saved = BARE_AUDIO_AUTO;
     hda_analog_pending = hda_analog_saved = BARE_HDA_ANALOG_AUTO;
@@ -279,6 +287,27 @@ void bare_settings_wgpu_set(int mib)
             wgpu_pending = mib;
             return;
         }
+}
+
+bool bare_audio_pins_available(void) { return pins_available; }
+
+/* Called after probing, before opening the OSD. A saved preference for a
+ * disconnected sink survives unrelated saves. */
+void bare_audio_capabilities(bool analog, bool digital, bool simultaneous, bool hda_pins)
+{
+    if (!bare_settings_machine()) return;
+    analog = analog && (audio_allowed & BARE_HDA_AUDIO);
+    digital = digital && (audio_allowed & BARE_DISPLAY_AUDIO);
+    live_audio = simultaneous && digital && analog;
+    pins_available = analog && hda_pins;
+    audio_count = 1;
+    if (analog) audio_options[audio_count++] = BARE_AUDIO_ANALOG;
+    if (digital) audio_options[audio_count++] = BARE_AUDIO_DIGITAL;
+    if (analog && digital && simultaneous) audio_options[audio_count++] = BARE_AUDIO_BOTH;
+    if (audio_allowed) audio_options[audio_count++] = BARE_AUDIO_OFF;
+    for (int i = 0; i < audio_count; ++i)
+        if (audio_pending == audio_options[i]) return;
+    audio_saved = audio_pending = BARE_AUDIO_AUTO;
 }
 
 const int *bare_settings_audio_options(int *count)
@@ -408,7 +437,7 @@ void bare_settings_revert_boot_changes(void)
         memcpy(bindings, saved_bindings, sizeof(bindings));
     wgpu_pending = wgpu_saved;
     if (wgpu_saved) wgpu_preferred = wgpu_saved;
-    audio_pending = audio_saved;
+    if (!live_audio) audio_pending = audio_saved;
     if (bare_settings_machine())
         apply_machine(&saved_machine);
 }
@@ -441,7 +470,10 @@ void bare_settings_load(void)
     if (restored.wgpu_choice)
         bare_settings_wgpu_set(restored.wgpu_choice == WGPU_SAVED_OFF ? 0 : restored.wgpu_choice);
     wgpu_saved = wgpu_pending;
-    bare_settings_audio_set(restored.audio_route);
+    if (bare_settings_machine() && audio_allowed == BARE_AUDIO_FLAGS && restored.audio_route == BARE_AUDIO_BOTH)
+        audio_pending = BARE_AUDIO_BOTH;
+    else
+        bare_settings_audio_set(restored.audio_route);
     audio_saved = audio_pending;
     bare_settings_hda_analog_set(restored.hda_analog_preference);
     hda_analog_saved = hda_analog_pending;
@@ -451,6 +483,10 @@ void bare_settings_restore(void)
 {
     if (!restored_valid)
         return;
+    if (bare_settings_machine() && bare_mirror_available() && restored.mirror == 1) {
+        bare_mirror_set(1);
+        mirror_saved = bare_mirror_get();
+    }
     for (unsigned i = 0; i < FIELD_COUNT; ++i)
         fields[i].set(restored.values[i]);
     if (bare_settings_machine() && restored.ui_version == 1) {
@@ -492,6 +528,7 @@ bool bare_settings_save(void)
     next.wgpu_choice = current < 0 ? 0 : records[current].wgpu_choice;
     if (wgpu_ceiling && wgpu_pending != wgpu_saved)
         next.wgpu_choice = (uint8_t)(wgpu_pending ? wgpu_pending : WGPU_SAVED_OFF);
+    next.mirror = bare_mirror_available() ? bare_mirror_get() : (current < 0 ? 0 : records[current].mirror);
     next.audio_route = current < 0 ? 0 : records[current].audio_route;
     if (audio_allowed && audio_pending != audio_saved)
         next.audio_route = (uint8_t)audio_pending;
@@ -519,6 +556,7 @@ bool bare_settings_save(void)
         return false;
     if (bare_settings_machine())
         saved_machine = next;
+    mirror_saved = bare_mirror_get();
     memcpy(saved_bindings, bindings, sizeof(bindings));
     wgpu_saved = wgpu_pending;
     audio_saved = audio_pending;

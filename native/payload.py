@@ -28,17 +28,17 @@ FDC_WRITE = 1 << 28
 EXTERNAL_DISKS_MASK = 1 | 64 | 128 | 512
 
 
-def payload_memory(flags, memory):
+def payload_memory(flags, memory, emmc=False):
     guest_mib = memory & (SETUP_TEST - 1)
     overlay_mib = (memory & ~(USB_OPTICAL | USB_FLOPPY | FDC_FLOPPY | FDC_WRITE)) >> DISK_OVERLAY_SHIFT
     if memory & USB_OPTICAL and flags & 2:
         raise ValueError("--usb-cd requires the optical slot")
     if not 4 <= guest_mib <= 256:
         raise ValueError("invalid guest memory size")
-    if memory & PERSISTENT_DISK and not flags & EXTERNAL_DISKS_MASK:
+    if memory & PERSISTENT_DISK and not emmc and not flags & EXTERNAL_DISKS_MASK:
         raise ValueError("--persistent-disk requires an external companion")
     if overlay_mib and (overlay_mib not in DISK_OVERLAY_SIZES or
-                        not flags & LARGE_DISK_OVERLAY_FLAG or not flags & EXTERNAL_DISKS_MASK):
+                        not flags & LARGE_DISK_OVERLAY_FLAG or (not emmc and not flags & EXTERNAL_DISKS_MASK)):
         raise ValueError("invalid shared disk overlay size")
     if not overlay_mib and flags & LARGE_DISK_OVERLAY_FLAG:
         overlay_mib = 32
@@ -56,6 +56,8 @@ def main():
     parser.add_argument("--rom", type=Path, default=ROOT / "disks/386/bios.bin")
     parser.add_argument("--video-rom", type=Path, default=ROOT / "disks/386/vgabios.bin")
     source = parser.add_mutually_exclusive_group()
+    source.add_argument("--emmc-guest", action="store_true",
+                        help="UEFI: boot the wyseDOS eMMC guest partition (writes in RAM by default)")
     source.add_argument("--disk", type=Path, help="Guest floppy or raw hard disk image")
     source.add_argument("--floppy", type=Path, help="Explicit inline guest floppy image")
     source.add_argument("--hdd", type=Path, help="Explicit inline raw hard disk image")
@@ -205,6 +207,13 @@ def main():
         flags |= 131072
 
     memory = args.ram_mib | ((args.disk_overlay_mib or 0) << DISK_OVERLAY_SHIFT)
+    if args.emmc_guest:
+        if args.settings_disk or args.persistent_ide or args.setup_test:
+            parser.error("incompatible eMMC guest options")
+        if args.persistent_disk and (args.large_disk_overlay or args.disk_overlay_mib):
+            parser.error("persistent eMMC writes cannot use a RAM overlay")
+        if not args.persistent_disk:
+            flags |= LARGE_DISK_OVERLAY_FLAG
     if args.single_disk:
         if args.persistent_disk or args.persistent_ide or args.disk_overlay_mib or args.large_disk_overlay:
             parser.error("single-disk storage already persists writes")
@@ -215,8 +224,8 @@ def main():
         memory |= SETUP_TEST
     if args.persistent_ide and not args.ide_companions:
         parser.error("--persistent-ide requires --ide-companions")
-    if args.persistent_disk and not flags & (64 | 128 | 512):
-        parser.error("--persistent-disk requires a SATA, NVMe or USB companion")
+    if args.persistent_disk and not args.emmc_guest and not flags & (64 | 128 | 512):
+        parser.error("--persistent-disk requires a SATA, NVMe, USB or eMMC guest disk")
     if args.persistent_ide or args.persistent_disk:
         memory |= PERSISTENT_DISK
     if args.usb_cd:
@@ -228,12 +237,12 @@ def main():
     if args.fdc_floppy_write:
         memory |= FDC_WRITE
     try:
-        payload_memory(flags, memory)
+        payload_memory(flags, memory, args.emmc_guest)
     except ValueError as err:
         parser.error(str(err))
 
     with args.output.open("xb") as output:
-        output.write(struct.pack("<4sIIIII", b"B8D3", len(rom), len(video_rom),
+        output.write(struct.pack("<4sIIIII", b"B8EM" if args.emmc_guest else b"B8D3", len(rom), len(video_rom),
                                  len(disk), flags, memory))
         for data in (rom, video_rom, disk):
             output.write(data)

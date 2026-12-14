@@ -7,7 +7,7 @@
 #include <stdint.h>
 
 #define BARE_BOOT_MAGIC 0x36385242u
-#define BARE_BOOT_VERSION 21
+#define BARE_BOOT_VERSION 22
 #define BARE_MAX_RANGES 2048
 #define BARE_AP_PAGES 16
 #define BARE_DISK_OVERLAY_SPANS 24
@@ -85,11 +85,15 @@ typedef struct {
     uint32_t display_ddi_ggtt; /* Mapped Skylake aperture translation entries, or zero. */
     uint32_t volume_id;
     bool local_disk, setup_test, setup_ftp, setup_debug;
+    bool emmc_guest;
+    uint32_t emmc_base;
 } BareBoot;
 
 _Static_assert(offsetof(BareBoot, ranges) == 168, "boot info layout");
 _Static_assert(sizeof(BareBoot) <= UINT16_MAX, "boot info size field");
 
+extern uintptr_t bare_scanout_root;
+void bare_scanout_cache_init(void);
 void bare_serial_init(void);
 void bare_serial(const char *line);
 void bare_serial_hex(uint64_t value);

@@ -5,6 +5,7 @@
 #include "ff.h"
 #include "floppy_host.h"
 #include "media.h"
+#include "emmc.h"
 #include "payload.h"
 #include "settings.h"
 #include "storage_pci.h"
@@ -255,6 +256,21 @@ bool bare_media_init(const BareBoot *boot)
     }
     if (shared_overlay_limit)
         bare_serial("Bare86: guest disk shared RAM overlay expanded\n");
+    if (boot->emmc_guest) {
+        if (boot->firmware != BARE_UEFI || (!!shared_overlay_limit == boot->persistent_disk) ||
+            boot->local_disk || boot->setup_test || boot->disk.size ||
+            (boot->flags & (BARE_EXTERNAL_DISKS | BARE_SETTINGS_DISK | BARE_INLINE_TYPE)))
+            return false;
+        Medium *disk = &media[BARE_MEDIA_PRIMARY];
+        disk->size = bare_emmc_open(boot->emmc_base, boot->persistent_disk);
+        if (!disk->size)
+            return false;
+        disk->read_blocks = bare_emmc_read;
+        disk->persistent = boot->persistent_disk;
+        disk->write_sector = disk->persistent ? bare_emmc_write : NULL;
+        bare_serial(disk->persistent ? "Bare86: verified eMMC guest writes enabled\n" :
+                                       "Bare86: eMMC guest container, writes in RAM\n");
+    }
     if (boot->disk.size) {
         media[0].ram = (void *)(uintptr_t)boot->disk.base;
         media[0].size = boot->disk.size;

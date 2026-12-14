@@ -50,6 +50,7 @@ void bare_serial(const char *s) { (void)s; }
 void bare_serial_hex(uint64_t v) { (void)v; }
 void bare_halt(void) { ExitProcess(99); for (;;) {} }
 void bare_load_idt(void) {}
+void bare_scanout_cache_init(void) {} /* PAT writes require a physical AP. */
 uint64_t bare_time_us(void) { return 1000; }
 uintptr_t bare_page_root(void) { return 0x2000; }
 uint32_t bare_timer_sync_limit(void) { return 0; }

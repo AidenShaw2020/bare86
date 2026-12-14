@@ -346,6 +346,7 @@ static bool clock_matches(Ap *ap, uint32_t limit, bool fence)
 
 static _Noreturn void ap_entry(void *context)
 {
+    bare_scanout_cache_init();
     Ap *ap = context;
     bare_load_idt();
     Cpu cpu = topology();

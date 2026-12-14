@@ -27,11 +27,16 @@ typedef enum {
     G3D_DEPTH_LEQUAL, G3D_DEPTH_GREATER, G3D_DEPTH_NOT_EQUAL, G3D_DEPTH_GEQUAL,
 } G3dDepthCompare;
 
+typedef enum {
+    G3D_TEX_BGRA8888, G3D_TEX_ARGB1555, G3D_TEX_ARGB4444
+} G3dTextureFormat;
+
 typedef struct {
     uint32_t color;        /* GPU address of the color surface */
     uint32_t pitch;        /* bytes */
     uint32_t width, height;
-    uint32_t texture;      /* GPU address of an ARGB8888 texture, 0 for none */
+    uint32_t texture;      /* GPU address, 0 for none */
+    G3dTextureFormat texture_format;
     uint32_t tex_width, tex_height, tex_pitch;
     bool bilinear;
     bool clamp_to_edge, clamp_u, clamp_v, mirror_u, mirror_v;
@@ -41,6 +46,11 @@ typedef struct {
     uint32_t depth_pitch, depth_rows;
     G3dDepthCompare depth_compare;
     bool depth_write;
+    bool alpha_test;
+    uint8_t alpha_ref;
+    G3dDepthCompare alpha_compare;
+    bool source_over;      /* straight alpha, RGB565 destination */
+    bool additive;         /* use ONE as destination weight instead */
 } G3dTarget;
 
 #ifdef BARE86_BUILD

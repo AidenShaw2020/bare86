@@ -5,6 +5,8 @@
 #include "display.h"
 #include "hda_display.h"
 #include "host_audio.h"
+#include "pcm_copy.h"
+#include "computer_info.h"
 #include "edid.h"
 #include "payload.h"
 #include "pci_host.h"
@@ -728,6 +730,31 @@ static bool prepare_controller(BarePci dev)
     return false;
 }
 
+static bool analog_detected, digital_detected;
+
+/* Inventory converter paths while the BSP owns the command interface.
+ * Do not change routing or start another DMA engine here. */
+static void inventory_pins(void)
+{
+    unsigned groups = parameter(0, 4), first = (groups >> 16) & 255;
+    for (unsigned group = first; group < first + (groups & 255) && group < 128; ++group) {
+        if ((parameter(group, 5) & 255) != 1) continue;
+        unsigned nodes = parameter(group, 4), start = (nodes >> 16) & 255;
+        for (unsigned n = start; n < start + (nodes & 255) && n < 128; ++n) {
+            unsigned caps = parameter(n, 9);
+            if (((caps >> 20) & 15) != 4) continue;
+            unsigned pin = parameter(n, 12);
+            if (!(pin & 16)) continue;
+            if (caps & (1u << 9)) {
+                if (bare_hda_display_capable(pin) && bare_hda_display_present(verb, n))
+                    digital_detected = true;
+            } else if (analog_pin_priority(n, pin, BARE_HDA_ANALOG_AUTO) != ANALOG_SKIP) {
+                analog_detected = true;
+            }
+        }
+    }
+}
+
 static void read_display_codecs(BarePci device)
 {
     command->intel_display_codecs = 0;
@@ -740,7 +767,10 @@ static void read_display_codecs(BarePci device)
             continue;
         command->codec = codec;
         const uint32_t id = parameter(0, 0);
-        if (id && id != UINT32_MAX) command->codec_ids[codec] = id;
+        if (id && id != UINT32_MAX) {
+            command->codec_ids[codec] = id;
+            if (bare_settings_machine()) inventory_pins();
+        }
         if (intel && ((id & 0xFFFF0000u) == 0x80860000u) &&
             (id & 0xFFFFu) >= 0x2809u && (id & 0xFFFFu) <= 0x281fu)
             command->intel_display_codecs |= 1u << codec;
@@ -1311,6 +1341,68 @@ static void pump_hda(BareAudioFill fill, bool worker)
     }
 }
 
+/* Native mixer fan-out. The BSP renders each period once. Display DMA
+ * stays the master when both paths run, even when its output is muted. */
+static bool use_lpe, use_ssp, copy_usb;
+static BarePcmCopy usb_copy;
+static int phones_level = -1;
+extern bool lpe_init(uint32_t rate);
+extern int lpe_pump(BareAudioFill fill);
+extern bool analog_init(void);
+extern void analog_put(const int16_t *, int);
+extern void analog_feed(void);
+extern uint32_t analog_level(void);
+extern void analog_set_volume(int);
+
+static void read_usb_copy(int16_t *dst, int frames)
+{
+    pcm_copy_read(&usb_copy, dst, (unsigned)frames);
+}
+
+static void render_primary(int16_t *dst, int frames)
+{
+    bare_audio_render(dst, frames);
+    if (!use_ssp && !copy_usb) return;
+    const int route = bare_settings_audio_get();
+    bool analog_on = route == BARE_AUDIO_ANALOG || route == BARE_AUDIO_BOTH ||
+                     (route == BARE_AUDIO_AUTO && use_ssp);
+    if (use_ssp) {
+        /* HPOVOL is after the branch. Headphone gain never changes HDMI. */
+        static const int16_t quiet[FRAMES * 2];
+        analog_put(analog_on ? dst : quiet, frames);
+    }
+    if (copy_usb) {
+        if (analog_on) pcm_copy_push(&usb_copy, dst, frames);
+        else usb_copy.count = 0;
+    }
+    if (route == BARE_AUDIO_ANALOG || route == BARE_AUDIO_OFF)
+        memset(dst, 0, (size_t)frames * 2 * sizeof(*dst));
+}
+
+static void service_secondary(void)
+{
+    if (use_ssp) {
+        int wanted = __atomic_load_n(&g_mix_level[MIX_HEADPHONES], __ATOMIC_RELAXED);
+        if (wanted != phones_level && wanted >= 0 && wanted <= 16) {
+            analog_set_volume(wanted ? (16 - wanted) * 2 : -1);
+            phones_level = wanted;
+        }
+    }
+    if (copy_usb) {
+        if (!bare_xhci_audio_class() || __atomic_load_n(&g_audio_pause, __ATOMIC_ACQUIRE))
+            usb_copy.count = 0;
+        if (bare_xhci_audio_class()) bare_xhci_audio_pump(read_usb_copy);
+    }
+}
+
+static void serve_ssp_only(BareAudioFill fill)
+{
+    static int16_t buf[FRAMES * 2];
+    analog_feed();
+    if (analog_level() < 2048) fill(buf, FRAMES);
+    analog_feed();
+}
+
 static bool usb_audio_selected;
 
 bool bare_audio_has_worker(void)
@@ -1344,8 +1436,61 @@ bool bare_audio_start(PC *pc, bool high_mmio, uint32_t flags, BareHdaAnalogPrefe
     return digital && bare_hda_start(pc, high_mmio, true, monitor_id, true);
 }
 
+/* Entered once on the BSP before the audio/display workers start. */
+bool bare_audio_setup(PC *pc, const BareBoot *boot, BareHdaAnalogPreference preference)
+{
+    uint32_t flags = bare_settings_audio_flags();
+    const bool uefi = boot->firmware == BARE_UEFI;
+    if (!bare_settings_machine())
+        return flags && bare_audio_start(pc, uefi, flags, preference);
+    if (!flags) {
+        bare_audio_capabilities(false, false, false, false);
+        return false;
+    }
+    const bool digital = (boot->flags & BARE_DISPLAY_AUDIO) != 0;
+    const bool analog = (boot->flags & BARE_HDA_AUDIO) != 0;
+    const bool usb = analog && bare_xhci_audio_class();
+    if (uefi && digital && (bare_pci_read((BarePci){0x80001000u}, 0) & 0xfffcffffu) == 0x22b08086u &&
+        boot->rsdp && !bare_acpi_table(boot, "DMAR") && !bare_acpi_table(boot, "IVRS"))
+        use_lpe = lpe_init(48000);
+    if (analog && uefi && bare_board_ssp_ready() && !usb)
+        use_ssp = analog_init();
+    if (use_lpe || use_ssp) {
+        bare_serial(use_lpe ? "Bare86: LPE digital PCM started\n" : "Bare86: no LPE digital PCM\n");
+        if (use_ssp) bare_serial("Bare86: RT5672 headphones started\n");
+        bare_audio_bind(pc);
+        copy_usb = use_lpe && usb;
+        bare_audio_capabilities(use_ssp || copy_usb, use_lpe, use_ssp || copy_usb, false);
+        service_secondary();
+        return true;
+    }
+    /* USB has a separate interface. Its packets never borrow the HDA
+     * stream descriptor, codec route or output lock. */
+    if (usb && digital) flags |= BARE_DISPLAY_AUDIO;
+    bool started = bare_audio_start(pc, uefi, flags, preference);
+    if (!started && flags != (boot->flags & BARE_AUDIO_FLAGS) && !pcm_handoff_uncertain)
+        started = bare_audio_start(pc, uefi, boot->flags & BARE_AUDIO_FLAGS, preference);
+    bool screen = output && output->route.link != HDA_NO_DISPLAY;
+    bool pins = output && !screen;
+    copy_usb = screen && usb;
+    bare_audio_capabilities(usb || (started && !screen) || analog_detected,
+                            screen || digital_detected, copy_usb, pins);
+    return started;
+}
+
 bool bare_audio_pump(uint64_t now)
 {
+    if (use_ssp) analog_feed();
+    service_secondary();
+    if (use_lpe) {
+        lpe_pump(render_primary);
+        if (use_ssp) analog_feed();
+        return true;
+    }
+    if (use_ssp) {
+        serve_ssp_only(render_primary);
+        return true;
+    }
     if (usb_audio_selected) {
         if (!bare_xhci_audio_class())
             return false;
@@ -1355,7 +1500,7 @@ bool bare_audio_pump(uint64_t now)
          * interval avoids repeated MMIO reads during every guest CPU step. */
         if (output && now >= output->next_bsp_poll) {
             output->next_bsp_poll = now + HDA_BSP_POLL_US;
-            pump_hda(bare_audio_render, false);
+            pump_hda(render_primary, false);
         }
         bare_ac97_pump(bare_audio_render);
     }
@@ -1364,13 +1509,21 @@ bool bare_audio_pump(uint64_t now)
 
 void bare_audio_produce(uint64_t now)
 {
+    service_secondary();
+    if (use_ssp && !use_lpe) {
+        if (analog_level() < 2048) {
+            static int16_t block[FRAMES * 2];
+            render_primary(block, FRAMES);
+        }
+        return;
+    }
     check_position_hint(now);
     unsigned write = __atomic_load_n(&staged_write, __ATOMIC_RELAXED);
     unsigned read = __atomic_load_n(&staged_read, __ATOMIC_ACQUIRE);
     const unsigned capacity = output ? HDA_STAGED_PERIODS : AC97_STAGED_PERIODS;
     if (write - read >= capacity)
         return;
-    bare_audio_render(staged[write % STAGED_RING_SIZE], FRAMES);
+    render_primary(staged[write % STAGED_RING_SIZE], FRAMES);
     __atomic_store_n(&staged_write, write + 1, __ATOMIC_RELEASE);
 }
 
@@ -1390,6 +1543,12 @@ static void copy_period(int16_t *dst, int frames)
 void bare_audio_worker(void)
 {
     while (!bare_s3_park_requested()) {
+        if (use_ssp) analog_feed();
+        if (use_lpe) lpe_pump(copy_period);
+        if (use_ssp || use_lpe) {
+            cpu_pause();
+            continue;
+        }
         if (!__atomic_load_n(&output_handoff, __ATOMIC_ACQUIRE) && output_try_lock()) {
             pump_hda(copy_period, true);
             output_unlock();
@@ -1419,6 +1578,7 @@ static bool display_audio_active(void)
 
 bool bare_s3_audio_ready(unsigned display_port)
 {
+    if (use_lpe || use_ssp) return false;
     if (pcm_handoff_uncertain)
         return false;
     if (!display_audio_active())

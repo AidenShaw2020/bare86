@@ -16,6 +16,7 @@
  *      * NVIDIA Volta-Blackwell: RAMIN(0x200) + NV_PBUS_BAR2_BLOCK(0x1714) + 2-level MMU v2 + NV_PFB_PRI_MMU_INVALIDATE(0x100CB0)
  *                               + NV_PGRAPH_PRI_FECS_CTXSW_MAILBOX(0x409800 Volta) / NV_PGSP_FALCON_MAILBOX0(0x110040 Turing..Blackwell) */
 #include "render_universal.h"
+#include "payload.h"
 #include "iommu_vtd.h"
 #include "iommu_amdvi.h"
 #include "boot.h"
@@ -5168,6 +5169,17 @@ static bool verify_registered_fw_identity(const BareGpuProfile *prof)
 static bool arm_native_hw_ring(BarePci dev, const BareGpuProfile *prof)
 {
     active_mmio = 0u;
+    /* The generic Gen8 engine maps its framebuffer starting at GGTT page
+     * zero. The Cherryview firmware can still scan out from those pages.
+     * With a live display or the isolated renderer, leave that range and
+     * the shared render ring alone, including during resume. */
+    if (active_boot && (active_boot->framebuffer.span.size ||
+                        (active_boot->flags & BARE_EXPERIMENTAL_GEN8)) &&
+        prof->arch == BARE_GPU_INTEL_GEN8 &&
+        (bare_pci_read(dev, 0) & 0xfffcffffu) == 0x22b08086u) {
+        bare_serial("Bare86: reserving Cherryview scanout and render ring\n");
+        return false;
+    }
     if (uefi_mmio_map_failed)
         return false;
     if (!verify_registered_fw_identity(prof))
@@ -7350,6 +7362,11 @@ int bare_gpu_driver_texture_prefix(uint8_t *lfb, const WgpuTextureTriangleComman
 {
     if (active_caps.backend == BARE_GPU_BACKEND_VIRGL) {
         return bare_virgl_texture_prefix(lfb, commands, count);
+    }
+    if (active_caps.backend == BARE_GPU_BACKEND_GEN8_HW) {
+        if (active_caps.quarantined || suspended || !active_lfb_size || lfb != active_lfb)
+            return 0;
+        return bare_gen8_texture_prefix(lfb, commands, count);
     }
     if (!active_caps.hw_ring_armed || active_caps.quarantined || suspended ||
         !active_caps.can_3d_triangle || !active_caps.has_35arch_bridge ||

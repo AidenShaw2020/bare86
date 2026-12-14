@@ -14,6 +14,18 @@ typedef struct {
 static Machine machine;
 static unsigned revision;
 
+static bool ssp_mapped;
+
+void bare_board_ssp_mapped(void)
+{
+    ssp_mapped = true;
+}
+
+bool bare_board_ssp_ready(void)
+{
+    return ssp_mapped && !strcmp(machine.vendor, "Dell Inc.") && !strcmp(machine.model, "Wyse 3040 Thin Client");
+}
+
 static unsigned word(const uint8_t *p)
 {
     return p[0] | ((unsigned)p[1] << 8);

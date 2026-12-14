@@ -4,6 +4,14 @@
 
 #include <stdint.h>
 
+/* Optional, synchronous private aperture. A dword write of the descriptor
+ * offset to SYNC_SUBMIT selects fence offset zero and executes the same
+ * validated portable submission as SUBMIT. Before returning, descriptor
+ * word 0 is replaced by RESULT_TAG | submit_result. The four descriptor
+ * words belong to the device during the call. No raw or deferred submits. */
+#define WGPU_FEATURE_SYNC_SUBMIT 4194304u
+#define WGPU_REG_SYNC_SUBMIT 0x44u
+#define WGPU_SYNC_RESULT_TAG 0x42530000u
 #define WGPU_FEATURE_TRIANGLE 4u
 #define WGPU_FEATURE_DEPTH_CONTROL 8u
 #define WGPU_FEATURE_GOURAUD 16u
@@ -59,6 +67,10 @@ typedef struct {
  * Bytes select the count. One fence covers the fully validated array.
  * BATCH allows eight records. BATCH_LARGE raises that limit to 24. */
 #define WGPU_FLAG_TEXTURE_BATCH 16u
+/* Same bounded array of packets, with every texture field set to zero.
+ * Each triangle may still use independent vertex colors and alpha. */
+#define WGPU_FEATURE_FLAT_BATCH 8388608u
+#define WGPU_FLAG_FLAT_BATCH 8192u
 #define WGPU_TEXTURE_BATCH_MAX 8u
 #define WGPU_TEXTURE_BATCH_LARGE_MAX 24u
 #define WGPU_FLAG_TRIANGLE 4u

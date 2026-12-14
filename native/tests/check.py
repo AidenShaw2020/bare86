@@ -383,6 +383,9 @@ def main():
         extra = ["--wait-for", "guest WGPU rectangles and triangles ",
                  "--expect", "guest WGPU rectangles and triangles OK",
                  "--expect", "Bare86: WGPU rectangle backend uses native CPU"]
+        if args.experimental_gen8 and not (args.virgl or args.virgl_vga):
+            extra += ["--expect", "guest synchronous WGPU completion OK",
+                      "--expect", "guest WGPU untextured batch OK"]
         if args.virgl_vga:
             extra += ["--expect", "Bare86: framebuffer written"]
         if args.virgl or args.virgl_vga:

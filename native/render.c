@@ -580,6 +580,8 @@ static void render_texture_batch(void *opaque, const WgpuTextureTriangleCommand 
                 if (!bare_gpu_driver_direct_triangle(opaque, &commands[i].triangle, &commands[i].texture))
                     raster_triangle(opaque, &commands[i].triangle, &commands[i].texture, NULL, 0, false);
             }
+        } else if (!commands[i].texture.pixel_bytes) {
+            render_triangle(opaque, &commands[i++].triangle);
         } else {
             render_texture_triangle(opaque, &commands[i++]);
         }
@@ -603,9 +605,10 @@ bool wgpu_platform_backend(unsigned aperture_mb, uint8_t *lfb, uint32_t lfb_size
         !lfb || !lfb_size)
         return false;
     uint32_t bytes = aperture_mb << 20;
-    uint8_t *aperture = calloc(1, bytes);
+    uint8_t *aperture = aligned_alloc(4096, bytes);
     if (!aperture)
         return false;
+    memset(aperture, 0, bytes);
     const bool direct_scanout = bare_virgl_prepare_direct_scanout();
     const BareGpuDriverCaps *caps = bare_gpu_driver_probe(lfb, lfb_size);
     const bool virgl_resident = (caps && caps->backend == BARE_GPU_BACKEND_VIRGL);
@@ -615,6 +618,7 @@ bool wgpu_platform_backend(unsigned aperture_mb, uint8_t *lfb, uint32_t lfb_size
         .opaque = lfb,
         .aperture = aperture,
         .aperture_size = bytes,
+        .private_ram = caps && !caps->hw_ring_armed && !has_resident && !direct_scanout,
         .lfb_size = lfb_size,
         .open = render_open,
         .status = render_status,
@@ -628,6 +632,7 @@ bool wgpu_platform_backend(unsigned aperture_mb, uint8_t *lfb, uint32_t lfb_size
         .additive_blend = true,
         .alpha_test = true,
         .texture_triangle = render_texture_triangle,
+        .flat_batch = caps && !caps->hw_ring_armed && !has_resident && !direct_scanout,
         .texture_batch = render_texture_batch,
         .resident_begin = has_resident ? bare_gpu_driver_resident_begin : NULL,
         .resident_switch = ((virgl_resident && direct_scanout) || native_resident) ? bare_gpu_driver_resident_switch : NULL,

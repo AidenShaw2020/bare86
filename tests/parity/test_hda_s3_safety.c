@@ -101,6 +101,23 @@ void bare_display_dce_pcm_stop(uint32_t pci, unsigned pin) { (void)pci; (void)pi
 
 /* Stubs for external audio/display/USB dependencies */
 volatile int g_audio_pause;
+/* This fixture supplies only the HDA device. Reject unexpected use
+ * of the independent display engine and headphone codec. */
+bool bare_settings_machine(void) { return false; }
+uint32_t bare_settings_audio_flags(void) { return BARE_HDA_AUDIO; }
+int bare_settings_audio_get(void) { return 0; }
+void bare_audio_capabilities(bool a, bool d, bool both, bool pins)
+{ (void)a; (void)d; (void)both; (void)pins; }
+const uint8_t *bare_acpi_table(const BareBoot *boot, const char *sig)
+{ (void)boot; (void)sig; return NULL; }
+bool bare_board_ssp_ready(void) { return false; }
+bool lpe_init(uint32_t rate) { (void)rate; fail(90); return false; }
+int lpe_pump(BareAudioFill fill) { (void)fill; fail(91); return 0; }
+bool analog_init(void) { fail(92); return false; }
+void analog_set_volume(int volume) { (void)volume; fail(93); }
+void analog_feed(void) { fail(94); }
+uint32_t analog_level(void) { fail(95); return 0; }
+void analog_put(const int16_t *buf, int frames) { (void)buf; (void)frames; fail(96); }
 void bare_audio_bind(PC *pc) { (void)pc; }
 static unsigned g_render_calls;
 void bare_audio_render(int16_t *dst, int frames) { g_render_calls++; memset(dst, 0, (size_t)frames * 4u); }

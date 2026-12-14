@@ -5,6 +5,7 @@
 #include "boot.h"
 
 #define BARE_PAYLOAD_MAGIC 0x33443842u
+#define BARE_EMMC_MAGIC 0x4d453842u /* B8EM: eMMC guest container */
 #define BARE_HEAP_OVERHEAD_MIB 32u
 #define BARE_VOODOO2_HEAP_MIB 112u
 #define BARE_MAX_DISK (64u * 1024u * 1024u)
@@ -78,7 +79,13 @@ static inline size_t bare_payload_bytes(const BarePayload *payload)
     uint32_t external = payload->flags & BARE_EXTERNAL_DISKS;
     unsigned guest_mib = payload->memory_mib & BARE_PAYLOAD_GUEST_MIB_MASK;
     unsigned overlay_mib = (payload->memory_mib & ~BARE_PAYLOAD_MEDIA_MASK) >> BARE_PAYLOAD_OVERLAY_SHIFT;
-    if (payload->magic != BARE_PAYLOAD_MAGIC ||
+    const bool emmc = payload->magic == BARE_EMMC_MAGIC;
+    const bool persistent = (payload->memory_mib & BARE_PAYLOAD_PERSISTENT_DISK) != 0;
+    if ((!emmc && payload->magic != BARE_PAYLOAD_MAGIC) ||
+        (emmc && (external || payload->disk_size ||
+                  (persistent == !!(payload->flags & BARE_LARGE_DISK_OVERLAY)) ||
+                  (payload->flags & (BARE_SETTINGS_DISK | BARE_INLINE_TYPE | BARE_PCI_GAMES)) ||
+                  (payload->memory_mib & (BARE_PAYLOAD_LOCAL | BARE_PAYLOAD_TEST)))) ||
         payload->rom_size < 16 || payload->rom_size > 256u * 1024u ||
         payload->video_rom_size > 128u * 1024u ||
         payload->disk_size > BARE_MAX_DISK || (payload->disk_size & 511) ||
@@ -110,13 +117,13 @@ static inline size_t bare_payload_bytes(const BarePayload *payload)
         (external & (external - 1)) ||
         (external && payload->disk_size) ||
         ((payload->memory_mib & BARE_PAYLOAD_PERSISTENT_DISK) &&
-         !external) ||
+         !external && !emmc) ||
         (payload->flags & BARE_INLINE_TYPE) == BARE_INLINE_TYPE ||
         ((payload->flags & BARE_INLINE_TYPE) && !payload->disk_size) ||
         ((payload->flags & BARE_INLINE_FDD) &&
          (payload->disk_size < 160u * 1024u || payload->disk_size > 2880u * 1024u)) ||
         guest_mib < 4 || guest_mib > 256 ||
-        (overlay_mib && (!(payload->flags & BARE_LARGE_DISK_OVERLAY) || !external ||
+        (overlay_mib && (!(payload->flags & BARE_LARGE_DISK_OVERLAY) || (!external && !emmc) ||
                          (overlay_mib != 64 && overlay_mib != 128))))
         return 0;
     return sizeof(*payload) + payload->rom_size + payload->video_rom_size + payload->disk_size;
@@ -137,6 +144,10 @@ static inline bool bare_payload_bind(BareBoot *boot, BareSpan span)
     boot->video_rom = (BareSpan){base, payload->video_rom_size};
     base += payload->video_rom_size;
     boot->disk = (BareSpan){base, payload->disk_size};
+    if (payload->magic == BARE_EMMC_MAGIC && boot->firmware != BARE_UEFI)
+        return false;
+    boot->emmc_guest = payload->magic == BARE_EMMC_MAGIC;
+    boot->emmc_base = 0;
     boot->flags = payload->flags;
     boot->guest_mib = payload->memory_mib & BARE_PAYLOAD_GUEST_MIB_MASK;
     boot->local_disk = (payload->memory_mib & BARE_PAYLOAD_LOCAL) != 0;

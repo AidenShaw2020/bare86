@@ -12,6 +12,7 @@
 #include "x86.h"
 
 enum { COM1 = 0x3f8 };
+static bool serial_ready;
 
 void bare_serial_init(void)
 {
@@ -22,10 +23,15 @@ void bare_serial_init(void)
     out8(COM1 + 3, 3);
     out8(COM1 + 2, 0xc7);
     out8(COM1 + 4, 3);
+    /* Unimplemented legacy I/O may read as all ones or never assert
+     * THRE. A failed debug sink must not stall each subsequent byte. */
+    serial_ready = in8(COM1 + 5) != 0xff;
 }
 
 static void serial_char(char ch)
 {
+    if (!serial_ready)
+        return;
     for (unsigned wait = 0; wait < 65536; ++wait) {
         if (in8(COM1 + 5) & 0x20) {
             out8(COM1, (uint8_t)ch);
@@ -33,6 +39,7 @@ static void serial_char(char ch)
         }
         cpu_pause();
     }
+    serial_ready = false;
 }
 
 void bare_serial(const char *line)
@@ -297,9 +304,26 @@ static void try_bios_esp_gpu_firmware(BareBoot *runtime_boot)
     (void)bare_usb_storage_probe_esp(false, bios_esp_visit_disk, &ctx);
 }
 
+uintptr_t bare_scanout_root;
+
+/* PAT is per logical CPU. Only the private x64 layout uses slot 4,
+ * and only for the GOP scanout. Never change firmware page tables. */
+void bare_scanout_cache_init(void)
+{
+#if UINTPTR_MAX > UINT32_MAX
+    if (!bare_scanout_root || bare_page_root() != bare_scanout_root) return;
+    uint64_t pat = rdmsr(0x277);
+    if (((pat >> 32) & 255) == 1) return;
+    __asm__ volatile("mfence" ::: "memory");
+    wrmsr(0x277, (pat & ~(255ull << 32)) | (1ull << 32));
+    __asm__ volatile("mov %0, %%cr3" :: "r"(bare_scanout_root) : "memory");
+#endif
+}
+
 _Noreturn void bare_runtime(const BareBoot *boot)
 {
     initialize_idt();
+    bare_scanout_cache_init();
     bare_serial_init();
     if (!boot || boot->magic != BARE_BOOT_MAGIC || boot->version != BARE_BOOT_VERSION ||
         boot->size != sizeof(*boot) || boot->range_count > BARE_MAX_RANGES ||

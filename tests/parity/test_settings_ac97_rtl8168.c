@@ -1,6 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Independent behavioral & negative tests for ACTIVE native/settings.c, native/ac97.c & native/rtl8168.c. */
 #include "settings.h"
+/* The settings fixture has one display. The mirror path is covered in
+ * native/tests/check_outputs.py with both shared and separate scanouts. */
+bool bare_mirror_available(void) { return false; }
+int bare_mirror_get(void) { return 0; }
+void bare_mirror_set(int enabled) { (void)enabled; }
 #include "ata.h"
 #include "host_audio.h"
 #include "config_save.h"

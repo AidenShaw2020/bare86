@@ -26,6 +26,33 @@ struct WgpuState {
     bool parked_valid;
 };
 
+/* BAR0 always contains device registers. BAR2 may only be exposed as
+ * ordinary guest memory when the backend explicitly owns a private,
+ * CPU-coherent allocation and has no special store or mapping hooks. */
+bool wgpu_overlaps(const WgpuState *s, uint32_t base, uint64_t end)
+{
+    return s && ((s->bar0 && base < (uint64_t)s->bar0 + REG_BYTES && s->bar0 < end) ||
+                 (s->bar2 && base < (uint64_t)s->bar2 + s->be.aperture_size && s->bar2 < end));
+}
+
+bool wgpu_register_dword(const WgpuState *s, uint32_t addr)
+{
+    return s && s->bar0 && !(addr & 3u) && addr - s->bar0 <= REG_BYTES - 4u;
+}
+
+bool wgpu_ram_window(const WgpuState *s, uint32_t *base, uint32_t *size, uint8_t **ram)
+{
+    if (!s || !s->bar2 || !s->be.private_ram || s->be.write || s->be.map_aperture ||
+        s->be.submit || s->be.resident_begin ||
+        (s->bar0 && (uint64_t)s->bar0 + REG_BYTES > s->bar2 &&
+         s->bar0 < (uint64_t)s->bar2 + s->be.aperture_size))
+        return false;
+    *base = s->bar2;
+    *size = s->be.aperture_size;
+    *ram = s->be.aperture;
+    return true;
+}
+
 static void set_bar(void *opaque, int bar, uint32_t addr, bool enabled)
 {
     WgpuState *s = opaque;
@@ -335,10 +362,11 @@ static int submit_triangle(WgpuState *s, uint32_t at, uint32_t bytes, uint32_t f
     return result;
 }
 
-static int submit_texture_batch(WgpuState *s, uint32_t at, uint32_t bytes, uint32_t fence, bool resident)
+static int submit_triangle_batch(WgpuState *s, uint32_t at, uint32_t bytes, uint32_t fence,
+                                 bool resident, bool flat)
 {
     WgpuTextureTriangleCommand packets[WGPU_TEXTURE_BATCH_LARGE_MAX];
-    if (!s->be.triangle || !s->be.texture_triangle || !s->be.texture_batch ||
+    if ((flat && !s->be.flat_batch) || !s->be.triangle || !s->be.texture_triangle || !s->be.texture_batch ||
         !bytes || bytes > sizeof(packets) || bytes % sizeof(packets[0]))
         return WGPU_SUBMIT_BAD_DESCRIPTOR;
     s->be.sync(s->be.opaque, s->be.aperture + at, bytes);
@@ -346,7 +374,8 @@ static int submit_texture_batch(WgpuState *s, uint32_t at, uint32_t bytes, uint3
     const unsigned count = bytes / sizeof(packets[0]);
     /* Validate before the first draw so the guest can retry rejected lists. */
     for (unsigned i = 0; i < count; ++i)
-        if (!triangle_valid(s, &packets[i], true))
+        if (!triangle_valid(s, &packets[i], !flat) ||
+            (flat && memcmp(&packets[i].texture, &(WgpuTriangleTexture){0}, sizeof(WgpuTriangleTexture))))
             return WGPU_SUBMIT_BAD_DESCRIPTOR;
     if (resident && s->parked_valid) {
         for (unsigned i = 0; i < count; ++i) {
@@ -463,7 +492,7 @@ static uint32_t submit(WgpuState *s, uint32_t desc)
     } else if (d[3] == WGPU_FLAG_RESIDENT_DRAW) {
         if (!s->resident_active)
             return WGPU_SUBMIT_BAD_DESCRIPTOR;
-        r = submit_texture_batch(s, batch, bytes, fence, true);
+        r = submit_triangle_batch(s, batch, bytes, fence, true, false);
     } else if (d[3] == WGPU_FLAG_RESIDENT_FLAT) {
         if (!s->resident_active || !s->be.resident_flat)
             return WGPU_SUBMIT_BAD_DESCRIPTOR;
@@ -474,8 +503,8 @@ static uint32_t submit(WgpuState *s, uint32_t desc)
         r = submit_rectangle(s, batch, bytes, fence, true);
     } else if (d[3] == WGPU_FLAG_RECTANGLE) {
         r = submit_rectangle(s, batch, bytes, fence, false);
-    } else if (d[3] == WGPU_FLAG_TEXTURE_BATCH) {
-        r = submit_texture_batch(s, batch, bytes, fence, false);
+    } else if (d[3] == WGPU_FLAG_TEXTURE_BATCH || d[3] == WGPU_FLAG_FLAT_BATCH) {
+        r = submit_triangle_batch(s, batch, bytes, fence, false, d[3] == WGPU_FLAG_FLAT_BATCH);
     } else if (d[3] == WGPU_FLAG_TRIANGLE || d[3] == WGPU_FLAG_TEXTURE_TRIANGLE) {
         r = submit_triangle(s, batch, bytes, fence, d[3] == WGPU_FLAG_TEXTURE_TRIANGLE, false);
     } else {
@@ -491,10 +520,16 @@ static uint32_t submit(WgpuState *s, uint32_t desc)
         s->submits++;
         if ((d[3] & WGPU_FLAG_USER_3D) || d[3] == WGPU_FLAG_TRIANGLE ||
             d[3] == WGPU_FLAG_TEXTURE_TRIANGLE || d[3] == WGPU_FLAG_TEXTURE_BATCH ||
-            d[3] == WGPU_FLAG_RESIDENT_DRAW || d[3] == WGPU_FLAG_RESIDENT_FLAT)
+            d[3] == WGPU_FLAG_FLAT_BATCH || d[3] == WGPU_FLAG_RESIDENT_DRAW || d[3] == WGPU_FLAG_RESIDENT_FLAT)
             s->user_3d_submits++;
     }
     return (uint32_t)r;
+}
+
+static bool sync_submit_supported(const WgpuState *s)
+{
+    return s->be.private_ram && s->be.rectangle && !s->be.submit && !s->be.write &&
+           !s->be.map_aperture && !s->be.resident_begin;
 }
 
 uint32_t wgpu_reg_read(WgpuState *s, uint32_t reg)
@@ -514,7 +549,10 @@ uint32_t wgpu_reg_read(WgpuState *s, uint32_t reg)
     case WGPU_REG_COMPLETED: return fence_offset_valid(s) ? aperture_word(s, s->fence_offset) : 0;
     case WGPU_REG_RESETS: notice_resets(s); return s->resets_seen;
     case WGPU_REG_SUBMITS: return s->submits;
-    case WGPU_REG_FEATURES: return (resident_supported(s) ? WGPU_FEATURE_RESIDENT_COLOR |
+    case WGPU_REG_FEATURES: return (sync_submit_supported(s) ? WGPU_FEATURE_SYNC_SUBMIT : 0) |
+                                   (s->be.flat_batch && s->be.texture_batch && s->be.triangle &&
+                                    s->be.texture_triangle ? WGPU_FEATURE_FLAT_BATCH : 0) |
+                                   (resident_supported(s) ? WGPU_FEATURE_RESIDENT_COLOR |
                                    (s->be.resident_flat ? WGPU_FEATURE_RESIDENT_FLAT : 0) |
                                    (resident_present_supported(s) ? WGPU_FEATURE_RESIDENT_PRESENT : 0) |
                                    (s->be.resident_fill ? WGPU_FEATURE_RESIDENT_FILL : 0) |
@@ -544,6 +582,19 @@ void wgpu_reg_write(WgpuState *s, uint32_t reg, uint32_t value)
     switch (reg) {
     case WGPU_REG_FENCE_OFFSET: s->fence_offset = value; break;
     case WGPU_REG_SUBMIT: s->submit_result = submit(s, value); break;
+    case WGPU_REG_SYNC_SUBMIT:
+        if (!sync_submit_supported(s))
+            break;
+        /* Reserve the first eight bytes for the fence and guest sequence.
+         * Do not publish even an error through an invalid descriptor. */
+        if (value < 16 || (value & 15u) || value > s->be.aperture_size - 16u) {
+            s->submit_result = WGPU_SUBMIT_BAD_DESCRIPTOR;
+            break;
+        }
+        s->fence_offset = 0;
+        s->submit_result = submit(s, value);
+        set_aperture_word(s, value, WGPU_SYNC_RESULT_TAG | s->submit_result);
+        break;
     case WGPU_REG_ERROR_ACK:
         notice_resets(s);
         s->resets_acked = s->resets_seen;

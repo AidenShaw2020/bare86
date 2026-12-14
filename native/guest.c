@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "framebuffer.h"
+#include "mirror.h"
 #include "ftp/panel.h"
 #include "ftp/volumes.h"
 #include "display.h"
@@ -36,6 +37,7 @@
 #include "storage_pci.h"
 #include "ata.h"
 #include "volume.h"
+#include "emmc.h"
 #include "computer_info.h"
 #include "cpu_backend.h"
 #include "debug_host.h"
@@ -204,11 +206,11 @@ static void present_scaled(const BareFramebuffer *fb, const uint32_t *pixels,
 {
     int sx = 0, sy = 0, sw = surface_width, sh = surface_height;
     int mode = testing_pc ? PICTURE_4_3 : g_picture;
-    if (!testing_pc && voodoo_w && voodoo_h) {
+    if (pixels == surface && !testing_pc && voodoo_w && voodoo_h) {
         sw = voodoo_w; sh = voodoo_h;
         sx = (surface_width - sw)/2;
         sy = (surface_height - sh)/2;
-    } else if (!testing_pc && display_vga && display_vga->graphic_mode &&
+    } else if (pixels == surface && !testing_pc && display_vga && display_vga->graphic_mode &&
                display_vga->last_draw_w > 0 && display_vga->last_draw_h > 0 &&
                display_vga->last_draw_w <= surface_width && display_vga->last_draw_h <= surface_height &&
                display_vga->last_draw_x >= 0 && display_vga->last_draw_y >= 0 &&
@@ -260,7 +262,7 @@ static void present_scaled(const BareFramebuffer *fb, const uint32_t *pixels,
     }
 }
 
-static void present_surface(const BareFramebuffer *fb, const uint32_t *pixels,
+static void present_one(const BareFramebuffer *fb, const uint32_t *pixels,
                             int x, int y, int width, int height)
 {
     if (x < 0 || y < 0 || width <= 0 || height <= 0 ||
@@ -277,7 +279,8 @@ static void present_surface(const BareFramebuffer *fb, const uint32_t *pixels,
         height = (int)(fb->height - (unsigned)y);
 
     if (!boot_server && ((testing_pc && (pixels == surface || pixels == menu_surface)) ||
-        (pixels == surface && bare_settings_machine() && g_picture != PICTURE_SHARP_2X))) {
+        ((pixels == surface || pixels == menu_surface) && bare_settings_machine() &&
+         g_picture != PICTURE_SHARP_2X))) {
         present_scaled(fb, pixels, x, y, width, height);
         return;
     }
@@ -323,6 +326,74 @@ static void present_surface(const BareFramebuffer *fb, const uint32_t *pixels,
 }
 
 static unsigned vga_snapshot_dirty = 1;
+
+/* The display worker is held while Settings is open. The primary alone
+ * owns the shadow. Both active GOP surfaces use the same scaling geometry. */
+static BareFramebuffer other_output, original_output;
+static bool chv_ready, mirror_on, mirror_error;
+
+void bare_mirror_register(const BareFramebuffer *primary, const BareFramebuffer *other, bool trained)
+{
+    if (!bare_framebuffer_valid(primary)) return;
+    if (other) {
+        if (!bare_framebuffer_valid(other) || primary->width != other->width ||
+            primary->height != other->height ||
+            (primary->span.base < other->span.base + other->span.size &&
+             other->span.base < primary->span.base + primary->span.size)) return;
+        other_output = *other;
+    }
+    original_output = *primary;
+    chv_ready = trained;
+}
+
+bool bare_mirror_available(void)
+{
+    return menu_framebuffer && (chv_ready || other_output.span.base) &&
+           menu_framebuffer->span.base == original_output.span.base &&
+           menu_framebuffer->width == original_output.width &&
+           menu_framebuffer->height == original_output.height;
+}
+
+bool bare_mirror_failed(void) { return mirror_error; }
+int bare_mirror_get(void) { return mirror_on; }
+
+void bare_mirror_set(int enabled)
+{
+    if (!bare_mirror_available() || mirror_on == !!enabled) return;
+    mirror_error = false;
+    if (chv_ready) {
+        if (enabled && !chv_mirror_enable()) {
+            mirror_error = true;
+            return;
+        }
+        if (!enabled) chv_mirror_disable();
+    } else {
+        clear_framebuffer(&other_output);
+        cached_w = 0;
+    }
+    mirror_on = !!enabled;
+}
+
+const BareFramebuffer *bare_mirror_target(const BareFramebuffer *primary)
+{
+    return mirror_on && primary == menu_framebuffer && other_output.span.base ? &other_output : NULL;
+}
+
+static void present_surface(const BareFramebuffer *fb, const uint32_t *pixels,
+                            int x, int y, int width, int height)
+{
+    const BareFramebuffer *second = bare_mirror_target(fb);
+    const int old_w = cached_w, old_h = cached_h, old_mode = cached_mode;
+    present_one(fb, pixels, x, y, width, height);
+    if (!second) return;
+    if (old_w != cached_w || old_h != cached_h || old_mode != cached_mode) {
+        clear_framebuffer(second);
+        x = y = 0;
+        width = surface_width;
+        height = surface_height;
+    }
+    present_one(second, pixels, x, y, width, height);
+}
 
 static void present(void *opaque, int x, int y, int width, int height)
 {
@@ -734,6 +805,7 @@ static void menu_close(void)
         menu_framebuffer->height != (unsigned)surface_height ||
         (g_picture == PICTURE_4_3 && surface_width*3 != surface_height*4))) {
         clear_framebuffer(menu_framebuffer);
+        if (bare_mirror_target(menu_framebuffer)) clear_framebuffer(&other_output);
         if (framebuffer_shadow) memset(framebuffer_shadow->valid, 0, sizeof(framebuffer_shadow->valid));
     }
     present_surface(menu_framebuffer, surface, 0, 0, surface_width, surface_height);
@@ -1651,7 +1723,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
     }
 
     bare_start_step("Starting USB controllers");
-    machine_osd = boot->local_disk || ((boot->flags & BARE_INLINE_HDD) &&
+    machine_osd = boot->emmc_guest || boot->local_disk || ((boot->flags & BARE_INLINE_HDD) &&
                   !boot->setup_test && !(boot->flags & (BARE_EXTERNAL_DISKS | BARE_EXTERNAL_ATAPI |
                                                         BARE_SETTINGS_DISK | BARE_PCI_GAMES)));
     image_high_mmio = boot->firmware == BARE_UEFI;
@@ -1697,7 +1769,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
     bare_settings_open(boot->local_disk ? boot->flags & ~BARE_SETTINGS_DISK : boot->flags);
     bare_start_step("Opening the guest disk");
     if (!bare_media_init(boot))
-        wyse_fatal(boot->local_disk ? bare_media_error() :
+        wyse_fatal(boot->emmc_guest ? bare_emmc_error() : boot->local_disk ? bare_media_error() :
                    "configured companion guest disk missing or unsupported");
     int cpu_profile = pace_pending ? PC_CPU_PENTIUM_III : PC_CPU_PENTIUM;
     int vga_kb = bare_wgpu_workspace_mib(boot->flags) ? 8192 : 4096;
@@ -1741,7 +1813,10 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
         settingsui_init();
     }
     bare_start_step("Preparing graphics");
-    if (boot->flags & BARE_EXPERIMENTAL_GEN8)
+    /* Both isolated backends share one engine and use private physical
+     * buffers. They cannot use remapped addresses on IOMMU machines. */
+    const bool isolated_gen8 = (boot->flags & BARE_EXPERIMENTAL_GEN8) &&
+        boot->rsdp && !bare_acpi_table(boot, "DMAR") && !bare_acpi_table(boot, "IVRS") &&
         bare_gen8_configure();
     bare_virgl_configure(!have_fb);
     bare_virgl_set_scanout_size((unsigned)surface_width, (unsigned)surface_height);
@@ -1761,7 +1836,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
     bare_x86_direct_rmw_enabled = true;
     bare_x86_profile_enabled = (boot->flags & BARE_X86_TRANSLATE_PROFILE) != 0;
     load_bios_and_reset(pc);
-    if (pc->voodoo2 && (boot->flags & BARE_EXPERIMENTAL_GEN8)) {
+    if (pc->voodoo2 && isolated_gen8) {
         const bool attached = gpu3d_v2_attach_isolated(pc->voodoo2);
         bare_serial(attached ? "Bare86: isolated Gen8 Voodoo2 enabled after first swap\n" :
                                "Bare86: Gen8 unavailable for Voodoo2, using CPU renderer\n");
@@ -1784,7 +1859,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
     const uint32_t audio_flags = bare_settings_audio_flags();
     const BareHdaAnalogPreference hda_analog = bare_settings_hda_analog_get();
     const bool late_usb_audio = (audio_flags & BARE_HDA_AUDIO) && (boot->flags & BARE_USB_AUDIO);
-    bool audio = audio_flags && bare_audio_start(pc, boot->firmware == BARE_UEFI, audio_flags, hda_analog);
+    bool audio = bare_audio_setup(pc, boot, hda_analog);
     bare_start_step("Starting Ethernet");
     if (boot->flags & BARE_ETHERNET)
         bare_ethernet_bind(pc->ne2000, boot->firmware == BARE_UEFI);

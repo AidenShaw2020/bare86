@@ -42,7 +42,11 @@
  *  38  SUBMITS        R   accepted submits so far
  *  3C  FEATURES       R   bit 0: descriptor USER_3D classification supported
  *                         bit 1: CPU-coherent synchronous rectangles
+ *                         bit 22: private synchronous completion (wgpu_triangle.h)
  *  40  USER_3D_SUBMITS R   successfully accepted USER_3D submissions
+ *  44  SYNC_SUBMIT    W   aligned descriptor offset >= 16, fence at zero.
+ *                         Replaces descriptor word 0 with WGPU_SYNC_RESULT_TAG
+ *                         ORed with the submit result for valid offsets.
  *
  * Submit descriptor (16 bytes in the aperture):
  *  +0 batch offset in the aperture (8-aligned)  +4 batch bytes
@@ -132,6 +136,7 @@ typedef struct {
     int (*triangle)(void *opaque, const WgpuTriangleCommand *command);
     bool triangle_depth_control, triangle_gouraud, fragment_blend, additive_blend, alpha_test;
     int (*texture_triangle)(void *opaque, const WgpuTextureTriangleCommand *command);
+    bool flat_batch; /* texture_batch also accepts validated lists with zero texture fields */
     void (*texture_batch)(void *opaque, const WgpuTextureTriangleCommand *commands, unsigned count);
     bool texture_alpha, texture_packed16, texture_repeat, texture_address_uv, texture_mirror;
     bool (*resident_begin)(void *opaque, const WgpuColorWindow *window);
@@ -145,6 +150,7 @@ typedef struct {
     bool (*resident_present)(void *opaque);
     bool (*resident_release)(void *opaque);
     int (*resident_disjoint_fill)(void *opaque, const WgpuRectCommand *cmd);
+    bool private_ram;                 /* page-aligned CPU storage without device ownership */
 } WgpuBackend;
 
 typedef struct WgpuState WgpuState;
@@ -163,6 +169,9 @@ bool wgpu_write_buffer(WgpuState *s, uint32_t addr, const uint8_t *buf, unsigned
 /* Register access by offset, for the monitor's tests. */
 uint32_t wgpu_reg_read(WgpuState *s, uint32_t reg);
 void wgpu_reg_write(WgpuState *s, uint32_t reg, uint32_t value);
+bool wgpu_overlaps(const WgpuState *s, uint32_t base, uint64_t end);
+bool wgpu_register_dword(const WgpuState *s, uint32_t addr);
+bool wgpu_ram_window(const WgpuState *s, uint32_t *base, uint32_t *size, uint8_t **ram);
 uint8_t *wgpu_aperture(WgpuState *s, uint32_t *size);
 
 #endif

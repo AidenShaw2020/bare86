@@ -3790,7 +3790,7 @@ const uint8_t * vga_get_font_ptr(VGAState *s, uint8_t ch, int attr_bit3)
     return s->vga_ram + slot * 8192 * 4 + 2 + (uint32_t)ch * 32 * 4;
 }
 
-#if defined(WYSE_BUILD)
+#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
 /*
  * Whether a byte the CPU writes at A0000 now lands, unchanged, in one plane
  * and nowhere else - and a read comes back from that same plane: no chain 4

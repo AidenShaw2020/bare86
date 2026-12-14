@@ -10,6 +10,17 @@
 #include <stdio.h>
 
 extern void wyse_udelay(uint32_t);
+#ifdef BARE86_BUILD
+/* Training precedes native timer calibration. Drop the firmware callback
+ * immediately after taking the snapshot. */
+void (*bare_chv_stall)(uint32_t);
+static void chv_delay(uint32_t us)
+{
+    if (bare_chv_stall) bare_chv_stall(us);
+    else wyse_udelay(us);
+}
+#define wyse_udelay chv_delay
+#endif
 
 #define DISPLAY 0x180000u
 #define SB_COMMAND 0x2100u
@@ -130,8 +141,8 @@ bool chv_mirror_capture(void)
     valid = false;
     if (read_config(0) != 0x22b08086u) return false;
     uint64_t bar = ((uint64_t)read_config(0x14) << 32 | read_config(0x10)) & ~0xfull;
-    if (!bar) return false;
-    display = (volatile uint32_t *)(bar + DISPLAY);
+    if (!bar || bar > UINTPTR_MAX - 0x200000u) return false;
+    display = (volatile uint32_t *)(uintptr_t)(bar + DISPLAY);
     encoder = rd(HDMI_D);
     pipe_configuration = rd(PIPE_C);
     if (!(encoder & ENABLE) || (encoder & (3u << 24)) != (2u << 24) ||

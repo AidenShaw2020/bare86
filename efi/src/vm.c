@@ -6,10 +6,13 @@
 #include "vmx_session.h"
 #include "../../native/scalar_io.h"
 #include "pc.h"
+#include "vga.h"
 #include "cpu_profile.h"
+#include "wgpu_cpu.h"
 #include "i8259.h"
 #include "guest_cpu_features.h"
 #include "pat_msr.h"
+#include "v2_access.h"
 static BareVmxControls native_controls;
 static bool native_host_ready;
 static vm_t *native_guest;
@@ -610,11 +613,33 @@ void vm_skip_instr(vm_t *vm) {
 }
 
 #ifdef BARE86_BUILD
+#include "video_windows.h"
+
+static bool vmx_vga_window(vm_t *vm, VGAState *v)
+{
+    const bool simple = v && vm->a20_enabled && v->vga_ram &&
+        !((uintptr_t)v->vga_ram & 4095) && v->vga_ram_size >= 65536 && v->vga_ram_capacity >= 65536 &&
+        !vga_vbe_on(v) && vga_chain4_simple(v);
+    if (vm->chain_window == simple)
+        return true;
+    if (simple)
+        __atomic_store_n(&v->direct_vram, true, __ATOMIC_RELEASE);
+    for (unsigned i = 0; i < 16; ++i)
+        ept_pt_low[0xa0 + i] = simple ?
+            ((uintptr_t)v->vga_ram + 4096u * i) | EPT_R | EPT_W | EPT_WB : 0;
+    vm->chain_window = simple;
+    return ept_flush();
+}
+
 bool bare_vmx_reset_guest(vm_t *vm)
 {
     if (vm != native_guest || !native_host_ready)
         return false;
     int errors = vmwrite_errors;
+    if (!sync_video_windows(vm, NULL) || !vmx_vga_window(vm, NULL)) {
+        vm->blocked = true;
+        return false;
+    }
     vm_reset_real(vm, 0xf000, 0xfff0);
     if (vmwrite_errors != errors || !ept_flush()) {
         vm->blocked = true;
@@ -638,6 +663,11 @@ void bare_vmx_bind_pc_cpu(vm_t *vm, CPUI386 *cpu)
 
 static bool vmx_sync_a20(vm_t *vm)
 {
+    /* Retire the VGA view before the A20 aliases copy the low pages. */
+    if (vm->pc_cpu && !cpu_get_a20(vm->pc_cpu) &&
+        ((vm->chain_window && !vmx_vga_window(vm, NULL)) ||
+         ((vm->video[0].size || vm->video[1].size) && !sync_video_windows(vm, NULL))))
+        return false;
     return !vm->pc_cpu || ept_set_a20(vm, cpu_get_a20(vm->pc_cpu));
 }
 
@@ -662,9 +692,17 @@ typedef enum { VMX_PIC_IDLE, VMX_PIC_WAKE, VMX_PIC_FAILED } VmxPicResult;
 static VmxPicResult vmx_queue_pic(const CPU_CB *bus) {
     if (vm_read(VMCS_ENTRY_INTR_INFO) & VMX_EVENT_VALID)
         return VMX_PIC_WAKE;
-    if (!bus || !bus->pic || !bus->pic_read_irq || !i8259_irq_pending(bus->pic) ||
-        !(vm_read(VMCS_GUEST_RFLAGS) & VMX_GUEST_IF) ||
-        (vm_read(VMCS_GUEST_INTERRUPTIBILITY) & 3))
+    const bool pending = bus && bus->pic && bus->pic_read_irq && i8259_irq_pending(bus->pic);
+    const bool wait = pending && (!(vm_read(VMCS_GUEST_RFLAGS) & VMX_GUEST_IF) ||
+                                  (vm_read(VMCS_GUEST_INTERRUPTIBILITY) & 3));
+    /* Windows can unmask IRQs only between two PIT reads. Arrange to
+     * return as soon as the guest can accept one, then recheck the PIC
+     * before acknowledging. Never inject through CLI or STI/MOV SS. */
+    const uint32_t active = vm_read(VMCS_PROC_CTLS);
+    const uint32_t desired = wait ? active | PROC_INTR_WINDOW_EXIT : active & ~PROC_INTR_WINDOW_EXIT;
+    if (native_controls.interrupt_window && desired != active && vmx_vmwrite(VMCS_PROC_CTLS, desired))
+        return VMX_PIC_FAILED;
+    if (!pending || wait)
         return VMX_PIC_IDLE;
 
     /* Consult the shared PIC only after VM entry can accept the vector. The
@@ -877,8 +915,15 @@ static bool vmx_step_device(vm_t *vm)
         if (!ept_flush())
             vm->blocked = true;
     }
-    /* Device-step exits normally change only integer state. Stop on a
-     * control or table change the return path does not represent yet. */
+    /* A guest task switch sets CR0.TS. Keep the hardware and guest
+     * views in sync without changing the other control bits. */
+    if (vm->exit_reason == EXIT_TASK_SWITCH && (state.cr0 ^ before.cr0) == 8 &&
+        (state.cr0 & 8)) {
+        vm_write(VMCS_GUEST_CR0, vm_read(VMCS_GUEST_CR0) | 8);
+        vm_write(VMCS_CR0_SHADOW, vm_read(VMCS_CR0_SHADOW) | 8);
+        before.cr0 = state.cr0;
+    }
+    /* Stop on control or table changes the return path cannot represent. */
     if (state.cr0 != before.cr0 || state.gdt_base != before.gdt_base ||
         state.gdt_limit != before.gdt_limit || state.idt_base != before.idt_base ||
         state.idt_limit != before.idt_limit || state.halted)
@@ -886,6 +931,106 @@ static bool vmx_step_device(vm_t *vm)
     const uint64_t shadow = vm_read(VMCS_GUEST_INTERRUPTIBILITY);
     if (shadow & 3)
         vm_write(VMCS_GUEST_INTERRUPTIBILITY, shadow & ~UINT64_C(3));
+    return true;
+}
+
+/* Fetch only from normal guest RAM. The CPU already checked the fetch
+ * and data permissions. Keep other paging modes on the usual decoder. */
+static bool v2_code_page(const vm_t *vm, uint32_t linear, uint32_t cr0, uint32_t *phys)
+{
+    uint32_t address = linear;
+    if (cr0 & (1u << 31)) {
+        if (vm_read(VMCS_GUEST_CR4) & ((1u << 4) | (1u << 5))) return false;
+        uint32_t table = (uint32_t)vm_read(VMCS_GUEST_CR3) & ~4095u;
+        for (int bit = 22; bit >= 12; bit -= 10) {
+            if ((uint64_t)table + 4096 > vm->ram_size || (table >= 0xa0000 && table < 0x100000))
+                return false;
+            uint32_t entry;
+            memcpy(&entry, vm->ram + table + 4 * ((linear >> bit) & 1023), 4);
+            if (!(entry & 1) || (bit == 22 && (entry & 128))) return false;
+            table = entry & ~4095u;
+        }
+        address = table | (linear & 4095);
+    }
+    if (address >= vm->ram_size || (address >= 0xa0000 && address < 0x100000))
+        return false;
+    *phys = address;
+    return true;
+}
+
+#include "planar.h"
+
+static bool vmx_graphics_access(vm_t *vm, const PC *pc)
+{
+    uint32_t offset;
+    if (!vm->a20_enabled || vm->exit_gpa > UINT32_MAX)
+        return false;
+    /* WGPU takes precedence in the PC bus callbacks too. Only accelerate
+     * aligned register MOVs. The BAR remains trapped and submissions still
+     * run all descriptor, surface and fence checks in wgpu_write(). */
+    const uint32_t addr = (uint32_t)vm->exit_gpa;
+    const bool wgpu = addr >= vm->ram_size && wgpu_register_dword(pc->wgpu, addr);
+    if (!wgpu && (!pc->voodoo2 || !voodoo2_decode(pc->voodoo2, addr, 1, &offset)))
+        return false;
+    const uint32_t cr0 = vmx_guest_control(VMCS_GUEST_CR0, VMCS_CR0_MASK, VMCS_CR0_SHADOW);
+    const uint32_t flags = (uint32_t)vm_read(VMCS_GUEST_RFLAGS);
+    if (!(cr0 & 1) || (flags & ((1u << 17) | (1u << 8))) ||
+        !(vm_read(VMCS_GUEST_CS_AR) & (1u << 14)) ||
+        (vm_read(VMCS_GUEST_DR7) & 255) || vm_read(VMCS_GUEST_PENDING_DBG) ||
+        (vm_read(VMCS_ENTRY_INTR_INFO) & VMX_EVENT_VALID))
+        return false;
+    const uint32_t ip = (uint32_t)vm_read(VMCS_GUEST_RIP);
+    const uint32_t linear = (uint32_t)vm_read(VMCS_GUEST_CS_BASE) + ip;
+    uint32_t phys;
+    if (!v2_code_page(vm, linear, cr0, &phys)) return false;
+    uint8_t bytes[15];
+    unsigned n = 4096 - (linear & 4095);
+    if (n > sizeof(bytes)) n = sizeof(bytes);
+    if (n > vm->ram_size - phys) return false;
+    memcpy(bytes, vm->ram + phys, n);
+    V2Access a;
+    if (!v2_decode_access(bytes, n, &a)) {
+        if (n == sizeof(bytes) || linear > UINT32_MAX - n ||
+            !v2_code_page(vm, linear + n, cr0, &phys) || sizeof(bytes) - n > vm->ram_size - phys)
+            return false;
+        memcpy(bytes + n, vm->ram + phys, sizeof(bytes) - n);
+        if (!v2_decode_access(bytes, sizeof(bytes), &a)) return false;
+    }
+    if (wgpu && (a.width != 4 || a.kind == V2_FST || a.kind == V2_FSTP))
+        return false;
+    if ((addr & (a.width - 1)) || (vm->exit_qual & 3) != (a.kind == V2_LOAD ? 1u : 2u) ||
+        (uint64_t)ip + a.length - 1 > vm_read(VMCS_GUEST_CS_LIMIT) ||
+        (!wgpu && !voodoo2_decode(pc->voodoo2, addr, a.width, &offset))) return false;
+    uint64_t *reg = vmx_legacy_gpr(vm, a.reg);
+    if (a.kind == V2_FST || a.kind == V2_FSTP) {
+        WyseFxState next;
+        uint64_t bits;
+        if ((cr0 & 12) || !vm_x87_store_prepare(&bits, false, a.kind == V2_FSTP, &next))
+            return false;
+        if (!(next.status & 0x80) &&
+            !voodoo2_write(pc->voodoo2, addr, 4, (uint32_t)bits)) return false;
+        vm_x87_store_commit(&next);
+    } else {
+        const uint32_t old = (uint32_t)(reg ? *reg : vm_read(VMCS_GUEST_RSP));
+        if (a.kind == V2_LOAD) {
+            uint32_t value;
+            if (wgpu ? !wgpu_read(pc->wgpu, addr, 4, &value) :
+                       !voodoo2_read(pc->voodoo2, addr, a.width, &value))
+                return false;
+            if (a.width == 2) value = (old & ~65535u) | (value & 65535u);
+            if (reg) *reg = value;
+            else vm_write(VMCS_GUEST_RSP, value);
+        } else {
+            uint32_t value = a.kind == V2_IMM ? a.value : old;
+            if (wgpu ? !wgpu_write(pc->wgpu, addr, 4, value) :
+                       !voodoo2_write(pc->voodoo2, addr, a.width, a.width == 2 ? value & 65535 : value))
+                return false;
+        }
+    }
+    vm_write(VMCS_GUEST_RIP, ip + a.length);
+    if (flags & (1u << 16)) vm_write(VMCS_GUEST_RFLAGS, flags & ~(1u << 16));
+    const uint64_t shadow = vm_read(VMCS_GUEST_INTERRUPTIBILITY);
+    if (shadow & 3) vm_write(VMCS_GUEST_INTERRUPTIBILITY, shadow & ~UINT64_C(3));
     return true;
 }
 
@@ -898,6 +1043,12 @@ static bool vmx_is_device_access(const vm_t *vm)
     uint64_t gpa = vm->exit_gpa;
     if (!vm->a20_enabled && gpa < vm->ram_size)
         gpa &= ~(UINT64_C(1) << 20);
+    /* SeaBIOS also probes the guest IOAPIC and PCI apertures above RAM.
+     * Route final 32-bit data cycles to the PC bus (including open bus).
+     * Keep the reset ROM, instruction fetches and page walks unmapped
+     * by this path. No host memory is mapped for these accesses. */
+    if (gpa >= vm->ram_size && gpa < UINT64_C(0xffff0000) && (vm->exit_qual & 3))
+        return true;
     if (gpa >= 0xa0000 && gpa < 0xc0000)
         return true;
     return (vm->exit_qual & 2) && gpa >= 0xc0000 && gpa < 0x100000 &&
@@ -948,6 +1099,9 @@ BareVmxSliceResult bare_vmx_run_slice(vm_t *vm, const PC *pc, uint32_t timer_tic
         const int errors = vmwrite_errors;
         bool stepped_device = false;
         switch (vm->exit_reason & 0xffffu) {
+        case EXIT_INTR_WINDOW:
+            /* Retry the pending PIC request at the next entry. */
+            break;
         case EXIT_PREEMPTION_TIMER:
             return BARE_VMX_SLICE_YIELD;
         case EXIT_EXTERNAL_INTR:
@@ -968,14 +1122,36 @@ BareVmxSliceResult bare_vmx_run_slice(vm_t *vm, const PC *pc, uint32_t timer_tic
             } else if (!bus || !bare_vmx_scalar_io(vm, bus)) {
                 return BARE_VMX_SLICE_EXIT_PENDING;
             }
-            if (!vmx_sync_a20(vm))
+            if (!vmx_sync_a20(vm) || !vmx_vga_window(vm, pc->vga) ||
+                !sync_video_windows(vm, pc))
                 return vmx_slice_failed(vm);
             break;
+        case EXIT_TASK_SWITCH:
+            /* CALL, IRET and JMP are decoded exactly once by the PC
+             * interpreter. An IDT task gate needs event delivery instead. */
+            if (((vm->exit_qual >> 30) & 3) == 3 || !vm->exit_instr_len ||
+                vm->exit_instr_len > 15 || !vmx_step_device(vm))
+                return BARE_VMX_SLICE_EXIT_PENDING;
+            if (!vmx_sync_a20(vm) || !ept_flush())
+                return vmx_slice_failed(vm);
+            stepped_device = true;
+            break;
         case EXIT_EPT_VIOLATION:
-            if (!vmx_is_device_access(vm) || !vmx_step_device(vm))
+            if (!vmx_is_device_access(vm))
+                return BARE_VMX_SLICE_EXIT_PENDING;
+            if (planar_run(vm, pc) || vmx_graphics_access(vm, pc)) break;
+            if (vm->exit_gpa >= vm->ram_size) {
+                int mapped = map_video_fault(vm, pc);
+                if (mapped < 0)
+                    return vmx_slice_failed(vm);
+                if (mapped)
+                    break;
+            }
+            if (!vmx_step_device(vm))
                 return BARE_VMX_SLICE_EXIT_PENDING;
             stepped_device = true;
-            if (!vmx_sync_a20(vm))
+            if (!vmx_sync_a20(vm) || !vmx_vga_window(vm, pc->vga) ||
+                !sync_video_windows(vm, pc))
                 return vmx_slice_failed(vm);
             break;
         case EXIT_INVD:
@@ -996,7 +1172,17 @@ BareVmxSliceResult bare_vmx_run_slice(vm_t *vm, const PC *pc, uint32_t timer_tic
             if (vm->exit_instr_len < 2 || vm->exit_instr_len > 15)
                 return BARE_VMX_SLICE_EXIT_PENDING;
             uint32_t a, b, c, d;
-            pc_cpu_native_cpuid(vm->cpu_gen, (uint32_t)vm->regs.rax, &a, &b, &c, &d);
+            /* Match the WGPU driver query independently of the selected
+             * guest CPU. Return only cache operations available here. */
+            if (pc->wgpu && (uint32_t)vm->regs.rax == WGPU_CPU_QUERY && !(uint32_t)vm->regs.rcx) {
+                uint32_t host[4];
+                cpuid(1, 0, host);
+                a = WGPU_CPU_SIGNATURE;
+                b = c = 0;
+                d = wgpu_cpu_native_caps(host[1], host[3]);
+            } else {
+                pc_cpu_native_cpuid(vm->cpu_gen, (uint32_t)vm->regs.rax, &a, &b, &c, &d);
+            }
             vm->regs.rax = a;
             vm->regs.rbx = b;
             vm->regs.rcx = c;

@@ -10,6 +10,7 @@
 #include "ethernet.h"
 #include "hda.h"
 #include "pci_host.h"
+#include "emmc.h"
 #include "storage_pci.h"
 #include "render_virgl.h"
 #include "x86.h"
@@ -385,6 +386,49 @@ static uint64_t *child_table(uint64_t *parent, size_t index)
     return (void *)(uintptr_t)(parent[index] & ~(uint64_t)(PAGE_SIZE - 1));
 }
 
+/* The loader owns these page tables. Split only existing uncached leaves
+ * for the visible part of a Cherryview graphics aperture. PAT index 4 is
+ * otherwise unused here. Keep adjacent pages and a partial last page UC. */
+static void prepare_scanout_cache(void)
+{
+    const BareFramebuffer *fb = &boot.framebuffer;
+    const BarePci gpu = {0x80001000u};
+    if (!bare_framebuffer_valid(fb) || (fb->span.base & (PAGE_SIZE - 1)) ||
+        (bare_pci_read(gpu, 0) & 0xfffcffffu) != 0x22b08086u ||
+        !(bare_pci_read(gpu, 4) & 2) || !(bare_pci_read(gpu, 0x18) & 8))
+        return;
+    uint32_t cpu[4];
+    cpuid(1, 0, cpu);
+    if (!(cpu[3] & (1u << 16))) return;
+    const uintptr_t aperture = bare_pci_mmio32(gpu, 0x18, 256u << 20);
+    const uint64_t start = fb->span.base;
+    const uint64_t bytes = (uint64_t)fb->stride_bytes * fb->height;
+    if (!aperture || start < aperture || start >= aperture + (256ull << 20) ||
+        bytes > fb->span.size || bytes > aperture + (256ull << 20) - start) return;
+    const uint64_t end = (start + bytes) & ~(uint64_t)(PAGE_SIZE - 1);
+    const uint64_t first = start & ~(uint64_t)(LARGE_PAGE - 1);
+    if (end <= start || (end - first + LARGE_PAGE - 1) / LARGE_PAGE > TABLE_COUNT - used_tables)
+        return;
+
+    /* Validate the whole range before changing any entry. */
+    for (uint64_t a = first; a < end; a += LARGE_PAGE) {
+        uint64_t *pdpt = child_table(tables[0], (a >> 39) & 511);
+        uint64_t *pd = pdpt ? child_table(pdpt, (a >> 30) & 511) : NULL;
+        if (!pd || pd[(a >> 21) & 511] != (a | LARGE_FLAGS | CACHE_DISABLE)) return;
+    }
+    for (uint64_t a = first; a < end; a += LARGE_PAGE) {
+        uint64_t *pdpt = child_table(tables[0], (a >> 39) & 511);
+        uint64_t *pd = child_table(pdpt, (a >> 30) & 511);
+        uint64_t *pt = tables[used_tables++];
+        for (unsigned j = 0; j < 512; ++j) {
+            uint64_t addr = a + j * PAGE_SIZE;
+            pt[j] = addr | TABLE_FLAGS | ((addr >= start && addr < end) ? 0x80u : CACHE_DISABLE);
+        }
+        pd[(a >> 21) & 511] = (uintptr_t)pt | TABLE_FLAGS;
+    }
+    bare_scanout_root = (uintptr_t)tables[0];
+}
+
 static bool map_span(BareSpan span, uint64_t flags)
 {
     const uint64_t low_canonical_end = (uint64_t)1 << 47;
@@ -410,6 +454,8 @@ static bool map_span(BareSpan span, uint64_t flags)
     return span.base <= UINTPTR_MAX && span.size <= UINTPTR_MAX - span.base;
 }
 #endif
+
+#include "uefi_mirror.h"
 
 static bool map_virgl_mmio(BareSpan span)
 {
@@ -528,6 +574,30 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
         status = EFI_UNSUPPORTED;
         goto release;
     }
+    /* Cherryview exposes the SST aperture through ACPI after handoff.
+     * Reserve uncached mappings only for the matching BAR layout. */
+    const BarePci sst = {0x8000a800u}, lpc = {0x8000f800u};
+    bool ssp_candidate = (boot.flags & BARE_HDA_AUDIO) &&
+        bare_pci_read(sst, 0) == 0x22a88086u &&
+        bare_pci_mmio32(sst, 0x10, 2u << 20) == 0x91000000u &&
+        bare_pci_mmio32(sst, 0x18, 4096) == 0x91528000u &&
+        bare_pci_read(lpc, 0) == 0x229c8086u &&
+        (bare_pci_read(lpc, 0x44) & 0xfffffe00u) == 0xfed03000u &&
+        map_span((BareSpan){0x91000000u, 2u << 20}, CACHE_DISABLE) &&
+        map_span((BareSpan){0x91524000u, 0x5000}, CACHE_DISABLE);
+    if (boot.flags & BARE_DISPLAY_AUDIO) {
+        const BarePci gpu = {0x80001000u};
+        if ((bare_pci_read(gpu, 0) & 0xfffcffffu) == 0x22b08086u) {
+            extern uintptr_t bare_lpe_mmio;
+            uintptr_t mmio = bare_pci_mmio32(gpu, 0x10, 4u << 20);
+            if (mmio && map_span((BareSpan){mmio, 4u << 20}, CACHE_DISABLE))
+                bare_lpe_mmio = mmio;
+        }
+    }
+    if (!prepare_mirror(services)) {
+        status = EFI_UNSUPPORTED;
+        goto release;
+    }
     for (unsigned i = 0; i < BARE_DISK_OVERLAY_SPANS; ++i) {
         if (!map_span(boot.disk_overlay[i], 0)) {
             status = EFI_UNSUPPORTED;
@@ -582,6 +652,14 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
         }
     }
 
+    if (boot.emmc_guest) {
+        boot.emmc_base = (uint32_t)bare_emmc_controller();
+        if (!boot.emmc_base || !map_span((BareSpan){boot.emmc_base, 4096}, CACHE_DISABLE)) {
+            status = EFI_UNSUPPORTED;
+            goto release;
+        }
+    }
+
     for (unsigned transport = 0; transport < 2; ++transport) {
         bool ahci = transport == 0;
         if (!boot.local_disk && !boot.setup_ftp && !boot.setup_test && !(boot.flags & ((ahci ? BARE_EXTERNAL_AHCI : BARE_EXTERNAL_NVME) | BARE_SETTINGS_DISK)))
@@ -601,11 +679,17 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
     /* The installed OSD can open USB media after ExitBootServices even
      * when no removable drive was configured at boot. */
     const bool usb_removable = boot.local_disk || boot.setup_test || boot.usb_optical || boot.usb_floppy;
+    BarePci first_xhci = {0};
+    uintptr_t xhci_base = 0;
     if ((boot.flags & (BARE_USE_XHCI | BARE_ETHERNET)) || usb_removable) {
         BarePci device;
         unsigned cursor = 0;
         while (bare_pci_next(0x0c03, &cursor, &device)) {
             uintptr_t base = bare_xhci_base(device, true);
+            if (base && !xhci_base) {
+                first_xhci = device;
+                xhci_base = base;
+            }
             unsigned bytes = BARE_XHCI_MMIO_BYTES;
             if (!base && ((boot.flags & BARE_EXTERNAL_USB) || usb_removable)) {
                 base = bare_ehci_base(device, true);
@@ -668,13 +752,23 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
     }
     status = services->SetWatchdogTimer(0, 0, 0, NULL);
     if (!EFI_ERROR(status)) {
+        if (xhci_base && services->Stall) {
+            volatile uint32_t *legacy = bare_xhci_request_early(first_xhci, xhci_base);
+            for (unsigned i = 0; legacy && (*legacy & (1u << 16)) && i < 1000; ++i)
+                services->Stall(1000);
+        }
         bool exit_attempted;
         status = bare_efi_exit_with_memory_map(services, image, &boot, map, map_capacity,
                                                reservation, finish_display, &adapter,
                                                &exit_attempted);
         if (!EFI_ERROR(status)) {
-            if (boot.setup_test)
+            if (ssp_candidate)
+                bare_board_ssp_mapped();
+            if (boot.setup_test || ssp_candidate)
                 bare_info_capture(&boot, ep3, ep2, revision);
+#if UINTPTR_MAX > UINT32_MAX
+            prepare_scanout_cache();
+#endif
             bare_enter(&boot, page_root, (uintptr_t)(stack + sizeof(stack)));
         }
         bare_serial("Bare86: could not exit UEFI boot services\n");

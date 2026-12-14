@@ -240,17 +240,14 @@ static void publish_trb(volatile Trb *slot, Trb value)
     slot->control = value.control;
 }
 
-static bool firmware_handoff(volatile uint32_t *cap, uint32_t hcc)
+static bool legacy_support(volatile uint32_t *cap, uint32_t hcc, unsigned *legacy)
 {
+    *legacy = 0;
     unsigned offset = (hcc >> 16) * 4;
-    while (offset && offset <= BARE_XHCI_MMIO_BYTES - 8) {
+    while (offset >= 0x20 && offset <= BARE_XHCI_MMIO_BYTES - 8) {
         uint32_t header = REG(cap, offset);
         if ((header & 255) == 1) {
-            /* Preserve BIOS ownership while asking firmware to release it. */
-            REG(cap, offset) = header | (1u << 24);
-            if (!wait_bits(&REG(cap, offset), (1u << 16) | (1u << 24), 1u << 24))
-                return false;
-            REG(cap, offset + 4) = 0; /* Disable legacy USB SMIs. */
+            *legacy = offset;
             return true;
         }
         unsigned next = ((header >> 8) & 255) * 4;
@@ -259,6 +256,46 @@ static bool firmware_handoff(volatile uint32_t *cap, uint32_t hcc)
         offset += next;
     }
     return offset == 0;
+}
+
+static void request_ownership(volatile uint32_t *cap, unsigned offset)
+{
+    /* Write only the OS-owned byte. Firmware may concurrently drop BIOS ownership. */
+    volatile uint8_t *os = (volatile uint8_t *)cap + offset + 3;
+    *os |= 1;
+}
+
+volatile uint32_t *bare_xhci_request_early(BarePci device, uintptr_t base)
+{
+    /* Cherry Trail firmware services the ownership request only before
+     * ExitBootServices. Leave legacy SMIs and the running controller alone. */
+    if (bare_pci_read(device, 0) != UINT32_C(0x22b58086) ||
+        !(bare_pci_read(device, 4) & 2) || !base)
+        return NULL;
+    volatile uint32_t *cap = (void *)base;
+    unsigned offset;
+    uint32_t first = REG(cap, 0);
+    if ((first >> 16) < 0x0100 || (first >> 16) > 0x0200 ||
+        (first & 255) < 0x20 || (first & 3) ||
+        !legacy_support(cap, REG(cap, HCCPARAMS1), &offset) ||
+        !offset || !(REG(cap, offset) & (1u << 16)))
+        return NULL;
+    request_ownership(cap, offset);
+    return &REG(cap, offset);
+}
+
+static bool firmware_handoff(volatile uint32_t *cap, uint32_t hcc)
+{
+    unsigned offset;
+    if (!legacy_support(cap, hcc, &offset))
+        return false;
+    if (offset) {
+        request_ownership(cap, offset);
+        if (!wait_bits(&REG(cap, offset), (1u << 16) | (1u << 24), 1u << 24))
+            return false;
+        REG(cap, offset + 4) = 0; /* Disable legacy USB SMIs. */
+    }
+    return true;
 }
 
 static bool take_event(Controller *hc, Trb *event)
@@ -529,7 +566,9 @@ static Device *endpoint_zero(Controller *hc, DevicePath path, PortProtocol proto
     if (protocol_speed(protocol, actual_speed_id) != speed)
         return NULL;
     dev->path.speed_id = actual_speed_id;
-    if (!control_transfer(hc, dev, 0x01000680, 0, 18) || dev->descriptor[0] != 18 ||
+    /* At full speed only the first eight bytes fit the initial EP0
+     * context. Learn bMaxPacketSize0 before fetching the whole descriptor. */
+    if (!control_transfer(hc, dev, 0x01000680, 0, speed == 1 ? 8 : 18) || dev->descriptor[0] != 18 ||
         dev->descriptor[1] != 1)
         return NULL;
     dev->usb_revision = dev->descriptor[2] | (unsigned)dev->descriptor[3] << 8;
@@ -542,6 +581,10 @@ static Device *endpoint_zero(Controller *hc, DevicePath path, PortProtocol proto
         if (!command(hc, TRB_EVALUATE_CONTEXT, (uintptr_t)dev->input, slot << 24, &event))
             return NULL;
     }
+    if (speed == 1 && (!control_transfer(hc, dev, 0x01000680, 0, 18) ||
+                       dev->descriptor[0] != 18 || dev->descriptor[1] != 1 ||
+                       dev->descriptor[7] != packet))
+        return NULL;
     return dev;
 }
 
@@ -553,6 +596,15 @@ static unsigned port_speed(volatile uint32_t *sc)
         if (!wait_bits(sc, PORT_RESET | PORT_ENABLED, PORT_ENABLED))
             return 0;
         state = *sc;
+    }
+    /* Allow reset recovery before the first control transaction. */
+    if (((state >> 10) & 15) == 1) {
+        const uint64_t start = bare_time_us();
+        while (bare_time_us() - start < 15000)
+            cpu_pause();
+        state = *sc;
+        if (!(state & PORT_ENABLED))
+            return 0;
     }
     return (state >> 10) & 15;
 }

@@ -91,6 +91,28 @@ bool bare_atapi_open(BareAta *a) { (void)a; return false; }
 bool bare_atapi_read(const BareAta *a, uint32_t l, uint8_t *d) { (void)a; (void)l; (void)d; return false; }
 bool bare_atapi_s3_probe(BareAta *a, uint64_t s, uint8_t d[32]) { (void)a; (void)s; (void)d; return false; }
 uint64_t bare_ahci_size(void) { return 0; }
+static bool emmc_permanent, reject_write;
+static unsigned emmc_writes;
+static uint8_t last_sector[512];
+uint64_t bare_emmc_open(uintptr_t base, bool persistent) {
+    emmc_permanent = persistent;
+    return base == 4096 ? 1048576 : 0;
+}
+bool bare_emmc_write(uint32_t l, const uint8_t *o) {
+    if (!emmc_permanent || l != 2047) ExitProcess(45);
+    if (reject_write) return false;
+    ++emmc_writes;
+    memcpy(last_sector, o, 512);
+    return true;
+}
+static unsigned emmc_reads;
+bool bare_emmc_read(uint32_t l, unsigned s, uint8_t *o) {
+    if (l >= 2048 || s > 2048 - l) return false;
+    ++emmc_reads;
+    memset(o, 0x55, s * 512u);
+    if (emmc_writes && l + s == 2048) memcpy(o + (s - 1) * 512u, last_sector, 512);
+    return true;
+}
 bool bare_ahci_read(uint32_t l, unsigned s, uint8_t *o) { (void)l; (void)s; (void)o; return false; }
 bool bare_ahci_write(uint32_t l, const uint8_t *i) { (void)l; (void)i; return false; }
 bool bare_ahci_write_batch(uint32_t l, unsigned n, const uint8_t *i)
@@ -159,6 +181,53 @@ void start(void)
     memset(&g_boot, 0, sizeof(g_boot));
     g_boot.disk_overlay_mib = 0x200000u; /* > UINT32_MAX / 2048 -> must fail closed */
     if (bare_media_init(&g_boot)) fail(15);
+
+    /* Persistent guest block I/O must preserve adjacent bytes at EOF,
+     * clip requests to the partition, and report a failed write. */
+    {
+        g_boot.emmc_guest = true;
+        g_boot.firmware = BARE_UEFI;
+        g_boot.emmc_base = 4096;
+        g_boot.disk_overlay_mib = 0;
+        g_boot.persistent_disk = true;
+        FIL drive;
+        UINT n;
+        uint8_t pair[2];
+        if (!bare_media_init(&g_boot) ||
+            f_open(&drive, "386/guest.img", FA_READ | FA_WRITE) != FR_OK) fail(46);
+        if (f_lseek(&drive, 1048575) || f_write(&drive, "AB", 2, &n) ||
+            n != 1 || emmc_writes != 1 || last_sector[511] != 'A') fail(47);
+        for (unsigned i = 0; i < 511; ++i) if (last_sector[i] != 0x55) fail(48);
+        if (f_lseek(&drive, 1048574) || f_read(&drive, pair, 2, &n) ||
+            n != 2 || pair[0] != 0x55 || pair[1] != 'A') fail(49);
+        reject_write = true;
+        if (f_lseek(&drive, 1048575) || f_write(&drive, "C", 1, &n) != FR_DISK_ERR ||
+            n || emmc_writes != 1 || f_close(&drive)) fail(50);
+    }
+
+    /* Default eMMC mode stores guest writes exclusively in RAM. */
+    {
+        static _Alignas(16) uint8_t arena[2 * 1024 * 1024];
+        g_boot.emmc_guest = true;
+        g_boot.firmware = BARE_UEFI;
+        g_boot.emmc_base = 4096;
+        g_boot.disk_overlay_mib = 1;
+        g_boot.disk_overlay[0] = (BareSpan){(uintptr_t)arena, sizeof(arena)};
+        g_boot.persistent_disk = true;
+        if (bare_media_init(&g_boot)) fail(38);
+        g_boot.persistent_disk = false;
+        if (!bare_media_init(&g_boot)) fail(39);
+        FIL drive;
+        UINT n;
+        uint8_t pair[2] = {0};
+        if (f_open(&drive, "386/guest.img", FA_READ | FA_WRITE) != FR_OK) fail(40);
+        if (f_write(&drive, "X", 1, &n) != FR_OK || n != 1 || !emmc_reads) fail(41);
+        unsigned previous = emmc_reads;
+        if (f_lseek(&drive, 0) != FR_OK || f_read(&drive, pair, 2, &n) != FR_OK ||
+            n != 2 || pair[0] != 'X' || pair[1] != 0x55 || emmc_reads != previous) fail(42);
+        if (!bare_emmc_read(0, 1, arena + sizeof(arena) - 512) || arena[sizeof(arena)-512] != 0x55) fail(43);
+        if (f_close(&drive) != FR_OK) fail(44);
+    }
 
     /* 3. Valid RAM disk init + FatFs f_open/f_write/f_read/f_lseek/f_sync/f_close + NULL guards */
     memset(&g_boot, 0, sizeof(g_boot));

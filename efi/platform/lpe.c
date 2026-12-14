@@ -14,7 +14,13 @@
 #include "../include/efi.h"
 #include "lpe_clock.h"
 
+#ifdef BARE86_BUILD
+#include "boot.h"
+#include "pci_host.h"
+uintptr_t bare_lpe_mmio;
+#else
 extern EFI_BOOT_SERVICES *gBS;
+#endif
 
 #define VLV_DISPLAY_BASE    0x180000
 #define LPE_AUDIO_BASE      (VLV_DISPLAY_BASE + 0x65000)
@@ -60,11 +66,17 @@ static inline void awr(uint32_t reg, uint32_t v) { aud[reg / 4] = v; }
 static inline uint32_t ard(uint32_t reg) { return aud[reg / 4]; }
 
 static uint32_t clock_read(void *ctx, uint32_t reg) {
+    (void)ctx;
     return rd(VLV_DISPLAY_BASE+reg);
 }
 static uint64_t clock_time(void *ctx) {
+    (void)ctx;
+#ifdef BARE86_BUILD
+    return bare_time_us();
+#else
     extern uint64_t wyse_ticks_us(void);
     return wyse_ticks_us();
+#endif
 }
 
 static void flush(const void *p, size_t n) {
@@ -81,9 +93,15 @@ static void prog_bd(int i) {
 static bool alloc_bufs(void) {
     for (int i = 0; i < NBUF; i++) {
         if (!bufs[i]) {
+#ifdef BARE86_BUILD
+            static _Alignas(4096) int16_t blocks[NBUF][2048];
+            if ((uintptr_t)blocks > UINT32_MAX - sizeof(blocks)) return false;
+            bufs[i] = blocks[i];
+#else
             EFI_PHYSICAL_ADDRESS a = 0xffffffff;
             if (EFI_ERROR(gBS->AllocatePages(AllocateMaxAddress, EfiLoaderData, 1, &a))) return false;
             bufs[i] = (int16_t *)a;
+#endif
         }
         memset(bufs[i], 0, PERIOD * 4);
     }
@@ -140,7 +158,13 @@ bool lpe_init(uint32_t sample_rate) {
     uint32_t id = pci_read(0, 2, 0, 0);
     uint64_t bar = pci_read(0, 2, 0, 0x10) & ~0xfULL;
     bar |= (uint64_t)pci_read(0, 2, 0, 0x14) << 32;
-    mmio = (volatile uint8_t *)bar;
+#ifdef BARE86_BUILD
+    const BarePci gpu = {0x80001000u};
+    if ((id & 0xfffcffffu) != 0x22b08086u || !bare_lpe_mmio || bar != bare_lpe_mmio ||
+        bar != bare_pci_mmio32(gpu, 0x10, 4u << 20) || (bare_pci_read(gpu, 4) & 6) != 6)
+        return false;
+#endif
+    mmio = (volatile uint8_t *)(uintptr_t)bar;
     printf("lpe: igpu %08x, mmio %llx\n", id, (unsigned long long)bar);
     if ((id & 0xffff) != 0x8086 || !bar) return false;
 
@@ -164,7 +188,7 @@ bool lpe_init(uint32_t sample_rate) {
             dp = false;
         }
     }
-    if (port < 0) {
+    if (port < 0 || pipe >= 3) {
         printf("lpe: no display port enabled\n");
         return false;
     }

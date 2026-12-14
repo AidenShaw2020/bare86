@@ -10,6 +10,7 @@ typedef void (*BareAudioFill)(int16_t *dst, int frames);
 
 void bare_audio_bind(PC *pc);
 void bare_audio_render(int16_t *dst, int frames);
+bool bare_audio_setup(PC *pc, const BareBoot *boot, BareHdaAnalogPreference preference);
 bool bare_audio_start(PC *pc, bool high_mmio, uint32_t flags, BareHdaAnalogPreference preference);
 void bare_audio_set_analog_preference(BareHdaAnalogPreference preference);
 bool bare_audio_has_worker(void);

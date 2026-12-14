@@ -337,7 +337,9 @@ static bool platform_plan(const BareBoot *boot, const BareFramebuffer *framebuff
     /* The portable Voodoo2 and CPU WGPU keep state in RAM. The display
        worker parks between jobs, and the supported framebuffer is restored. */
     const uint32_t unsupported = BARE_EXPERIMENTAL_GEN8;
-    if ((boot->flags & unsupported) ||
+    /* eMMC relies on the bus setup inherited from UEFI. The controller
+     * may lose its mapping and card selection during host sleep. */
+    if (boot->emmc_guest || (boot->flags & unsupported) ||
         ((boot->flags & BARE_ETHERNET) && !bare_s3_ethernet_ready()) ||
         boot->wake_page.size != 4096 || !bare_laptop_acpi_has_global_lock())
         return false;
@@ -460,8 +462,10 @@ bool bare_s3_suspend(const BareBoot *boot, const BareFramebuffer *framebuffer)
     const int resumed = bare_s3_switch(&saved_stack, plan.control, sleep_control | SLEEP_ENABLE);
 
     bare_serial_init();
-    if (resumed)
+    if (resumed) {
+        bare_scanout_cache_init();
         bare_timer_after_s3();
+    }
     facs->firmware_waking_vector = old_vector;
     facs->x_firmware_waking_vector = old_extended;
     facs->ospm_flags = old_flags;

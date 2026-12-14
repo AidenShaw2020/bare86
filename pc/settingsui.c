@@ -112,6 +112,8 @@ static const Row templates[] = {
 #if WYSE_BUILD
     { ROW_CHOICE,  "Display output",       config_get_display_output, display_output_preview,
                                            display_options, sizeof display_options / sizeof *display_options, EFFECT_NOW },
+#elif defined(BARE86_BUILD)
+    { ROW_TOGGLE,  "Display output",       bare_mirror_get, bare_mirror_set, 0, 0, EFFECT_NOW },
 #endif
     { ROW_HEADING, "Voodoo2 3D card",      0, 0, 0, 0, EFFECT_NOW },
     { ROW_TOGGLE,  "Voodoo2",              config_get_voodoo2, config_set_voodoo2, 0, 0, EFFECT_RESTART },
@@ -362,6 +364,9 @@ static bool row_locked(const Row *r)
 {
 #if defined(BARE86_BUILD)
     if (fpu_is_fixed(r)) return true;
+    if (r->get == bare_settings_audio_get && bare_audio_live()) return false;
+    if (r->get == bare_mirror_get) return !bare_mirror_available();
+    if (r->get == bare_settings_hda_analog_get) return !bare_audio_pins_available();
     if (r->get == bare_lid_get) return !bare_lid_available();
     if (r->get == config_get_speed_mhz) return !bare_cpu_speed_available();
     if (r->get == bare_3d_get && !bare_3d_memory()) return true;
@@ -390,7 +395,12 @@ static void format_value(const Row *r, char *out, size_t cap)
         else snprintf(out, cap, "%s%s", key & BIND_WIN ? "Win+" : "", bare_binding_name(key));
         return;
     }
-    if ((r->get == bare_lid_get && !bare_lid_available()) ||
+    if (r->get == bare_mirror_get) {
+        snprintf(out, cap, "%s", !bare_mirror_available() ? "unavailable" : v ? "mirror" : "primary only");
+        return;
+    }
+    if ((r->get == bare_settings_hda_analog_get && !bare_audio_pins_available()) ||
+        (r->get == bare_lid_get && !bare_lid_available()) ||
         (r->get == config_get_speed_mhz && !bare_cpu_speed_available())) {
         snprintf(out, cap, "unavailable");
         return;
@@ -414,7 +424,7 @@ static void format_value(const Row *r, char *out, size_t cap)
 #if defined(BARE86_BUILD)
         if (r->set == bare_settings_audio_set) {
             const char *route = v == BARE_AUDIO_ANALOG ? "analog" :
-                v == BARE_AUDIO_DIGITAL ? "HDMI / DP" : v == BARE_AUDIO_OFF ? "off" : "automatic";
+                v == BARE_AUDIO_DIGITAL ? "digital" : v == BARE_AUDIO_BOTH ? "digital + analog" : v == BARE_AUDIO_OFF ? "off" : "automatic";
             snprintf(out, cap, "%s", route);
             break;
         }
@@ -547,7 +557,11 @@ static void draw(void)
             osd_putchar(vx - 2, y, '\x11', value_attr);   /* left arrow  */
             osd_putchar(PANEL_X + PANEL_W - 3, y, '\x10', value_attr);
         }
-        if (r->effect == EFFECT_RESTART)
+        if (r->effect == EFFECT_RESTART
+#if defined(BARE86_BUILD)
+            && !(r->get == bare_settings_audio_get && bare_audio_live())
+#endif
+            )
             osd_putchar(x, y, '\x07', selected ? OSD_ATTR_SELECTED
                                                : OSD_ATTR(OSD_BROWN, OSD_BLUE));
     }
@@ -559,7 +573,11 @@ static void draw(void)
             "Key or Win + key    Esc cancel" : "Space assign    Del clear    Enter save";
         osd_print(x, footer - 2, note, OSD_ATTR_HIGHLIGHT);
     }
-    if (rows[cursor].effect == EFFECT_RESTART) {
+    if (rows[cursor].get == bare_mirror_get && (!bare_mirror_available() || bare_mirror_failed()))
+        osd_print(x, footer - 2, bare_mirror_failed() ? "Could not enable second output" :
+                  "No compatible second output at startup", OSD_ATTR_HINT);
+    if (rows[cursor].effect == EFFECT_RESTART &&
+        !(rows[cursor].get == bare_settings_audio_get && bare_audio_live())) {
         const char *note = fpu_is_fixed(&rows[cursor]) ? "Included in this processor" :
             !bare_settings_available() ? "A settings disk is required to change this" :
             row_locked(&rows[cursor]) ? "Fixed by the selected hardware profile" :

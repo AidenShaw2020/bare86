@@ -526,7 +526,7 @@
      int wrapping1 = 0;
      DWORD index;
 +    WgpuTextureTriangleCommand portable;
-+    WgpuTextureTriangleCommand *batch = 0;
++    WgpuTextureTriangleCommand pair[2], *batch = 0;
 +    HANDLE heap = 0;
 +    DWORD features, pending = 0ul, batch_limit;
 +    int portable_draw, batch_enabled, offscreen;
@@ -561,7 +561,7 @@
          alpha_test.compare = draw->alpha_func;
          alpha_test.reference = (v9x_s32)(draw->alpha_ref & 0xfful);
          alpha_test_arg = &alpha_test;
-@@ -1333,14 +1496,36 @@
+@@ -1333,14 +1496,40 @@
          fog_arg = &fog;
      }
  
@@ -571,16 +571,20 @@
 +        v9x_present_resident_allowed((const V9X_DD_SURFACE_LCL *)draw->target.object, draw->target.offset);
 +    portable_draw = v9x_d3d_soft_portable(&portable, features, draw, depth_arg,
 +                                          texture_arg, alpha_arg, alpha_test_arg);
-+    batch_enabled = portable_draw && portable.texture.pixel_bytes != 0ul &&
-+                    (features & WGPU_FEATURE_TEXTURE_BATCH) != 0ul;
++    batch_enabled = portable_draw && triangle_count > 1ul &&
++        (features & (portable.texture.pixel_bytes ? WGPU_FEATURE_TEXTURE_BATCH : WGPU_FEATURE_FLAT_BATCH));
 +    batch_limit = (features & WGPU_FEATURE_TEXTURE_BATCH_LARGE) ?
 +                  WGPU_TEXTURE_BATCH_LARGE_MAX : WGPU_TEXTURE_BATCH_MAX;
 +    if (batch_enabled) {
 +        if (batch_limit > triangle_count)
 +            batch_limit = triangle_count;
-+        heap = GetProcessHeap();
-+        if (heap != 0 && batch_limit > 1ul)
-+            batch = (WgpuTextureTriangleCommand *)HeapAlloc(heap, 0ul, batch_limit * sizeof(*batch));
++        if (batch_limit == 2ul) {
++            batch = pair;
++        } else {
++            heap = GetProcessHeap();
++            if (heap != 0)
++                batch = (WgpuTextureTriangleCommand *)HeapAlloc(heap, 0ul, batch_limit * sizeof(*batch));
++        }
 +        batch_enabled = batch != 0;
 +    }
 +    for (index = 0ul; index < triangle_count;) {
@@ -600,7 +604,7 @@
              /* An explicit draw's fog factor is specular's alpha. */
              if (explicit_draw) {
                  triangle[corner].fog = (v9x_s32)(source->specular >> 24);
-@@ -1361,19 +1546,52 @@
+@@ -1361,19 +1550,52 @@
          if (wrapping) {
              v9x_d3d_soft_normalise(triangle);
          }
@@ -654,13 +658,13 @@
 +        }
 +        ++index;
 +    }
-+    if (batch != 0)
++    if (batch != 0 && batch != pair)
 +        HeapFree(heap, 0ul, batch);
 +    return index == triangle_count;
  }
  
  /* Passive capability half of the software draw path. Descriptor validity is
-@@ -1402,7 +1620,7 @@
+@@ -1402,7 +1624,7 @@
          return 1;
      }
      if (draw->blend_enable != 0ul &&
@@ -669,7 +673,7 @@
          return 0;
      }
      /* D3D's execute-buffer front end may already have folded fog into the
-@@ -1411,8 +1629,9 @@
+@@ -1411,8 +1633,9 @@
      if (draw->fog_enable != 0ul) {
          return 0;
      }
@@ -681,7 +685,7 @@
          return 0;
      }
      if (draw->texture.object != 0) {
-@@ -1422,7 +1641,9 @@
+@@ -1422,7 +1645,9 @@
              return 0;
          }
          if (draw->texture.address != V9X_R3D_ADDRESS_WRAP &&
@@ -1179,7 +1183,7 @@
          return;
      }
      if (end > v9x_hal->fb.vram_bytes) {
-@@ -241,6 +254,263 @@
+@@ -241,6 +254,292 @@
      record[2] = *v9x_wgpu_ap(V9X_WGPU_AP_SENT);
      record[3] = extra;
      v9x_trace_flush_fault(V9X_WGPU_FAULT_TAG, kind << 24 | (extra & 0xfffffful));
@@ -1187,15 +1191,31 @@
 +
 +/* Bare86's portable commands execute synchronously and publish coherent
 + * pixels. The legacy channel never sets the coherent rectangle bit. */
++/* A synchronous private backend exposes a fixed capability set for the
++ * lifetime of its aperture. Never cache failed probes or legacy mappings. */
++static DWORD portable_caps, portable_control, portable_ring;
++
 +DWORD v9x_wgpu_portable_features(void)
 +{
 +    DWORD features;
 +
-+    if (!v9x_wgpu_ready()) return 0ul;
++    if (!v9x_wgpu_ready()) {
++        portable_caps = 0ul;
++        return 0ul;
++    }
++    if (portable_caps && portable_control == v9x_hal->engine.control_linear_base &&
++        portable_ring == v9x_hal->engine.ring_linear_base)
++        return portable_caps;
++    portable_caps = 0ul;
 +    features = v9x_wgpu_read32(V9X_WGPU_REG_FEATURES);
 +    if ((features & 3ul) != 2ul ||
 +        (v9x_wgpu_read32(V9X_WGPU_REG_STATUS) & V9X_WGPU_STATUS_READY) == 0ul)
 +        return 0ul;
++    if (features & WGPU_FEATURE_SYNC_SUBMIT) {
++        portable_control = v9x_hal->engine.control_linear_base;
++        portable_ring = v9x_hal->engine.ring_linear_base;
++        portable_caps = features;
++    }
 +    return features;
 +}
 +
@@ -1234,9 +1254,18 @@
 +    descriptor[V9X_WGPU_DESC_FENCE] = fence;
 +    descriptor[V9X_WGPU_DESC_FLAGS] = flag;
 +    v9x_wc_drain();
-+    v9x_wgpu_write32(V9X_WGPU_REG_FENCE_OFFSET, V9X_WGPU_AP_FENCE);
-+    v9x_wgpu_write32(V9X_WGPU_REG_SUBMIT, V9X_WGPU_AP_DESCRIPTOR);
-+    if (v9x_wgpu_read32(V9X_WGPU_REG_SUBMIT) != V9X_WGPU_SUBMIT_OK) return 0;
++    if (portable_caps && portable_control == v9x_hal->engine.control_linear_base &&
++        portable_ring == v9x_hal->engine.ring_linear_base && V9X_WGPU_AP_FENCE == 0ul) {
++        v9x_wgpu_write32(WGPU_REG_SYNC_SUBMIT, V9X_WGPU_AP_DESCRIPTOR);
++        if (descriptor[V9X_WGPU_DESC_BATCH] != (WGPU_SYNC_RESULT_TAG | V9X_WGPU_SUBMIT_OK)) {
++            portable_caps = 0ul;
++            return 0;
++        }
++    } else {
++        v9x_wgpu_write32(V9X_WGPU_REG_FENCE_OFFSET, V9X_WGPU_AP_FENCE);
++        v9x_wgpu_write32(V9X_WGPU_REG_SUBMIT, V9X_WGPU_AP_DESCRIPTOR);
++        if (v9x_wgpu_read32(V9X_WGPU_REG_SUBMIT) != V9X_WGPU_SUBMIT_OK) return 0;
++    }
 +    *sent = fence;
 +    if (flag != WGPU_FLAG_RESIDENT_BEGIN && flag != WGPU_FLAG_RESIDENT_END &&
 +        flag != WGPU_FLAG_RESIDENT_PRESENT && flag != WGPU_FLAG_RESIDENT_RELEASE &&
@@ -1410,6 +1439,10 @@
 +    const WgpuTextureTriangleCommand *first = (const WgpuTextureTriangleCommand *)packets;
 +    const WgpuTriangleCommand *cmd = &first->triangle;
 +    V9XResidentDrain why = DRAIN_TextureBatchIneligible;
++    if (!first->texture.pixel_bytes)
++        return (v9x_wgpu_portable_features() & WGPU_FEATURE_FLAT_BATCH) &&
++               v9x_wgpu_resident_flush(why) &&
++               v9x_wgpu_portable_submit(packets, bytes, WGPU_FLAG_FLAT_BATCH);
 +    if (offscreen && !v9x_wgpu_resident_disabled && cmd->pixel_bytes == 2ul &&
 +        (first->texture.flags & WGPU_TEXTURE_BLEND_ALPHA) &&
 +        (v9x_wgpu_portable_features() & WGPU_FEATURE_RESIDENT_COLOR)) {
@@ -1443,7 +1476,7 @@
  }
  
  static int v9x_wgpu_idle_now(void)
-@@ -416,6 +686,10 @@
+@@ -416,6 +715,10 @@
          return 0;
      }
      if ((v9x_hal->engine.flags & V9X_DD_ENGINE_STATUS_VALIDATED) != 0ul) {
@@ -1454,7 +1487,7 @@
          return 1;
      }
      if (v9x_hal->engine.reserve_offset == 0ul ||
-@@ -490,6 +764,7 @@
+@@ -490,6 +793,7 @@
      if (!v9x_wgpu_validate()) {
          return 0;
      }
@@ -1462,7 +1495,7 @@
      if (!v9x_wgpu_flush_draws()) return 0;
      if (!(wait && v9x_fault_injected())) {
          if (v9x_wgpu_idle_now()) {
-@@ -519,12 +794,168 @@
+@@ -519,12 +823,168 @@
      return v9x_wgpu_wait_idle(0);
  }
  
@@ -1634,7 +1667,7 @@
      if (data != 0 && data->lpDDDestSurface != 0 &&
          (data->lpDDDestSurface->ddsCaps & V9X_DDSCAPS_ZBUFFER) != 0ul) {
          if (bytes_per_pixel != 2ul) {
-@@ -545,12 +976,31 @@
+@@ -545,12 +1005,31 @@
                           DWORD destination_offset, DWORD bytes_per_pixel,
                           int wait)
  {

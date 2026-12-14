@@ -6,6 +6,7 @@
 
 typedef struct {
     uint32_t pin, primary, secondary, exit, entry;
+    bool interrupt_window;
 } BareVmxControls;
 
 static inline bool vmx_control_word(uint64_t caps, uint32_t required, uint32_t optional, uint32_t *value)
@@ -30,11 +31,12 @@ static inline bool bare_vmx_controls(uint64_t basic, uint64_t (*read_caps)(uint3
     const uint32_t requested_exit = (sizeof(uintptr_t) == 8 ? EXIT_HOST_64BIT : 0) |
                                     EXIT_SAVE_PAT | EXIT_LOAD_PAT |
                                     EXIT_SAVE_EFER | EXIT_LOAD_EFER;
+    const uint64_t primary = read_caps(true_controls ? 0x48e : 0x482);
     BareVmxControls controls;
     if (!vmx_control_word(read_caps(true_controls ? 0x48d : 0x481),
                           PIN_EXT_INTR_EXIT | PIN_NMI_EXIT | PIN_PREEMPTION_TIMER,
                           0, &controls.pin) ||
-        !vmx_control_word(read_caps(true_controls ? 0x48e : 0x482),
+        !vmx_control_word(primary,
                           requested_primary, 0, &controls.primary) ||
         !vmx_control_word(read_caps(0x48b), requested_secondary, PROC2_RDTSCP, &controls.secondary) ||
         !vmx_control_word(read_caps(true_controls ? 0x48f : 0x483),
@@ -44,6 +46,11 @@ static inline bool bare_vmx_controls(uint64_t basic, uint64_t (*read_caps)(uint3
         (controls.entry & ENTRY_IA32E_GUEST) ||
         (sizeof(uintptr_t) == 4 && (controls.exit & EXIT_HOST_64BIT)))
         return false;
+    /* The window must be switchable. A mandatory window would cause
+     * an exit loop as soon as the guest enables interrupts. */
+    if (controls.primary & PROC_INTR_WINDOW_EXIT)
+        return false;
+    controls.interrupt_window = ((primary >> 32) & PROC_INTR_WINDOW_EXIT) != 0;
     *result = controls;
     return true;
 }

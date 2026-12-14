@@ -13,6 +13,31 @@ long-mode capability before enabling host paging. A failed startup probe
 falls back to the software CPU. The payload options --guest-hardware and
 --guest-svm remain accepted for compatibility. Hardware execution is
 experimental. An unsupported exit after VM entry can stop the guest.
+The Intel backend maps simple chain-4 VGA and two independent PCI RAM
+windows. These cover the virtual VGA framebuffer and private WGPU storage.
+All three views use guest memory with execution disabled. BAR changes and
+reset retire stale views. Conflicts with RAM, EDID, Voodoo2, device registers
+or existing translations keep accesses on the PC bus. GPU command registers
+remain trapped. The host display aperture stays private.
+Aligned 32-bit MOV accesses to WGPU registers can use a short VT-x
+instruction handler. Register access still goes through the PCI device
+callbacks and the same descriptor validation for every graphics backend.
+Run `python native/tests/check_video_windows.py` to check mapping and teardown
+with simulated page tables on IA-32 and x64.
+
+For planar VGA the Intel backend recognizes short 32-bit transfer loops.
+It writes a single unbanked plane directly for simple mode-zero transfers
+and uses the device model in other modes. It checks instructions, segment
+limits, page permissions and destination before changing any registers or
+pixels. Other patterns use the existing instruction decoder.
+`python native/tests/check_planar.py` compares these loops with Unicorn
+on a Windows x64 development host with the project's LLVM tools.
+
+Protected-mode Glide clients can
+also submit aligned MOV and x87 store instructions to an emulated Voodoo2
+BAR. This path handles transfers to the virtual card. Hardware rendering
+requires an independently qualified GPU backend.
+
 To exercise AMD-V with nested paging under QEMU, run
 `python native/tests/check.py x86_strings bios ia32 work/check-svm --svm-test`.
 
@@ -100,6 +125,37 @@ python native/bios-image.py ia32 efi/build/native-laptop/bios32.img --payload ef
 ```
 
 The payload builder uses the ROMs in `disks/386` by default. `--ram-mib` sets the amount of RAM offered to the guest PC, from 4 to 256 MiB. An inline disk is loaded fully into RAM. For larger disks, build with `--ide-companions` and supply virtual IDE images on primary slave and optional secondary master. The companion backend reads ATA sectors and keeps guest writes in RAM until shutdown.
+
+### UEFI eMMC guest disk
+
+`--emmc-guest` selects the guest container on an existing wyseDOS GPT
+disk. The native SDHCI driver currently targets a firmware-initialized
+Intel 8086:2294 controller, with the eMMC user area selected and 512-byte
+sectors. It checks the header and partition table CRCs, rejects duplicate
+and overlapping guest containers, and exposes only the virtual disk inside
+that partition. Firmware services are released before guest I/O.
+For Windows 98, check the installed graphics driver before testing 3D.
+The original wyseDOS HAL uses a different command interface. Use the
+[Bare86 driver CD](#bare86-driver-cd) for the portable WGPU HAL.
+Keep the original driver with the original system if you use both.
+Host S3 sleep is unavailable with this disk because the controller
+depends on the card selection and bus timing established by UEFI.
+
+```sh
+python native/payload.py work/emmc.pak --emmc-guest --disk-overlay-mib 64 --ram-mib 128
+```
+
+By default, guest writes go to a RAM overlay and disappear on host reset.
+To keep changes, replace `--disk-overlay-mib 64` with `--persistent-disk`.
+This mode modifies the actual guest filesystem. Back up the disk first.
+Persistent mode requires matching primary and backup GPT headers and
+partition entries and refuses a guest container marked read-only.
+Each write waits for completion and checks the sector by reading it back.
+If the eMMC write cache is enabled, Bare86 requests a flush before the
+readback. A failed verification blocks further writes for that session.
+Never power off the host while the guest is writing.
+
+### SATA, NVMe and USB companion disks
 
 Use `--ahci-companion` or `--nvme-companion` for a single guest disk on the first compatible SATA port or active NVMe namespace. Both native drivers accept 512-byte and 4096-byte logical blocks and present 512-byte ATA sectors to the guest. AHCI batches up to 16 KiB per command and splits a read when the covering host blocks exceed that limit. NVMe groups reads within 4 KiB pages. Native backing currently supports disk images up to 2 TiB. The guest uses 48-bit ATA commands above the 28-bit addressing limit. The native runtime reads the source and retains guest writes in RAM. In QEMU, pass the matching `--storage ahci` or `--storage nvme` along with `--companion`. Use `--ahci-companions` to expose the first two compatible SATA disks in scan order, with the second as guest ATA drive 0x81 when present. A recognized settings disk is skipped. To model the two disks in QEMU, use `--storage ahci --companion` with the system image and `--games` with the second raw image. With `--nvme-companions` the first two compatible namespaces in PCI and namespace order serve those two roles. In QEMU, use `--storage nvme` with both images. Dual AHCI disks and dual NVMe namespaces can use different logical block sizes. The QEMU IDE disk model on AHCI is limited to 512-byte logical blocks. The AHCI 4Kn command geometry has host-fixture coverage and awaits real-controller qualification.
 
@@ -268,6 +324,22 @@ area. This profile starts with **Fill screen**. In the GPU tab, **Picture**
 also offers 4:3 and native pixels. Scaling uses the active video rectangle
 inside the VGA or Voodoo framebuffer.
 
+**Display output** in the GPU tab switches between **primary only** and
+**mirror** while the menu is open. The primary stays active. The option
+is locked when boot did not find a compatible pair. On UEFI, two
+independent active GOP framebuffers can share the same picture when
+their visible dimensions match, the second has a valid active EDID
+and their memory ranges do not overlap. Their strides and pixel formats
+may differ. The Cherryview driver also supports a shared scanout for
+two HDMI/DVI sinks with the Wyse 3040 port layout and 1080p60 timing.
+Connect both before boot. This path does not train native DisplayPort.
+BIOS with one VBE surface cannot supply a second independent framebuffer.
+
+On x64 UEFI, the Cherryview scanout can use write combining on the
+fully visible pages of a prefetchable graphics aperture. Bare86 keeps
+partial and adjacent pages uncached. It sets the cache policy on each
+processor using its own page tables after firmware handoff.
+
 For persistent OSD settings, build the guest payload with `--settings-disk` and create a dedicated image using `python native/settings-image.py work/settings.img`. In QEMU, attach the image as a dedicated NVMe namespace with 512-byte logical blocks, to a SATA AHCI port, or to the IDE secondary slave (index 3) or secondary master (index 2). For a dedicated SATA disk or NVMe namespace with 4096-byte logical blocks, create the settings image with `--block-size 4096`. Each record occupies the first 512 bytes of its own native block. Press Enter to save in Settings. If no settings disk is found or multiple copies are present, changes apply for the current session. The guest and settings disks can use separate AHCI ports or NVMe namespaces.
 
 `--audio` enables the shared PCM mixer on a detected analog HDA or Intel ICH ACĂ˘â‚¬â„˘97 output.
@@ -277,7 +349,19 @@ or DisplayPort HDA endpoint with a compatible ELD. If firmware supplied
 monitor EDID, the sink manufacturer and product must match it. Pass both
 audio options to allow analog fallback. With a settings disk, the SOUND tab in
 Win+F11 can select a configured output, disable host audio, or restore automatic
-routing. Saved changes apply when Bare86 next boots. Native HDA codec setup uses the
+routing. Choices marked with a dot apply when Bare86 next boots.
+
+On a full machine profile, **Host audio output** offers **digital + analog**
+when separate endpoints can consume the same stereo PCM. This includes
+a working display endpoint with a USB DAC, and Cherryview display audio
+with the Wyse 3040 RT5672 headphone codec. These pairs can switch live.
+Automatic mode on that board feeds both outputs. **Volume** applies to
+both, while **Headphones** adjusts the codec after the split. Other HDA
+systems retain automatic digital priority and analog fallback. Sharing a
+single HDA stream descriptor between unrelated pins is not supported.
+Use Enter to persist choices when a settings area is present.
+
+Native HDA codec setup uses the
 standard CORB and RIRB DMA queues. The immediate interface is used if the queues
 cannot be initialized and their DMA has stopped. With no compatible digital
 sink or active analog fallback at boot, Bare86 waits for a compatible sink
@@ -379,6 +463,12 @@ takes over the same framebuffer when a guest enables its video output.
 When the display has a separate physical core, it can render alternating
 Voodoo2 scanlines between display refreshes.
 
+A live Cherryview display keeps the low GGTT region reserved. The
+generic Gen8 ring would reuse that region for the guest framebuffer.
+Bare86 therefore leaves the ring to the isolated Cherryview renderer.
+The isolated renderer requires an ACPI root and declines platforms with
+DMAR or IVRS because its private buffers require direct DMA addressing.
+
 With `--experimental-gen8`, the virtual Voodoo2 can also try Intel
 Cherryview after its first buffer swap. Before attaching, Bare86 renders a
 flat and a point-textured triangle. It checks RGB565, Z16, pixel counters
@@ -420,6 +510,10 @@ through the WGPU feature register. The default workspace is 1 MiB.
 WyseDOS default. The supported workspace sizes are 1, 32, 64 and 128 MiB.
 The workspace is reserved from host RAM and exposed through a dedicated PCI
 BAR. WGPU uses a separate 8 MiB VGA framebuffer at every workspace size.
+Private RAM backends with synchronous command validation may advertise
+`WGPU_FEATURE_SYNC_SUBMIT`. The updated Windows 98 HAL on the Bare86 driver
+CD uses this to reduce register traffic. Older drivers retain their original
+submission method. Both paths apply the same packet and surface checks.
 With a settings disk, the GPU tab in Win+F11 can disable WGPU or choose a
 workspace up to the capacity reserved in the boot image. Save with Enter.
 This takes effect the next time Bare86 itself boots.
@@ -553,11 +647,23 @@ portable renderer's integer depth test. Its coverage rules still apply.
 The CPU shades any covered pixel missing from the GPU result. Perspective
 texturing interpolates weighted UV and reciprocal W, then divides before
 sampling. A private first-use image tests point samples and uncovered pixels.
-A mismatch keeps perspective textures on the CPU. For supported blend
-modes, Gen8 shades RGB into a private image and the CPU applies the WGPU
-coverage, Z16, alpha and destination-blend rules. This includes diffuse
-and texture alpha, additive blending and multiplication. Alpha filtering
-and interpolation keep WGPU's integer rounding. Color, depth and texture
+A mismatch keeps perspective textures on the CPU. For textured or Gouraud
+RGB565 draws with constant or disabled depth, the renderer also checks
+source-over blending, additive blending and alpha rejection on private
+pixels. Compatible triangles can share one texture upload and destination
+rectangle. The GPU applies the alpha comparison and blend in order.
+For alpha textures the sampler can read ARGB1555 and ARGB4444 directly.
+Each format first has to pass point and bilinear readback. A mismatch
+retains the expanded BGRA texture path.
+A failed submission publishes no pixels. Four optional texture slots
+reuse private images after comparing every source row against its saved
+bytes. A change at the same address forces an upload. Row padding is
+ignored and sampler state is set on each draw. If the optional allocations
+fail, the renderer uses the ordinary upload path. Hardware filtering and
+interpolation may differ from the portable renderer near rounding boundaries.
+
+Other operations, including destination multiplication, use
+GPU shading with portable coverage, depth and blending. Color, depth and texture
 surfaces can share a pitch and occupy disjoint columns of the guest heap.
 The CPU renderer also handles missing hardware and GPU failures. Host
 fixtures cover submission staging and encoded sampler state. QEMU verifies

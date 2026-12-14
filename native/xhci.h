@@ -10,6 +10,7 @@
 enum { BARE_XHCI_STORAGE_TARGETS = 3 };
 
 uintptr_t bare_xhci_base(BarePci device, bool high_mmio);
+volatile uint32_t *bare_xhci_request_early(BarePci device, uintptr_t base);
 void bare_xhci_start(bool high_mmio, bool want_keyboard, bool want_mouse, unsigned storage_targets,
                      bool removable_hotplug, bool want_floppy, bool want_audio, bool want_network);
 unsigned bare_xhci_audio_class(void);

@@ -467,7 +467,10 @@ static bool build(const G3dTarget *t, const G3dVertex *v, unsigned count, uint32
     const uint32_t color_format = t->color_bgra8888 ? SURFACEFORMAT_B8G8R8A8_UNORM :
                                                      SURFACEFORMAT_B5G6R5_UNORM;
     g.batch[bt / 4] = surface(&c, t->color, color_format, t->width, t->height, t->pitch);
-    g.batch[bt / 4 + 1] = textured ? surface(&c, t->texture, SURFACEFORMAT_B8G8R8A8_UNORM, t->tex_width,
+    const uint32_t sampler_format = t->texture_format == G3D_TEX_ARGB4444 ? SURFACEFORMAT_B4G4R4A4_UNORM :
+                                t->texture_format == G3D_TEX_ARGB1555 ? SURFACEFORMAT_B5G5R5A1_UNORM :
+                                SURFACEFORMAT_B8G8R8A8_UNORM;
+    g.batch[bt / 4 + 1] = textured ? surface(&c, t->texture, sampler_format, t->tex_width,
                                              t->tex_height, t->tex_pitch) : 0;
     uint32_t sampler = state(&c, sizeof(struct gen8_sampler_state), 64);
     {
@@ -491,12 +494,31 @@ static bool build(const G3dTarget *t, const G3dVertex *v, unsigned count, uint32
         if (projective) put_f(&at, v[i].q);
     }
     uint32_t cc_state = state(&c, sizeof(struct gen6_color_calc_state), 64);
+    /* The pixel shader and render target must agree on both factors. */
+    const uint32_t src = t->source_over ? GEN6_BLENDFACTOR_SRC_ALPHA : GEN6_BLENDFACTOR_ONE;
+    const uint32_t dst = !t->source_over ? GEN6_BLENDFACTOR_ZERO :
+                         t->additive ? GEN6_BLENDFACTOR_ONE : GEN6_BLENDFACTOR_INV_SRC_ALPHA;
+    uint32_t ps_blend = GEN8_PS_BLEND_HAS_WRITEABLE_RT;
+    if (t->source_over)
+        ps_blend |= (1u << 29) | (src << 24) | (dst << 19) | (src << 14) | (dst << 9);
     uint32_t blend = state(&c, sizeof(struct gen8_blend_state), 64);
     {
         struct gen8_blend_state *bs = ptr(blend);
+        if (t->alpha_test) {
+            struct gen6_color_calc_state *cc = ptr(cc_state);
+            cc->cc1.alpha_ref_fi.ui = t->alpha_ref;
+            bs->bs0.alpha_test = 1;
+            bs->bs0.alpha_test_func = t->alpha_compare;
+            ps_blend |= 1u << 8;
+        }
         for (int i = 0; i < 16; i++) {
-            bs->bs[i].dest_blend_factor = GEN6_BLENDFACTOR_ZERO;
-            bs->bs[i].source_blend_factor = GEN6_BLENDFACTOR_ONE;
+            bs->bs[i].dest_blend_factor = dst;
+            bs->bs[i].source_blend_factor = src;
+            if (t->source_over) {
+                bs->bs[i].color_buffer_blend = 1;
+                bs->bs[i].dest_alpha_blend_factor = dst;
+                bs->bs[i].source_alpha_blend_factor = src;
+            }
             bs->bs[i].color_blend_func = GEN6_BLENDFUNCTION_ADD;
             bs->bs[i].pre_blend_color_clamp = 1;
         }
@@ -589,8 +611,9 @@ static bool build(const G3dTarget *t, const G3dVertex *v, unsigned count, uint32
     out(&c, (63u - 1) << GEN8_3DSTATE_PS_MAX_THREADS_SHIFT | GEN6_3DSTATE_WM_16_DISPATCH_ENABLE);
     out(&c, 6u << GEN6_3DSTATE_WM_DISPATCH_START_GRF_0_SHIFT);
     zeros(&c, 4);
-    out(&c, GEN8_3DSTATE_PS_BLEND | (2 - 2)); out(&c, GEN8_PS_BLEND_HAS_WRITEABLE_RT);
-    out(&c, GEN8_3DSTATE_PS_EXTRA | (2 - 2)); out(&c, GEN8_PSX_PIXEL_SHADER_VALID | GEN8_PSX_ATTRIBUTE_ENABLE);
+    out(&c, GEN8_3DSTATE_PS_BLEND | (2 - 2)); out(&c, ps_blend);
+    out(&c, GEN8_3DSTATE_PS_EXTRA | (2 - 2)); out(&c, GEN8_PSX_PIXEL_SHADER_VALID | GEN8_PSX_ATTRIBUTE_ENABLE |
+        (t->alpha_test ? 1u << 28 : 0));
     out(&c, GEN8_3DSTATE_SCISSOR_STATE_POINTERS); out(&c, scissor);
     depth_state(&c, t);
     out(&c, GEN4_3DSTATE_DRAWING_RECTANGLE | (4 - 2)); out(&c, 0);

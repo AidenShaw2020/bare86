@@ -46,6 +46,8 @@ def main():
         "tests": [
             "persistent_identity_512_4k_and_tail_reject",
             "media_init_overlay_mib_overflow_reject",
+            "emmc_volatile_overlay_and_persistent_mode_conflict",
+            "emmc_persistent_partial_sector_eof_and_io_error",
             "fatfs_ram_disk_rw_and_null_guards",
             "storage_read_page_4kn_cache_and_oob",
         ],

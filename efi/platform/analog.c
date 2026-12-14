@@ -39,8 +39,8 @@ void wyse_udelay(uint32_t us);
 static uint32_t pmc_base;
 
 #ifndef WYSE_ANALOG_TEST
-static inline uint32_t r32(uint32_t a) { return *(volatile uint32_t *)(uint64_t)a; }
-static inline void w32(uint32_t a, uint32_t v) { *(volatile uint32_t *)(uint64_t)a = v; }
+static inline uint32_t r32(uint32_t a) { return *(volatile uint32_t *)(uintptr_t)a; }
+static inline void w32(uint32_t a, uint32_t v) { *(volatile uint32_t *)(uintptr_t)a = v; }
 #endif
 
 static inline uint32_t pci_read(int bus, int dev, int fn, int reg) {
@@ -51,12 +51,14 @@ static inline uint32_t pci_read(int bus, int dev, int fn, int reg) {
     return v;
 }
 
+#ifndef BARE86_BUILD
 static inline void pci_write(int bus, int dev, int fn, int reg, uint32_t v) {
     uint32_t addr = 0x80000000u | (bus << 16) | (dev << 11) | (fn << 8) | (reg & 0xfc);
     __asm__ volatile("outl %0, %1" :: "a"(addr), "Nd"((uint16_t)0xcf8));
     __asm__ volatile("outl %0, %1" :: "a"(v), "Nd"((uint16_t)0xcfc));
 }
 
+#endif
 static bool i2c_wait_idle(void) {
     for (int i = 0; i < 20000; i++) {
         uint32_t st = r32(I2C2_BASE + IC_STATUS);
@@ -122,7 +124,7 @@ bool codec_write(uint8_t reg, uint16_t val) {
     return true;
 }
 
-static void analog_probe(void) {
+static bool analog_probe(void) {
     pmc_base = pci_read(0, 0x1f, 0, 0x44) & 0xfffffe00;
     printf("analog: pmc %08x, func_dis %08x, pss %08x, d3_sts %08x\n", pmc_base, r32(pmc_base + 0x34),
            r32(pmc_base + 0x98), r32(pmc_base + 0xa0));
@@ -135,10 +137,11 @@ static void analog_probe(void) {
     w32(pmc_base + 0x6c, (c3 & ~0x7u) | 0x4 | 0x1);
     printf("analog: plt_clk3 now %08x\n", r32(pmc_base + 0x6c));
 
-    if (!i2c_init()) return;
+    if (!i2c_init()) return false;
     uint16_t id1 = 0, id2 = 0, r0 = 0;
     bool ok = codec_read(0xfe, &id2) && codec_read(0xfd, &id1) && codec_read(0x00, &r0);
     printf("analog: rt5672 %s: vendor id1 %04x id2 %04x reg0 %04x\n", ok ? "answers" : "silent", id1, id2, r0);
+    return ok && id1 == 7 && id2 == 0x10ec;
 }
 
 //--------------------------------------------------------------------+
@@ -239,6 +242,7 @@ static bool codec_init(void) {
 #define LPE_CFG     0x91528000u     // the LPE's PCI configuration space, ACPI mode
 
 static void ssp_init(void) {
+#ifndef BARE86_BUILD
     // the LPE hides from PCI in ACPI mode; its config space is memory mapped:
     // power it to D0 and let it decode memory before touching SSP or SHIM
     printf("analog: lpe cfg id %08x cmd %08x bar0 %08x bar1 %08x pmcsr %08x\n", r32(LPE_CFG), r32(LPE_CFG + 4),
@@ -251,11 +255,14 @@ static void ssp_init(void) {
         uint32_t id = pci_read(0, d, 0, 0);
         if (id != 0xffffffff) printf("analog: pci 00:%02x.0 %08x class %08x\n", d, id, pci_read(0, d, 0, 8));
     }
+#endif
+#ifndef BARE86_BUILD
     // still a visible PCI function at this stage of the firmware, with memory
     // decoding off: D0, then memory space and bus mastering on
     pci_write(0, 0x15, 0, 0x84, pci_read(0, 0x15, 0, 0x84) & ~3u);
     wyse_udelay(10000);
     pci_write(0, 0x15, 0, 4, (pci_read(0, 0x15, 0, 4) & 0xffff) | 6);
+#endif
     printf("analog: lpe now cmd %08x pmcsr %08x, shim csr %08x\n", r32(LPE_CFG + 4), r32(LPE_CFG + 0x84),
            r32(LPE_BASE + 0x140000));
     w32(LPE_BASE + 0x140000, r32(LPE_BASE + 0x140000) | (1 << 2));    // keep the DSP stalled
@@ -425,6 +432,7 @@ void analog_set_volume(int step) {
 
 bool analog_owns_core(void) { return analog_core; }
 
+#ifndef BARE86_BUILD
 void mp_hang_watch(void);
 extern volatile uint64_t g_core_heartbeat[4];
 int gmsynth_step(void);
@@ -455,8 +463,22 @@ void analog_start(void) {
     mp_start(3, analog_core_run);
 }
 
+#endif
+
 bool analog_init(void) {
-    analog_probe();
+#ifdef BARE86_BUILD
+    /* The PCI function is hidden after ExitBootServices. Only use the
+     * ACPI aperture once firmware has placed this board in D0 with
+     * memory decoding enabled. No writes to hidden PCI configuration. */
+    if (pci_read(0, 0x1f, 0, 0) != 0x229c8086u ||
+        (pci_read(0, 0x1f, 0, 0x44) & 0xfffffe00u) != 0xfed03000u ||
+        r32(LPE_CFG) != 0x22a88086u || !(r32(LPE_CFG + 4) & 2) ||
+        (r32(LPE_CFG + 0x84) & 3) || r32(LPE_CFG + 0x10) != LPE_BASE ||
+        r32(LPE_CFG + 0x14) || r32(LPE_CFG + 0x18) != LPE_CFG ||
+        r32(I2C2_BASE + IC_COMP_TYPE) != 0x44570140u || !analog_probe()) return false;
+#else
+    (void)analog_probe();
+#endif
     if (!codec_init()) {
         printf("analog: codec set-up failed\n");
         return false;
@@ -470,6 +492,10 @@ bool analog_init(void) {
     printf("analog: headphone route HPMIX %04x (DAC1 via HPVOL, direct bypass muted)\n", hp_mix);
     printf("analog: codec ready (glb %04x pll %04x anlg1 %04x), ssp2 cr0 %08x cr1 %08x sr %08x\n", glb, pll, pa,
            r32(SSP2_BASE + SSCR0), r32(SSP2_BASE + SSCR1), r32(SSP2_BASE + SSSR));
+#ifdef BARE86_BUILD
+    if ((hp_mix & 0xe00f) != 0xa00a || !(r32(SSP2_BASE + SSCR0) & 0x80))
+        return false;
+#endif
     analog_on = true;
     return true;
 }

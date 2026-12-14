@@ -39,7 +39,10 @@ void *memmove(void *dst, const void *src, size_t n) {
     return dst;
 }
 
-static uint8_t g_wgpu_aperture[1024u * 1024u];
+static _Alignas(4096) uint8_t g_wgpu_aperture[1024u * 1024u];
+void *aligned_alloc(size_t alignment, size_t bytes) {
+    return alignment == 4096 && bytes <= sizeof(g_wgpu_aperture) ? g_wgpu_aperture : NULL;
+}
 void *calloc(size_t count, size_t size) {
     const size_t total = count * size;
     if (total > sizeof(g_wgpu_aperture)) return NULL;
@@ -155,6 +158,9 @@ const uint8_t *bare_acpi_table(const BareBoot *boot, const char *signature) {
 
 bool bare_gen8_fill(uint8_t *d, uint32_t p, unsigned w, unsigned h, uint32_t pb, uint32_t c) {
     (void)d; (void)p; (void)w; (void)h; (void)pb; (void)c; return false;
+}
+int bare_gen8_texture_prefix(uint8_t *l, const WgpuTextureTriangleCommand *c, unsigned n) {
+    (void)l; (void)c; (void)n; return 0;
 }
 bool bare_gen8_triangle(uint8_t *l, const WgpuTriangleCommand *c, const WgpuTriangleTexture *t) {
     (void)l; (void)c; (void)t; return false;
@@ -5531,6 +5537,23 @@ static int run_all_tests(void) {
         {0x8086,0x9a49,"Intel Xe-LP"}, {0x8086,0x56a0,"Intel Xe-HPG"}, {0x8086,0x64a0,"Intel Xe2"},
         {0x8086,0xb080,"Intel Xe3"},
     };
+
+    /* A live Cherryview firmware scanout must survive WGPU initialization.
+     * Even a failed ring probe must not replace or clear its first PTE. */
+    for (unsigned id = 0x22b0; id <= 0x22b3; ++id) {
+        static BareBoot display_boot;
+        reset_mock(0x0300u, 0x8086u, id);
+        display_boot.framebuffer.span.base = 0xc0000000;
+        display_boot.framebuffer.span.size = 1920 * 1080 * 4;
+        bare_gpu_driver_set_boot_info(&display_boot);
+        g_intel_ggtt64[0] = 0x12000001u;
+        uint32_t writes = g_mock.mmio_writes;
+        const BareGpuDriverCaps *caps = bare_gpu_driver_probe(g_lfb, sizeof(g_lfb));
+        if (!caps->is_probed || caps->hw_ring_armed || caps->hw_mmu_programmed ||
+            g_intel_ggtt64[0] != 0x12000001u || g_mock.mmio_writes != writes)
+            return 881;
+        bare_gpu_driver_set_boot_info(NULL);
+    }
 
     /* 1. ALL 35 ARCHITECTURES THROUGH REAL PRODUCTION WGPU ENTRY PATH (wgpu_platform_backend -> render.c):
      *    ZERO manual bind calls! Tests 4 MiB FB (>1 MiB offsets), automatic depth & texture hardware aperture

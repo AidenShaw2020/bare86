@@ -6,6 +6,7 @@
 #include "render.h"
 #include "x86.h"
 #include <string.h>
+#include <stdlib.h>
 
 enum {
     STAGE_LIMIT = 1024, STAGE_SMALL = 256 * 1024, STAGE_LARGE = STAGE_LIMIT * STAGE_LIMIT * 4,
@@ -50,7 +51,7 @@ static Gen8Scratch *scratch(Gen8Scratch stages[2], unsigned bytes)
     return stage->failed ? NULL : stage;
 }
 
-void bare_gen8_configure(void)
+bool bare_gen8_configure(void)
 {
     uint32_t cpu[4];
     cpuid(1, 0, cpu);
@@ -59,6 +60,7 @@ void bare_gen8_configure(void)
               gpu3d_probe();
     bare_serial(enabled ? "Bare86: experimental Cherryview WGPU candidate\n" :
                           "Bare86: Gen8 unavailable, using WGPU CPU renderer\n");
+    return enabled;
 }
 
 static bool open_gen8(void)
@@ -71,6 +73,30 @@ static bool open_gen8(void)
         bare_serial("Bare86: Gen8 initialization failed, using WGPU CPU renderer\n");
     }
     return initialized;
+}
+
+/* Keep full readback validation without a call to memcpy per pixel.
+ * Rows start on cache-line boundaries and have no partial pixels. */
+static bool filled_row(const uint8_t *row, unsigned bytes, unsigned pixel_bytes, uint32_t color)
+{
+    const uint32_t pair = pixel_bytes == 2 ? color | (color << 16) : color;
+    const uint64_t expected = ((uint64_t)pair << 32) | pair;
+    while (bytes >= 8) {
+        uint64_t value;
+        __builtin_memcpy(&value, row, sizeof(value));
+        if (value != expected)
+            return false;
+        row += 8;
+        bytes -= 8;
+    }
+    while (bytes) {
+        const unsigned actual = pixel_bytes == 2 ? *(const uint16_t *)row : *(const uint32_t *)row;
+        if (actual != color)
+            return false;
+        row += pixel_bytes;
+        bytes -= pixel_bytes;
+    }
+    return true;
 }
 
 static Gen8Scratch *draw_fill(unsigned width, unsigned height, unsigned pixel_bytes, uint32_t color)
@@ -114,12 +140,8 @@ static Gen8Scratch *draw_fill(unsigned width, unsigned height, unsigned pixel_by
 
     for (unsigned y = 0; y < height; ++y) {
         const uint8_t *row = stage->cpu + y * pitch;
-        for (unsigned x = 0; x < row_bytes; x += pixel_bytes) {
-            uint32_t actual = 0;
-            memcpy(&actual, row + x, pixel_bytes);
-            if (actual != color)
-                return NULL;
-        }
+        if (!filled_row(row, row_bytes, pixel_bytes, color))
+            return NULL;
         for (unsigned x = row_bytes; x < pitch; ++x)
             if (row[x] != guard)
                 return NULL;
@@ -181,21 +203,157 @@ static void texture_sampler_state(G3dTarget *state, uint32_t flags)
     state->clamp_v = independent && !(mixed & WGPU_TEXTURE_REPEAT_V) && !state->mirror_v;
 }
 
+/* A texture can be rewritten between two submissions, even at the same
+ * address. Compare all meaningful bytes against the exact private snapshot
+ * that fed the sampler. Padding and address/filter state do not affect it.
+ * These allocations never alias scratch used by qualification draws. */
+typedef struct {
+    Gen8Scratch stage;
+    uint8_t *snapshot;
+    uint32_t offset, width, height, format, pixel_bytes;
+    bool valid;
+} Gen8CachedTexture;
+
+/* Separate bounded pools keep tiny sprites from evicting large surfaces.
+ * Allocate on demand, at most 3.5 MiB each of snapshots and sampler data. */
+static Gen8CachedTexture cache[32 + 16 + 8];
+static unsigned next_texture[3];
+
+static Gen8CachedTexture *cached_texture(const uint8_t *lfb, const WgpuTriangleTexture *t,
+                                        bool alpha, unsigned bytes, bool *hit)
+{
+    const unsigned row = t->width * t->pixel_bytes;
+    const unsigned format = (t->flags & (WGPU_TEXTURE_ARGB4444 | WGPU_TEXTURE_ARGB1555)) |
+                            (alpha ? WGPU_TEXTURE_BLEND_ALPHA : 0u);
+    const unsigned pool = bytes <= 16384 ? 0 : bytes <= 65536 ? 1 : 2;
+    const unsigned count = 32u >> pool;
+    const unsigned start = 64u - 2u * count;
+    const unsigned capacity = 16384u << (pool * 2);
+    Gen8CachedTexture *slot = NULL;
+    *hit = false;
+    for (unsigned i = start; i < start + count; ++i) {
+        Gen8CachedTexture *entry = &cache[i];
+        if (!entry->valid || entry->offset != t->offset || entry->format != format ||
+            entry->width != t->width || entry->height != t->height || entry->pixel_bytes != t->pixel_bytes)
+            continue;
+        slot = entry;
+        unsigned y = 0;
+        while (y < t->height && !memcmp(entry->snapshot + y * row, lfb + t->offset + y * t->pitch, row))
+            ++y;
+        if (y == t->height) {
+            *hit = true;
+            return entry;
+        }
+        break;
+    }
+    if (!slot)
+        slot = &cache[start + next_texture[pool]++ % count];
+    if (slot->stage.failed)
+        return NULL;
+    if (!slot->snapshot) {
+        slot->snapshot = malloc(capacity);
+        if (slot->snapshot)
+            slot->stage.cpu = gpu3d_alloc(capacity / 4096, &slot->stage.gpu);
+        if (!slot->snapshot || !slot->stage.cpu || !slot->stage.gpu) {
+            free(slot->snapshot);
+            slot->snapshot = NULL;
+            slot->stage.failed = true;
+            return NULL;
+        }
+    }
+    slot->valid = false;
+    slot->width = t->width;
+    slot->height = t->height;
+    slot->pixel_bytes = t->pixel_bytes;
+    slot->offset = t->offset;
+    slot->format = format;
+    for (unsigned y = 0; y < t->height; ++y)
+        memcpy(slot->snapshot + y * row, lfb + t->offset + y * t->pitch, row);
+    return slot;
+}
+
+/* Test R/G/B ordering and the sampled alpha before using packed texels.
+ * A format mismatch retains the expanded BGRA upload path. */
+static bool qualify_packed(G3dTextureFormat format)
+{
+    static Gen8Qualification results[3];
+    Gen8Qualification *result = &results[format];
+    if (*result != GEN8_UNTESTED)
+        return *result == GEN8_PASSED;
+    *result = GEN8_REJECTED;
+    enum { PITCH = 64 };
+    Gen8Scratch *tex = scratch(texture_stage, PITCH);
+    Gen8Scratch *dst = scratch(color_stage, 2 * PITCH);
+    if (!tex || !dst)
+        return false;
+    const G3dVertex v[] = {
+        {.r=1, .g=1, .b=1, .a=1}, {.x=2, .r=1, .g=1, .b=1, .a=1},
+        {.y=2, .r=1, .g=1, .b=1, .a=1},
+    };
+    G3dTarget target = {.color = dst->gpu, .width = 2, .height = 2, .pitch = PITCH,
+        .color_bgra8888 = true, .texture = tex->gpu, .texture_format = format,
+        .tex_width = 1, .tex_height = 1, .tex_pitch = PITCH, .clamp_to_edge = true};
+    const bool four = format == G3D_TEX_ARGB4444;
+    for (unsigned i = 0; i < 2; ++i) {
+        target.bilinear = i != 0;
+        *(uint16_t *)tex->cpu = four ? (i ? 0x7f35 : 0x135f) : (i ? 0xfc00 : 0x03e0);
+        const uint32_t expected = four ? (i ? 0x77ff3355u : 0x113355ffu) :
+                                         (i ? 0xffff0000u : 0x0000ff00u);
+        memset(dst->cpu, 0x39, 2 * PITCH);
+        gpu3d_flush_cpu(tex->cpu, PITCH);
+        gpu3d_flush_cpu(dst->cpu, 2 * PITCH);
+        if (!gpu3d_draw(&target, v, 3)) {
+            enabled = false;
+            return false;
+        }
+        gpu3d_flush_cpu(dst->cpu, 2 * PITCH);
+        if (*(uint32_t *)dst->cpu != expected ||
+            *(uint32_t *)(dst->cpu + PITCH + 4) != 0x39393939u)
+            return false;
+    }
+    *result = GEN8_PASSED;
+    return true;
+}
+
 static bool stage_texture(const uint8_t *lfb, const WgpuTriangleTexture *texture, G3dTarget *state)
 {
-    const unsigned pitch = stage_pitch(texture->width * sizeof(uint32_t));
+    const bool alpha = (state->source_over || state->alpha_test) &&
+                       (texture->flags & (WGPU_TEXTURE_BLEND_ALPHA | WGPU_TEXTURE_SAMPLE_ALPHA));
+    state->texture_format = G3D_TEX_BGRA8888;
+    if (alpha && texture->pixel_bytes == 2 &&
+        (texture->flags & (WGPU_TEXTURE_ARGB4444 | WGPU_TEXTURE_ARGB1555))) {
+        const G3dTextureFormat format = (texture->flags & WGPU_TEXTURE_ARGB4444) ?
+                                        G3D_TEX_ARGB4444 : G3D_TEX_ARGB1555;
+        if (qualify_packed(format))
+            state->texture_format = format;
+        if (!enabled)
+            return false;
+    }
+    const bool packed = state->texture_format != G3D_TEX_BGRA8888;
+    const unsigned pitch = stage_pitch(texture->width * (packed ? 2u : 4u));
     const unsigned bytes = pitch * texture->height;
-    Gen8Scratch *stage = scratch(texture_stage, bytes);
+    bool hit = false;
+    Gen8CachedTexture *entry = bytes <= STAGE_SMALL && bytes >= 4096 && texture->pixel_bytes <= 4 ?
+        cached_texture(lfb, texture, alpha, bytes, &hit) : NULL;
+    Gen8Scratch *stage = entry ? &entry->stage : scratch(texture_stage, bytes);
     if (!stage)
         return false;
-
-    for (unsigned y = 0; y < texture->height; ++y) {
-        const uint8_t *src = lfb + texture->offset + y * texture->pitch;
-        uint32_t *dst = (void *)(stage->cpu + y * pitch);
-        for (unsigned x = 0; x < texture->width; ++x)
-            dst[x] = 0xff000000u | bare_render_texel(src, texture, x);
+    if (!hit) {
+        const uint32_t force = alpha ? 0u : 0xff000000u;
+        for (unsigned y = 0; y < texture->height; ++y) {
+            const uint8_t *src = entry ? entry->snapshot + y * texture->width * texture->pixel_bytes :
+                                        lfb + texture->offset + y * texture->pitch;
+            uint32_t *dst = (void *)(stage->cpu + y * pitch);
+            if (packed || (alpha && texture->pixel_bytes == 4))
+                memcpy(dst, src, texture->width * texture->pixel_bytes);
+            else
+                for (unsigned x = 0; x < texture->width; ++x)
+                    dst[x] = force | bare_render_texel(src, texture, x);
+        }
+        gpu3d_flush_cpu(stage->cpu, bytes);
+        if (entry)
+            entry->valid = true;
     }
-    gpu3d_flush_cpu(stage->cpu, bytes);
     state->texture = stage->gpu;
     state->tex_width = texture->width;
     state->tex_height = texture->height;
@@ -284,6 +442,67 @@ mismatch:
     bare_serial(color32 ? "Bare86: Gen8 XRGB8888 color self-test mismatch\n" :
                           "Bare86: Gen8 RGB565 color self-test mismatch\n");
     return false;
+}
+
+/* Check textured source-over on the actual device before publishing pixels.
+ * At half intensity either adjacent 5-bit code is acceptable. */
+static bool qualify_source_over(bool test, bool additive)
+{
+    static Gen8Qualification results[2][2];
+    Gen8Qualification *result = &results[test][additive];
+    if (*result != GEN8_UNTESTED)
+        return *result == GEN8_PASSED;
+    *result = GEN8_REJECTED;
+    enum { PITCH = 64, SIZE = 4 };
+    Gen8Scratch *color = scratch(color_stage, SIZE * PITCH);
+    Gen8Scratch *tex = scratch(texture_stage, PITCH);
+    if (!color || !tex)
+        return false;
+    G3dTarget dst = {.color = color->gpu, .width = SIZE, .height = SIZE, .pitch = PITCH,
+        .texture = tex->gpu, .tex_width = 1, .tex_height = 1, .tex_pitch = PITCH,
+        .clamp_to_edge = true, .source_over = true, .alpha_test = test, .additive = additive,
+        .alpha_compare = G3D_DEPTH_GREATER, .alpha_ref = 64};
+    G3dVertex v[3] = {{.r=1, .a=1}, {.x=SIZE, .r=1, .a=1}, {.y=3, .r=1, .a=1}};
+    memset(color->cpu, 0x39, SIZE * PITCH);
+    for (unsigned y = 0; y < SIZE; ++y)
+        for (unsigned x = 0; x < SIZE; ++x)
+            ((uint16_t *)(color->cpu + y * PITCH))[x] = 31;
+    *(uint32_t *)tex->cpu = 0x80ffffffu;
+    gpu3d_flush_cpu(tex->cpu, PITCH);
+    gpu3d_flush_cpu(color->cpu, SIZE * PITCH);
+    if (!gpu3d_draw(&dst, v, 3)) {
+        enabled = false;
+        return false;
+    }
+    gpu3d_flush_cpu(color->cpu, SIZE * PITCH);
+    for (unsigned y = 0; y < SIZE; ++y) {
+        const uint16_t *row = (const void *)(color->cpu + y * PITCH);
+        for (unsigned x = 0; x < PITCH / 2; ++x) {
+            if (3 * (2 * x + 1) + 4 * (2 * y + 1) < 24) {
+                unsigned r = row[x] >> 11, b = row[x] & 31;
+                if ((row[x] & 0x7e0) || r < 15 || r > 16 ||
+                    (additive ? b != 31 : (b < 15 || b > 16)))
+                    return false;
+            } else if (row[x] != (x < SIZE ? 31 : 0x3939))
+                return false;
+        }
+    }
+    if (test) {
+        /* Same draw must now be rejected, leaving the blended surface intact. */
+        uint8_t before[SIZE * PITCH];
+        memcpy(before, color->cpu, sizeof(before));
+        dst.alpha_ref = 192;
+        gpu3d_flush_cpu(color->cpu, sizeof(before));
+        if (!gpu3d_draw(&dst, v, 3)) {
+            enabled = false;
+            return false;
+        }
+        gpu3d_flush_cpu(color->cpu, sizeof(before));
+        if (memcmp(before, color->cpu, sizeof(before)))
+            return false;
+    }
+    *result = GEN8_PASSED;
+    return true;
 }
 
 static bool qualify_depth(unsigned pixel_bytes)
@@ -509,8 +728,74 @@ static bool texture_overlaps_destination(const WgpuTriangleCommand *cmd,
                 cmd->depth_offset, cmd->depth_pitch, cmd->width * 2u, cmd->height));
 }
 
-bool bare_gen8_triangle(uint8_t *lfb, const WgpuTriangleCommand *command,
-                        const WgpuTriangleTexture *texture)
+static void make_vertices(const WgpuTriangleCommand *command, const WgpuTriangleTexture *texture,
+                          unsigned left, unsigned top, unsigned ox, unsigned oy, bool gpu_depth,
+                          bool composite, bool projective, G3dVertex *vertices)
+{
+    const unsigned pixel_bytes = command->pixel_bytes, step = WGPU_TRIANGLE_SUBPIXEL;
+    const bool gouraud = (command->flags & WGPU_TRIANGLE_GOURAUD) != 0;
+    const uint32_t z = command->vertices[0].z;
+    const uint32_t colors[3] = {command->color, command->color1, command->color2};
+    for (unsigned i = 0; i < 3; ++i) {
+        const WgpuTriangleVertex *v = &command->vertices[i];
+        G3dVertex out = {
+            .x = (float)(v->x - left * step) / step,
+            .y = (float)(v->y - top * step) / step, .a = 1.0f,
+            .z = gpu_depth ? (float)z / 65535.0f : 0.0f,
+        };
+        if (pixel_bytes == 4 && !composite)
+            out.a = !texture && !gouraud ? (float)(colors[0] >> 24) / 255.0f : 0.0f;
+        if (!texture && !gouraud && pixel_bytes == 2) {
+            out.r = (float)(colors[0] >> 11) / 31.0f;
+            out.g = (float)((colors[0] >> 5) & 63u) / 63.0f;
+            out.b = (float)(colors[0] & 31u) / 31.0f;
+        } else {
+            uint32_t rgb = colors[gouraud ? i : 0];
+            if (!gouraud && pixel_bytes == 2)
+                rgb = bare_render_rgb565((uint16_t)rgb);
+            if (texture && !(texture->flags & WGPU_TEXTURE_MODULATE))
+                rgb = 0xffffffu;
+            out.r = (float)((rgb >> 16) & 255u) / 255.0f;
+            out.g = (float)((rgb >> 8) & 255u) / 255.0f;
+            out.b = (float)(rgb & 255u) / 255.0f;
+        }
+        if (texture) {
+            out.s = (float)(int32_t)texture->vertices[i].u / WGPU_TEXTURE_ONE;
+            out.t = (float)(int32_t)texture->vertices[i].v / WGPU_TEXTURE_ONE;
+            if (projective) {
+                out.q = (float)texture->vertices[i].q / 65536.0f;
+                out.s *= out.q;
+                out.t *= out.q;
+            }
+        }
+        out.x += (float)ox;
+        out.y += (float)oy;
+        vertices[i] = out;
+    }
+}
+
+static bool source_over_candidate(const WgpuTriangleCommand *c, const WgpuTriangleTexture *t)
+{
+    const unsigned acmp = (c->flags & WGPU_TRIANGLE_ALPHA_COMPARE_MASK) >>
+                          WGPU_TRIANGLE_ALPHA_COMPARE_SHIFT;
+    if ((!t && !(c->flags & WGPU_TRIANGLE_GOURAUD)) || c->pixel_bytes != 2 ||
+        ((c->flags & WGPU_TRIANGLE_ALPHA_TEST) && (!acmp || acmp > WGPU_DEPTH_ALWAYS)) ||
+        (c->flags & WGPU_TRIANGLE_BLEND_MULTIPLY) ||
+        (!(c->flags & (WGPU_TRIANGLE_BLEND_DIFFUSE_ALPHA | WGPU_TRIANGLE_ALPHA_TEST |
+                       WGPU_TRIANGLE_BLEND_ADDITIVE)) && !(t && (t->flags & WGPU_TEXTURE_BLEND_ALPHA))))
+        return false;
+    if (t && (t->flags & (WGPU_TEXTURE_BLEND_ALPHA | WGPU_TEXTURE_SAMPLE_ALPHA)) && t->pixel_bytes == 2 &&
+        !(t->flags & (WGPU_TEXTURE_ARGB1555 | WGPU_TEXTURE_ARGB4444)))
+        return false;
+    return !(c->flags & WGPU_TRIANGLE_DEPTH_TEST) ||
+        (c->vertices[0].z == c->vertices[1].z && c->vertices[0].z == c->vertices[2].z);
+}
+
+/* Extra commands have the same validated target, sampler and fragment state.
+ * Keep the union of their rectangles private until the completion fence. */
+static bool draw_group(uint8_t *lfb, const WgpuTriangleCommand *command,
+                       const WgpuTriangleTexture *texture,
+                       const WgpuTextureTriangleCommand *list, unsigned count)
 {
     const unsigned pixel_bytes = command->pixel_bytes;
     const bool depth = (command->flags & WGPU_TRIANGLE_DEPTH_TEST) != 0;
@@ -526,8 +811,13 @@ bool bare_gen8_triangle(uint8_t *lfb, const WgpuTriangleCommand *command,
     const bool varying_depth = depth && (z != command->vertices[1].z || z != command->vertices[2].z);
     const bool blend = (command->flags & BLEND_FLAGS) ||
                        (texture && (texture->flags & WGPU_TEXTURE_BLEND_ALPHA));
-    /* CPU coverage, depth and blend rules apply before publishing staged RGB. */
-    const bool composite = varying_depth || blend || (command->flags & WGPU_TRIANGLE_ALPHA_TEST);
+    const bool test = (command->flags & WGPU_TRIANGLE_ALPHA_TEST) != 0;
+    const bool additive = (command->flags & WGPU_TRIANGLE_BLEND_ADDITIVE) != 0;
+    const bool direct = source_over_candidate(command, texture) && open_gen8() &&
+                        qualify_source_over(test, additive);
+    if (!enabled || (count > 1 && !direct))
+        return false;
+    const bool composite = varying_depth || ((blend || test) && !direct);
     if (composite && ((!texture && !gouraud) || compare == WGPU_DEPTH_NEVER))
         return false;
     const bool gpu_depth = depth && !composite;
@@ -535,13 +825,14 @@ bool bare_gen8_triangle(uint8_t *lfb, const WgpuTriangleCommand *command,
                                        texture->vertices[0].q != texture->vertices[2].q);
     if (texture && (!texture->width || !texture->height || texture->width > STAGE_LIMIT ||
         texture->height > STAGE_LIMIT ||
-        ((projective || composite) && texture_overlaps_destination(command, texture))))
+        ((projective || composite || direct) && texture_overlaps_destination(command, texture))))
         return false;
 
     uint32_t left = command->vertices[0].x, top = command->vertices[0].y;
     uint32_t right = left, bottom = top;
-    for (unsigned i = 1; i < 3; ++i) {
-        const WgpuTriangleVertex *v = &command->vertices[i];
+    for (unsigned i = 1; i < count * 3; ++i) {
+        const WgpuTriangleVertex *v = i < 3 ? &command->vertices[i] :
+            &list[i / 3].triangle.vertices[i % 3];
         if (v->x < left) left = v->x;
         if (v->y < top) top = v->y;
         if (v->x > right) right = v->x;
@@ -576,8 +867,15 @@ bool bare_gen8_triangle(uint8_t *lfb, const WgpuTriangleCommand *command,
         return false;
 
     G3dTarget state = {.color = stage->gpu, .pitch = pitch, .width = width, .height = height,
-                       .color_bgra8888 = composite || pixel_bytes == 4,
+                       .color_bgra8888 = composite || pixel_bytes == 4, .source_over = direct && blend, .additive = direct && additive,
                        .projective_texture = projective};
+    if (direct && test) {
+        state.alpha_test = true;
+        state.alpha_ref = (uint8_t)(command->flags >> WGPU_TRIANGLE_ALPHA_REF_SHIFT);
+        unsigned fn = (command->flags & WGPU_TRIANGLE_ALPHA_COMPARE_MASK) >>
+                      WGPU_TRIANGLE_ALPHA_COMPARE_SHIFT;
+        state.alpha_compare = fn == WGPU_DEPTH_ALWAYS ? G3D_DEPTH_ALWAYS : (G3dDepthCompare)fn;
+    }
     if (texture && !stage_texture(lfb, texture, &state))
         return false;
 
@@ -612,43 +910,19 @@ bool bare_gen8_triangle(uint8_t *lfb, const WgpuTriangleCommand *command,
             memcpy(stage->cpu + y * pitch, target + y * command->color_pitch, row_bytes);
     gpu3d_flush_cpu(stage->cpu, stage_bytes);
 
-    const uint32_t colors[3] = {command->color, command->color1, command->color2};
-    G3dVertex vertices[3];
-    for (unsigned i = 0; i < 3; ++i) {
-        const WgpuTriangleVertex *v = &command->vertices[i];
-        G3dVertex out = {
-            .x = (float)(v->x - left * step) / step,
-            .y = (float)(v->y - top * step) / step, .a = 1.0f,
-            .z = gpu_depth ? (float)z / 65535.0f : 0.0f,
-        };
-        if (pixel_bytes == 4 && !composite)
-            out.a = !texture && !gouraud ? (float)(colors[0] >> 24) / 255.0f : 0.0f;
-        if (!texture && !gouraud && pixel_bytes == 2) {
-            out.r = (float)(colors[0] >> 11) / 31.0f;
-            out.g = (float)((colors[0] >> 5) & 63u) / 63.0f;
-            out.b = (float)(colors[0] & 31u) / 31.0f;
-        } else {
-            uint32_t rgb = colors[gouraud ? i : 0];
-            if (!gouraud && pixel_bytes == 2)
-                rgb = bare_render_rgb565((uint16_t)rgb);
-            if (texture && !(texture->flags & WGPU_TEXTURE_MODULATE))
-                rgb = 0xffffffu;
-            out.r = (float)((rgb >> 16) & 255u) / 255.0f;
-            out.g = (float)((rgb >> 8) & 255u) / 255.0f;
-            out.b = (float)(rgb & 255u) / 255.0f;
+    G3dVertex vertices[3 * WGPU_TEXTURE_BATCH_LARGE_MAX];
+    for (unsigned i = 0; i < count; ++i) {
+        const WgpuTriangleCommand *c = i ? &list[i].triangle : command;
+        const WgpuTriangleTexture *t = i && texture ? &list[i].texture : texture;
+        G3dVertex *v = vertices + i * 3;
+        make_vertices(c, t, left, top, 0, 0, gpu_depth, composite, projective, v);
+        if (direct && (additive || (c->flags & (WGPU_TRIANGLE_BLEND_DIFFUSE_ALPHA | WGPU_TRIANGLE_ALPHA_TEST)))) {
+            const uint32_t colors[] = {c->color, c->color1, c->color2};
+            for (unsigned j = 0; j < 3; ++j)
+                v[j].a = (float)(colors[c->flags & WGPU_TRIANGLE_GOURAUD ? j : 0] >> 24) / 255.0f;
         }
-        if (texture) {
-            out.s = (float)(int32_t)texture->vertices[i].u / WGPU_TEXTURE_ONE;
-            out.t = (float)(int32_t)texture->vertices[i].v / WGPU_TEXTURE_ONE;
-            if (projective) {
-                out.q = (float)texture->vertices[i].q / 65536.0f;
-                out.s *= out.q;
-                out.t *= out.q;
-            }
-        }
-        vertices[i] = out;
     }
-    if (!gpu3d_draw(&state, vertices, 3)) {
+    if (!gpu3d_draw(&state, vertices, count * 3)) {
         /* A failed submission may have touched private scratch only. Never
          * reuse those pages or publish them to the guest after a failure. */
         enabled = false;
@@ -677,10 +951,125 @@ bool bare_gen8_triangle(uint8_t *lfb, const WgpuTriangleCommand *command,
                    width * 2, height, false);
     }
     static bool reported;
-    if (!reported) {
+    if (!reported && !direct) {
         bare_serial("Bare86: Gen8 completed WGPU opaque triangle\n");
         reported = true;
     }
     return true;
 }
 
+
+bool bare_gen8_triangle(uint8_t *lfb, const WgpuTriangleCommand *command,
+                        const WgpuTriangleTexture *texture)
+{
+    return draw_group(lfb, command, texture, NULL, 1);
+}
+
+/* The WGPU front end snapshots and validates the whole list before entry.
+ * Try ordered RGB565 composition first. Otherwise shade triangles in
+ * disjoint private rectangles with a single texture upload and GPU fence.
+ * Publish in submission order, so overlapping
+ * guest destinations still see every prior depth and blend operation.
+ * A cached sampler surface is reused only after a byte-for-byte check. */
+int bare_gen8_texture_prefix(uint8_t *lfb, const WgpuTextureTriangleCommand *commands, unsigned count)
+{
+    if (!enabled || !lfb || !commands || count < 2 || count > WGPU_TEXTURE_BATCH_LARGE_MAX)
+        return 0;
+    const WgpuTriangleTexture *first = &commands[0].texture;
+    if (!first->pixel_bytes) {
+        /* Only the separately negotiated untextured packet type reaches
+         * this path. All triangles must share the same render state. */
+        const WgpuTriangleCommand *base = &commands[0].triangle;
+        unsigned n = 0;
+        for (; n < count; ++n) {
+            const WgpuTriangleCommand *c = &commands[n].triangle;
+            if (commands[n].texture.pixel_bytes || c->flags != base->flags ||
+                c->color_offset != base->color_offset || c->color_pitch != base->color_pitch ||
+                c->width != base->width || c->height != base->height ||
+                c->depth_offset != base->depth_offset || c->depth_pitch != base->depth_pitch ||
+                !source_over_candidate(c, NULL))
+                break;
+        }
+        return n >= 2 && draw_group(lfb, base, NULL, commands, n) ? (int)n : 0;
+    }
+    if (!first->width || first->width > STAGE_LIMIT || !first->height || first->height > STAGE_LIMIT)
+        return 0;
+    const bool projective = first->vertices[0].q != first->vertices[1].q ||
+                            first->vertices[0].q != first->vertices[2].q;
+    G3dVertex vertices[3 * WGPU_TEXTURE_BATCH_LARGE_MAX];
+    unsigned x[WGPU_TEXTURE_BATCH_LARGE_MAX], y[WGPU_TEXTURE_BATCH_LARGE_MAX];
+    const WgpuTriangleCommand *base = &commands[0].triangle;
+    unsigned direct = 0;
+    unsigned next = 0, row = 0, width = 0, height = 0, n = 0;
+    for (; n < count; ++n) {
+        const WgpuTriangleTexture *t = &commands[n].texture;
+        const WgpuTriangleCommand *c = &commands[n].triangle;
+        const bool varying = (c->flags & WGPU_TRIANGLE_DEPTH_TEST) &&
+            (c->vertices[0].z != c->vertices[1].z || c->vertices[0].z != c->vertices[2].z);
+        const bool proj = t->vertices[0].q != t->vertices[1].q || t->vertices[0].q != t->vertices[2].q;
+        if (t->offset != first->offset || t->pitch != first->pitch || t->width != first->width ||
+            t->height != first->height || t->flags != first->flags || t->pixel_bytes != first->pixel_bytes ||
+            proj != projective || texture_overlaps_destination(c, t) ||
+            (!varying && !(c->flags & (BLEND_FLAGS | WGPU_TRIANGLE_ALPHA_TEST)) &&
+             !(t->flags & WGPU_TEXTURE_BLEND_ALPHA)))
+            break;
+        const unsigned step = WGPU_TRIANGLE_SUBPIXEL;
+        unsigned l = c->vertices[0].x, top = c->vertices[0].y, r = l, b = top;
+        for (unsigned i = 1; i < 3; ++i) {
+            const WgpuTriangleVertex *v = &c->vertices[i];
+            if (v->x < l) l = v->x;
+            if (v->x > r) r = v->x;
+            if (v->y < top) top = v->y;
+            if (v->y > b) b = v->y;
+        }
+        l /= step;
+        top /= step;
+        unsigned w = (r + step - 1) / step - l, h = (b + step - 1) / step - top;
+        if (!w || w > STAGE_LIMIT || !h || h > STAGE_LIMIT)
+            break;
+        if (direct == n && c->flags == base->flags && c->color_offset == base->color_offset &&
+            c->color_pitch == base->color_pitch && c->width == base->width && c->height == base->height &&
+            c->depth_offset == base->depth_offset && c->depth_pitch == base->depth_pitch &&
+            source_over_candidate(c, t))
+            ++direct;
+        if (next + w > STAGE_LIMIT) {
+            row = height;
+            next = 0;
+        }
+        if (row + h > STAGE_LIMIT)
+            break;
+        x[n] = next;
+        y[n] = row;
+        next += w;
+        if (width < next) width = next;
+        if (height < row + h) height = row + h;
+        make_vertices(c, t, l, top, x[n], y[n], false, true, projective, vertices + 3 * n);
+    }
+    if (direct >= 2 && draw_group(lfb, base, first, commands, direct))
+        return (int)direct;
+    if (!enabled || n < 2 || !open_gen8() || !qualify_color(true) ||
+        ((first->flags & (WGPU_TEXTURE_MIXED_AXES | WGPU_TEXTURE_MIRROR_AXES)) &&
+         !qualify_texture_address(first->flags)) ||
+        (projective && !qualify_projective_texture()))
+        return 0;
+    const unsigned pitch = stage_pitch(width * 4), bytes = pitch * height;
+    Gen8Scratch *stage = scratch(color_stage, bytes);
+    if (!stage)
+        return 0;
+    G3dTarget state = {.color = stage->gpu, .pitch = pitch, .width = width, .height = height,
+                       .color_bgra8888 = true, .projective_texture = projective};
+    if (!stage_texture(lfb, first, &state))
+        return 0;
+    memset(stage->cpu, 0, bytes);
+    gpu3d_flush_cpu(stage->cpu, bytes);
+    if (!gpu3d_draw(&state, vertices, n * 3)) {
+        enabled = false;
+        bare_serial("Bare86: Gen8 batch failed before publication\n");
+        return 0;
+    }
+    gpu3d_flush_cpu(stage->cpu, bytes);
+    for (unsigned i = 0; i < n; ++i)
+        bare_render_commit_shaded(lfb, &commands[i].triangle, &commands[i].texture,
+                                  stage->cpu + y[i] * pitch + x[i] * 4, pitch, false);
+    return (int)n;
+}

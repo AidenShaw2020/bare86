@@ -57,7 +57,9 @@ static struct {
     AnalogJack jacks[MAX_ANALOG_JACKS];
     unsigned count;
     uint64_t next_poll;
+    bool first_poll;
 } analog;
+static void cpu_pause(void) {}
 
 typedef struct {
     uint32_t config, pin_caps, sense;

@@ -1316,8 +1316,6 @@ virgl_check_texture2:
     jne fail
     /* Begin a 5x5 window and accept two distinct draw descriptors.
      * Their results and fences become visible at END. */
-    testl $0x10000,0x3c(%ebp)
-    jz fail
     leal 0x800(%ebx),%edi
     movl $resident_window,%esi
     movl $6,%ecx
@@ -1327,6 +1325,15 @@ virgl_check_texture2:
     movl $54,0x48(%ebx)
     movl $32,0x4c(%ebx)
     submit
+    /* The CPU backend does not advertise resident color. It must reject
+     * BEGIN with NO_ENGINE without publishing a fence or changing pixels.
+     * An advertised backend can also decline this particular window. */
+    testl $0x10000,0x3c(%ebp)
+    jnz resident_advertised
+    cmpl $2,0x24(%ebp)
+    jne fail
+    jmp resident_unavailable
+resident_advertised:
     cmpl $2,0x24(%ebp)
     je resident_unavailable
     cmpl $0,0x24(%ebp)
@@ -1932,6 +1939,94 @@ resident_complete:
     call prefix_report
 
 resident_frame_done:
+    testl $0x400000,0x3c(%ebp)
+    jz sync_done
+    /* One synchronous doorbell, tagged result and fence at offset zero. */
+    movl $command,%esi
+    leal 0x100(%ebx),%edi
+    movl $16,%ecx
+    rep movsl
+    movl $0,0x800(%edx)
+    movl $0x100,0x40(%ebx)
+    movl $64,0x44(%ebx)
+    movl $251,0x48(%ebx)
+    movl $2,0x4c(%ebx)
+    movl $0x40,0x44(%ebp)
+    cmpl $0x42530000,0x40(%ebx)
+    jne fail
+    cmpl $251,0(%ebx)
+    jne fail
+    cmpl $251,0x2c(%ebp)
+    jne fail
+    cmpl $0x07e007e0,0x800(%edx)
+    jne fail
+    /* A rejected packet cannot advance completion or touch the target. */
+    movl $0x100,0x40(%ebx)
+    movl $63,0x44(%ebx)
+    movl $252,0x48(%ebx)
+    movl $0,0x800(%edx)
+    movl $0x40,0x44(%ebp)
+    cmpl $0x42530001,0x40(%ebx)
+    jne fail
+    movl $0,0x44(%ebp)
+    cmpl $1,0x24(%ebp)
+    jne fail
+    cmpl $251,0(%ebx)
+    jne fail
+    cmpl $251,0x2c(%ebp)
+    jne fail
+    cmpl $0,0x800(%edx)
+    jne fail
+    /* Two untextured triangles. A malformed second packet must reject
+     * the entire list before the first triangle reaches the surface. */
+    testl $0x800000,0x3c(%ebp)
+    jz flat_done
+    leal 0x100(%ebx),%edi
+    xorl %eax,%eax
+    movl $70,%ecx
+    rep stosl
+    leal 0x100(%ebx),%edi
+    movl $triangle,%esi
+    movl $20,%ecx
+    rep movsl
+    movl $0,0x108(%ebx)
+    movl $0,0x10c(%ebx)
+    movl $0,0x120(%ebx)
+    movl $0,0x130(%ebx)
+    movl $0,0x13c(%ebx)
+    movl $0,0x148(%ebx)
+    leal 0x100(%ebx),%esi
+    leal 0x18c(%ebx),%edi
+    movl $20,%ecx
+    rep movsl
+    movl $0x123456,0x1a8(%ebx)
+    movl $1,0x1dc(%ebx)
+    movl $0,0x8000(%edx)
+    movl $0x100,0x40(%ebx)
+    movl $280,0x44(%ebx)
+    movl $8192,0x4c(%ebx)
+    movl $0x40,0x44(%ebp)
+    cmpl $0x42530001,0x40(%ebx)
+    jne fail
+    cmpl $0,0x8000(%edx)
+    jne fail
+    cmpl $251,(%ebx)
+    jne fail
+    movl $0,0x1dc(%ebx)
+    movl $0x100,0x40(%ebx)
+    movl $0x40,0x44(%ebp)
+    cmpl $0x42530000,0x40(%ebx)
+    jne fail
+    cmpl $252,(%ebx)
+    jne fail
+    cmpl $0x123456,0x8000(%edx)
+    jne fail
+    movl $flat_ok,%esi
+    call prefix_report
+flat_done:
+    movl $sync_ok,%esi
+    call prefix_report
+sync_done:
     movl $passed,%esi
     jmp report
 alpha_test_fail:
@@ -1991,6 +2086,8 @@ resident_frame: .long 0x300000,1344,5,3,640,480
 virgl_expected_modulated: .long 0x9b0000,0x006a00,0x0000d1,0x9b6ad1
 alpha_test_failed: .asciz "guest WGPU alpha test FAILED\n"
 row_views_failed: .asciz "guest WGPU disjoint columns refused\n"
+flat_ok: .asciz "guest WGPU untextured batch OK\n"
+sync_ok: .asciz "guest synchronous WGPU completion OK\n"
 passed: .asciz "guest WGPU rectangles and triangles OK\n"
 failed: .asciz "guest WGPU rectangles and triangles FAILED\n"
 #if WGPU_WORKSPACE_MIB == 0
