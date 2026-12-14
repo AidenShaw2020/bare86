@@ -29,7 +29,22 @@ bios_install_key:
     popw %es
     popw %ds
     cld
-    movzbl %al, %eax
+    testb %al, %al
+    jnz 2f
+    cmpb $0x4b, %ah
+    je 3f
+    cmpb $0x4d, %ah
+    je 5f
+    cmpb $0x48, %ah
+    je 3f
+    cmpb $0x50, %ah
+    jne 2f
+5:  movb $1, %al
+3:  movb $1, %ah
+    movzwl %ax, %eax
+    jmp 4f
+2:  movzbl %al, %eax
+4:
     movl %eax, 28(%esp)
     popal
     retl
@@ -93,3 +108,49 @@ result:
     movl %eax, 28(%esp)
     popal
     retl
+
+.globl bios_line
+bios_line:
+    pushal
+    pushw %ds
+    pushw %es
+    pushw %ds
+    popw %es
+    movw 40(%esp), %dx
+    movw 44(%esp), %bp
+    movw 48(%esp), %cx
+    movw 52(%esp), %bx
+    movw $0x1300, %ax
+    int $0x10
+    popw %es
+    popw %ds
+    cld
+    popal
+    retl
+
+/* Relocate the verified update stage from the I/O buffer. The stub must
+ * execute outside both the current loader and its replacement. */
+.globl bios_stage_enter
+bios_stage_enter:
+    movl 4(%esp), %edx
+    movl 8(%esp), %ebx
+    cli
+    cld
+    movl $copy_stage, %esi
+    movl $0x1000, %edi
+    movl $(copy_end-copy_stage), %ecx
+    rep movsb
+    ljmp $0, $0x1000
+copy_stage:
+    movl $0x2000, %esi
+    movl $0x8000, %edi
+    movl $8192, %ecx
+    rep movsw
+    movl $0x7c00, %esp
+    testl %ebx, %ebx
+    jz 1f
+    movl $0x31533842, %eax
+    movl $0xceacc7bd, %ecx
+    sti
+1:  ljmp $0, $0x8000
+copy_end:

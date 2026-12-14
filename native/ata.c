@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "ata.h"
+#include "pci_host.h"
 #include "boot.h"
 #include "storage_pci.h"
 #include "x86.h"
@@ -97,6 +98,40 @@ bool bare_ata_open(BareAta *ata, unsigned slot)
     return identify_disk(ata);
 }
 
+/* Some firmware leaves PCI IDE in native I/O mode. Only inspect already
+ * enabled channels. Do not reprogram the controller or probe MMIO BARs. */
+bool bare_ata_next_native(BareAta *ata, unsigned *cursor)
+{
+    while (*cursor < 65536u * 4) {
+        unsigned location = *cursor / 4;
+        BarePci controller;
+        if (!bare_pci_next(0x0101, &location, &controller))
+            return false;
+        unsigned base = (location - 1) * 4;
+        if (*cursor < base)
+            *cursor = base;
+        if (!(bare_pci_read(controller, 4) & 1)) {
+            *cursor = location * 4;
+            continue;
+        }
+        unsigned mode = bare_pci_read(controller, 8) >> 8;
+        while (*cursor < location * 4) {
+            unsigned unit = (*cursor)++ - base, channel = unit >> 1;
+            if (!(mode & (1u << (channel * 2))))
+                continue;
+            uint32_t cmd = bare_pci_read(controller, 0x10 + channel * 8);
+            uint32_t ctl = bare_pci_read(controller, 0x14 + channel * 8);
+            if ((cmd & 7) != 1 || (ctl & 3) != 1 || cmd < 0x400 || ctl < 0x400 ||
+                cmd > 0xfff9 || ctl > 0xfffd || (cmd & ~7u) == (ctl & ~7u))
+                continue;
+            *ata = (BareAta){.io = cmd & ~7u, .control = (ctl & ~3u) + 2, .device = unit & 1};
+            if (identify_disk(ata))
+                return true;
+        }
+    }
+    return false;
+}
+
 bool bare_ata_open_primary_master(BareAta *ata)
 {
     *ata = (BareAta){.io = 0x1f0, .control = 0x3f6, .device = 0};
@@ -107,7 +142,7 @@ static bool ata_begin(const BareAta *ata, uint32_t lba, unsigned sectors, bool w
 {
     uint64_t end = (uint64_t)lba + sectors;
     bool extended = end > UINT32_C(0x10000000);
-    if (!sectors || sectors > BARE_STORAGE_READ_MAX || end > ata->sectors || (write && extended))
+    if (!sectors || sectors > BARE_STORAGE_READ_MAX || end > ata->sectors)
         return false;
     out8(ata->io + 6, (uint8_t)(0xe0 | (ata->device << 4) | (extended ? 0 : lba >> 24)));
     settle(ata);
@@ -125,7 +160,7 @@ static bool ata_begin(const BareAta *ata, uint32_t lba, unsigned sectors, bool w
     out8(ata->io + 3, (uint8_t)lba);
     out8(ata->io + 4, (uint8_t)(lba >> 8));
     out8(ata->io + 5, (uint8_t)(lba >> 16));
-    out8(ata->io + 7, write ? 0x30 : (extended ? 0x24 : 0x20));
+    out8(ata->io + 7, write ? (extended ? 0x34 : 0x30) : (extended ? 0x24 : 0x20));
     settle(ata);
     return wait_status(ata, true);
 }
@@ -326,13 +361,13 @@ bool bare_atapi_read_sector(const void *context, BareAtapiPacket transfer, uint3
     return transfer(context, command, bytes, 2048);
 }
 
-static bool identify_atapi(BareAta *ata, UpgradeHash *identity)
+static bool identify_atapi_device(BareAta *ata, UpgradeHash *identity, unsigned device)
 {
-    *ata = (BareAta){.io = 0x170, .control = 0x376, .device = 1};
+    *ata = (BareAta){.io = 0x170, .control = 0x376, .device = device};
     if (in8(ata->control) == 0xff)
         return false;
     out8(ata->control, 2);
-    out8(ata->io + 6, 0xb0);
+    out8(ata->io + 6, (uint8_t)(0xa0 | (ata->device << 4)));
     settle(ata);
     if (!wait_status(ata, false))
         return false;
@@ -374,7 +409,7 @@ bool bare_atapi_media_event_unchanged(const void *context, BareAtapiReceive rece
 
 bool bare_atapi_open(BareAta *ata)
 {
-    if (!identify_atapi(ata, NULL))
+    if (!identify_atapi_device(ata, NULL, 1) && !identify_atapi_device(ata, NULL, 0))
         return false;
     ata->sectors = bare_atapi_capacity(ata, packet);
     if (ata->sectors)
@@ -434,7 +469,7 @@ bool bare_atapi_s3_probe(BareAta *ata, uint64_t expected_sectors, uint8_t digest
 {
     UpgradeHash hash;
     upgrade_hash_init(&hash);
-    if (!identify_atapi(ata, &hash) || !bare_atapi_s3_fingerprint(ata, packet_receive, expected_sectors, &hash))
+    if (!identify_atapi_device(ata, &hash, ata->device) || !bare_atapi_s3_fingerprint(ata, packet_receive, expected_sectors, &hash))
         return false;
     upgrade_hash_finish(&hash, digest);
     ata->sectors = expected_sectors;

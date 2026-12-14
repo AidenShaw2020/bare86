@@ -1,7 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "bios.h"
+#define INSTALL_GRAPHICS 1
 #include "bios-install-io.h"
+#include "bios-display.h"
 #include "upgrade-hash.h"
+
+static unsigned key(void) { return bios_install_key(); }
 
 enum {
     SECTOR = INSTALL_SECTOR, UPDATER_SECTORS = BIOS_UPDATER_SECTORS,
@@ -168,7 +172,11 @@ static bool active_digest(Drive *disk, uint32_t start, uint32_t end, uint8_t dig
         return false;
     UpgradeHash hash;
     upgrade_hash_init(&hash);
+    unsigned previous = 101;
     for (uint32_t lba = start + 1; lba < end;) {
+        unsigned percent = 85 + (lba-start)*14/(end-start);
+        if (previous != percent)
+            bar(previous = percent);
         unsigned count = end - lba < CHUNK ? (unsigned)(end - lba) : CHUNK;
         if (!disk_read(disk, lba, count, data))
             return false;
@@ -267,10 +275,18 @@ static bool walk(const Plan *plan, Drive *target, unsigned mode, bool resume, ui
     UpgradeHash hash;
     if (mode == CALCULATE)
         upgrade_hash_init(&hash);
+    show(mode == CALCULATE ? "Bare86 BIOS updater: preparing slot\n" :
+         mode == PREFLIGHT ? "Bare86 BIOS updater: checking slot\n" : "Bare86 BIOS updater: copying slot\n");
+    unsigned base = mode == CALCULATE ? 10 : mode == PREFLIGHT ? 45 : 65;
+    unsigned previous = 101;
     uint32_t dst = plan->start + 1;
     for (unsigned i = 0; i < plan->count; ++i) {
         const Extent *span = &plan->extents[i];
         for (uint32_t done = 0; done < span->sectors;) {
+            unsigned percent = base + (dst-plan->start) * (mode == CALCULATE ? 35 : 20) /
+                                      (plan->end-plan->start);
+            if (previous != percent)
+                bar(previous = percent);
             unsigned count = span->sectors - done < CHUNK ? (unsigned)(span->sectors - done) : CHUNK;
             unsigned bytes = count * SECTOR;
             const uint8_t *expected = span->fixed;
@@ -368,7 +384,11 @@ static bool install(Drive *source, Drive *target, const MediaHeader *header, boo
         return false;
     if (!resume && !write_sector(target, plan.start, record))
         return false;
-    if (!walk(&plan, target, COPY, true, sha) || !active_digest(target, plan.start, plan.end, existing) ||
+    if (!walk(&plan, target, COPY, true, sha))
+        return false;
+    bar(85);
+    show("Bare86 BIOS updater: checking staged runtime\n");
+    if (!active_digest(target, plan.start, plan.end, existing) ||
         !same(sha, existing, 32))
         return false;
     show("Bare86 BIOS updater: slot verified\n");
@@ -385,10 +405,18 @@ static bool install(Drive *source, Drive *target, const MediaHeader *header, boo
 void bios_installer_main(unsigned boot)
 {
     serial_init();
+    /* Keep the graphical installer's logo when launched from the setup menu. */
+    unsigned mode;
+    __asm__ volatile("int $0x10" : "=a"(mode) : "a"(0x0f00) : "bx", "cc");
+    if ((mode & 127) != 0x10) {
+        __asm__ volatile("int $0x10" : : "a"(0x90) : "memory", "cc");
+        rectangle(0, 0, 80, 480, PANEL);
+    }
+    message("Bare86    /    BIOS update", "Reading the runtime package...", 0);
     show("Bare86 BIOS updater: validating source\n");
     DriveParameters params;
     MediaHeader header;
-    if (!parameters(boot, &params))
+    if (!parameters(boot, &params) || params.bytes_per_sector != SECTOR)
         goto invalid;
     Drive source = {.drive = boot, .sectors = params.sectors};
     if (!media_valid(&source, &header))
@@ -396,10 +424,13 @@ void bios_installer_main(unsigned boot)
 
     Target targets[MAX_TARGETS];
     unsigned found = 0;
+    clear_panel();
+    char names[MAX_TARGETS][48];
+    bool can_restore[MAX_TARGETS];
     static const char hex[] = "0123456789ABCDEF";
     for (unsigned number = HARD_DISK; number < HARD_DISK + 16 && found < MAX_TARGETS; ++number) {
         if (number == boot || !parameters(number, &params) ||
-            params.sectors > UINT32_MAX || (params.flags & EDD_REMOVABLE))
+            params.bytes_per_sector != SECTOR || params.sectors > UINT32_MAX || (params.flags & EDD_REMOVABLE))
             continue;
         Drive target = {.drive = number, .sectors = params.sectors};
         uint32_t first, floor, start, end;
@@ -408,49 +439,50 @@ void bios_installer_main(unsigned boot)
             (!legacy_boot(&source, current) && !slot_bounds(current, floor, (uint32_t)params.sectors - 1, &start, &end)))
             continue;
         uint32_t crc = install_crc_update(UINT32_MAX, current, SECTOR);
+        can_restore[found] = get32(current + BIOS_SLOT_OFFSET) == BIOS_SLOT_MAGIC;
         targets[found++] = (Target){number, (uint32_t)params.sectors, crc};
-        show_char((char)('0' + found));
-        show(". BIOS disk 0x");
-        show_char(hex[(number >> 4) & 15]);
-        show_char(hex[number & 15]);
-        show("  ");
-        decimal((uint32_t)params.sectors >> 11);
-        show(" MiB\n");
+        char *name = names[found - 1];
+        char *p = append(number_text(name, found), ". BIOS disk 0x8");
+        *p++ = hex[number & 15];
+        append(number_text(append(p, "    "), (uint32_t)params.sectors >> 11), " MiB");
     }
     if (!found) {
+        message("No matching Bare86 installation", "Only existing BIOS installations can be updated. Restart to exit.", 0);
         show("Bare86 BIOS updater: no eligible target\n");
         return;
     }
     show("Bare86 BIOS updater: select target\n");
-    unsigned chosen = bios_install_key();
-    if (chosen < '1' || chosen - '1' >= found)
-        goto canceled;
-    const Target *choice = &targets[chosen - '1'];
-    show("U updates the runtime. R restores the previous bootloader. Escape cancels.\n");
+    unsigned chosen = select_update(names[0], sizeof(names[0]), found);
+    if (chosen == found) goto canceled;
+    const Target *choice = &targets[chosen];
     show("Bare86 BIOS updater: select action\n");
-    unsigned action = bios_install_key();
-    if (action != 'u' && action != 'U' && action != 'r' && action != 'R')
-        goto canceled;
-    bool rollback = action == 'r' || action == 'R';
-    show(rollback ? "Restore the previous bootloader? Press Y.\n" : "Stage and activate the BIOS update? Press Y.\n");
-    show("Bare86 BIOS updater: confirm target\n");
-    unsigned confirm = bios_install_key();
-    if (confirm != 'y' && confirm != 'Y')
-        goto canceled;
+    unsigned action = update_action(names[chosen], true, can_restore[chosen]);
+    if (!action) goto canceled;
+    bool rollback = action == 2;
+    message("Bare86    /    BIOS update", "Writing and verifying the runtime...", 10);
     Drive target = {.drive = choice->drive, .sectors = choice->size};
-    if (!parameters(choice->drive, &params) || params.sectors != choice->size ||
+    if (!parameters(choice->drive, &params) || params.sectors != choice->size || params.bytes_per_sector != SECTOR ||
         (params.flags & EDD_REMOVABLE) || !disk_read(&target, 0, 1, current) ||
         install_crc_update(UINT32_MAX, current, SECTOR) != choice->crc ||
         !install(&source, &target, &header, rollback)) {
+        message("Update stopped", "Check the disk and available space before retrying.", 0);
         show("Bare86 BIOS updater: update failed\n");
         return;
     }
+    popup(rollback ? "Rollback verified" : "Update verified");
+    line(24, "Remove the USB drive before restarting.", WHITE);
+    button(40, "Restart computer", true);
     show(rollback ? "Bare86 BIOS updater: rollback verified\n" : "Bare86 BIOS updater: update verified\n");
+    while (key() != 13) { }
+    out(0x64, 0xfe);
+    out(0xcf9, 6);
     return;
 
 invalid:
+    message("Update package unavailable", "Check the USB drive and restart.", 0);
     show("Bare86 BIOS updater: source validation failed\n");
     return;
 canceled:
+    message("Update canceled", "No changes made. Restart to exit.", 0);
     show("Bare86 BIOS updater: canceled\n");
 }

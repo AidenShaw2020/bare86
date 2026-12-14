@@ -19,7 +19,37 @@ FATFS = ROOT / "efi" / "fatfs"
 SECTOR = 512
 ESP_ALIGNMENT = 2048
 BIOS_STAGE2_SECTORS = 16
-BIOS_INSTALL_HEADER_LBA = 1 + BIOS_STAGE2_SECTORS
+BIOS_INSTALL_HEADER_LBA = 106496
+DIAGNOSTIC_STAGE = 65536
+UPDATE_STAGE = DIAGNOSTIC_STAGE - 32
+SPLASH = UPDATE_STAGE - 200
+
+
+def vga_splash():
+    """Scale the normal 640x424 RGB artwork into the top of four padded VGA planes."""
+    colors = (0x00071d, 0x39435a, 0xc9d4e3, 0x8fd3e8, 0xffffff, 0xf2c66d,
+              0x00071d, 0x071435, 0x102457, 0x16458b, 0x207cbd, 0x53ffff,
+              0x471750, 0x962671, 0xfc2784, 0xffa4ac)
+    palette = [c.to_bytes(3, 'big') for c in colors]
+    rgb = (ROOT / 'native/assets/bare86-splash.rgb').read_bytes()
+    if len(rgb) != 640 * 424 * 3:
+        raise ValueError('unexpected splash dimensions')
+    planes = bytearray(4 * 25600)
+    cache = {}
+    for y in range(320):
+        for x in range(640):
+            color = 6
+            if 112 <= x < 528 and 2 <= y < 208:
+                i = ((y - 2) * 424 // 206 * 640 + (x - 112) * 640 // 416) * 3
+                key = tuple(v & 0xf8 for v in rgb[i:i+3])
+                if key not in cache:
+                    cache[key] = min(range(16), key=lambda j: sum(
+                        (a - b) ** 2 for a, b in zip(key, palette[j])))
+                color = cache[key]
+            for p in range(4):
+                if color & (1 << p):
+                    planes[p * 25600 + y * 80 + x // 8] |= 128 >> (x % 8)
+    return b''.join(palette), planes
 
 
 def merge_bootstrap(image, legacy, first, sector_bytes=SECTOR):
@@ -39,7 +69,7 @@ def merge_bootstrap(image, legacy, first, sector_bytes=SECTOR):
         shutil.copyfileobj(bios, target)
 
 
-def installer_bundle(image, bundle, sector_bytes):
+def installer_bundle(image, bundle, sector_bytes, local=False):
     size = image.stat().st_size
     if size % sector_bytes or not (2 << 20 <= size <= 512 << 20):
         raise ValueError("installed image size is outside the installer limits")
@@ -51,7 +81,8 @@ def installer_bundle(image, bundle, sector_bytes):
             destination.write(block)
         sectors = size // sector_bytes
         destination.seek(0)
-        magic = b"BAREINS2" if sector_bytes == 4096 else b"BAREINS1"
+        magic = (b"BAREINS4" if local else b"BAREINS2") if sector_bytes == 4096 else (
+            b"BAREINS3" if local else b"BAREINS1")
         destination.write(struct.pack("<8sII", magic, sectors, crc))
 
 
@@ -59,7 +90,7 @@ def add_bios_installer(image, bundle, first, mbr_path, stage2_path, bundle4k=Non
     mbr = mbr_path.read_bytes()
     stage2 = stage2_path.read_bytes()
     if (len(mbr) != SECTOR or mbr[510:] != b"\x55\xaa" or any(mbr[440:510]) or
-            not 0 < len(stage2) <= BIOS_STAGE2_SECTORS * SECTOR):
+            not 0 < len(stage2) <= 32 * SECTOR):
         raise ValueError("invalid BIOS installer bootstrap")
     with image.open("r+b") as disk, bundle.open("rb") as source:
         layout = disk.read(SECTOR)
@@ -84,6 +115,32 @@ def add_bios_installer(image, bundle, first, mbr_path, stage2_path, bundle4k=Non
         disk.write(mbr[:440])
         disk.seek(SECTOR)
         disk.write(stage2)
+        update_path = image.with_name("embedded-update.img")
+        pack_bios_updater(update_path, stage2_path.parent)
+        update = update_path.read_bytes()
+        if len(update) > SPLASH * SECTOR:
+            raise ValueError("update body overlaps VGA splash")
+        # Preserve the standalone updater's original header and payload LBAs.
+        disk.seek(33 * SECTOR)
+        disk.write(update[33 * SECTOR:])
+        palette, planes = vga_splash()
+        disk.seek(SPLASH * SECTOR)
+        disk.write(planes)
+        loader = update[SECTOR:33 * SECTOR]
+        disk.write(loader)
+        struct.pack_into("<I48s", header_sector, 40, zlib.crc32(loader), palette)
+        checks = image.with_name("diag-bios.img")
+        subprocess.run([sys.executable, ROOT / "native/bios-image.py", "ia32", checks,
+                        "--payload", image.with_name("diagnostics.pak"),
+                        "--bios-dir", stage2_path.parent], check=True)
+        if checks.stat().st_size > (BIOS_INSTALL_HEADER_LBA - DIAGNOSTIC_STAGE) * SECTOR:
+            raise ValueError("diagnostic runtime overlaps installation data")
+        with checks.open("rb") as f:
+            f.seek(SECTOR)
+            struct.pack_into("<I", header_sector, 92, zlib.crc32(f.read(16 * SECTOR)))
+            f.seek(0)
+            disk.seek(DIAGNOSTIC_STAGE * SECTOR)
+            shutil.copyfileobj(f, disk)
         disk.seek(BIOS_INSTALL_HEADER_LBA * SECTOR)
         disk.write(header_sector)
         shutil.copyfileobj(source, disk)
@@ -94,19 +151,19 @@ def add_bios_installer(image, bundle, first, mbr_path, stage2_path, bundle4k=Non
                 shutil.copyfileobj(src4k, disk)
 
 
-def pack_bios_updater(path):
+def pack_bios_updater(path, build_dir=BUILD):
     pack = runpy.run_path(str(ROOT / "native" / "bios-image.py"))
     stage_count = 32
-    mbr = (BUILD / "bios-upgrade-mbr.bin").read_bytes()
-    updater = (BUILD / "bios-firmware-upgrade.bin").read_bytes()
-    legacy = [(BUILD / f"bios-mbr-{kind}.bin").read_bytes() for kind in ("ia32", "x64")]
-    slot = (BUILD / "bios-slot-mbr.bin").read_bytes()
-    stage2 = (BUILD / "bios-stage2-ia32.bin").read_bytes()
+    mbr = (build_dir / "bios-upgrade-mbr.bin").read_bytes()
+    updater = (build_dir / "bios-firmware-upgrade.bin").read_bytes()
+    legacy = [(build_dir / f"bios-mbr-{kind}.bin").read_bytes() for kind in ("ia32", "x64")]
+    slot = (build_dir / "bios-slot-mbr.bin").read_bytes()
+    stage2 = (build_dir / "bios-stage2-ia32.bin").read_bytes()
     if (len(mbr) != SECTOR or mbr[510:] != b"\x55\xaa" or not 0 < len(updater) <= stage_count * SECTOR
             or any(len(x) != SECTOR or x[510:] != b"\x55\xaa" for x in (*legacy, slot))
             or not 0 < len(stage2) <= BIOS_STAGE2_SECTORS * SECTOR):
         raise ValueError("invalid BIOS updater boot files")
-    runtimes = [pack["flatten"]((BUILD / f"bios-{kind}.pe").read_bytes(), bits)
+    runtimes = [pack["flatten"]((build_dir / f"bios-{kind}.pe").read_bytes(), bits)
                 for kind, bits in (("ia32", 32), ("x64", 64))]
     body = b"".join([*legacy, slot, stage2.ljust(BIOS_STAGE2_SECTORS * SECTOR, b"\0"),
                      *(runtime for runtime, _ in runtimes)])
@@ -118,6 +175,27 @@ def pack_bios_updater(path):
         file.write(header.ljust(SECTOR, b"\0"))
         file.write(body)
         file.write(b"\0" * (-file.tell() % (16 * 63 * SECTOR)))
+
+
+def diagnostics(work, llvm):
+    """Build a RAM-only diagnostic floppy for the same PC emulator as the installed runtime."""
+    objects = []
+    for src in ("native/setup/start.S", "native/setup/checks.c", "pc/font8x16.c"):
+        obj = work / (Path(src).stem + ".o")
+        subprocess.run([llvm / "clang.exe", "--target=i386-unknown-none-elf", "-march=i386",
+                        "-Oz", "-ffreestanding", "-fno-builtin", "-fno-pic", "-fno-stack-protector",
+                        "-Wall", "-Wextra", "-Werror", "-I", ROOT / "pc", "-c", ROOT / src,
+                        "-o", obj], check=True)
+        objects.append(obj)
+    floppy = work / "checks.img"
+    subprocess.run([llvm / "ld.lld.exe", "-m", "elf_i386", "-T", ROOT / "native/setup/floppy.ld",
+                    "--oformat=binary", *objects, "-o", floppy], check=True)
+    with floppy.open("r+b") as f:
+        f.truncate(1440 * 1024)
+    package = work / "diagnostics.pak"
+    subprocess.run([sys.executable, ROOT / "native/payload.py", package, "--floppy", floppy,
+                    "--audio", "--usb-audio", "--usb-keyboard", "--usb-mouse", "--voodoo2", "--ethernet", "--setup-test"], check=True)
+    return package
 
 
 def main():
@@ -161,7 +239,7 @@ def main():
             parser.error("--bios-upgrade packages both BIOS runtimes without a payload")
         with tempfile.TemporaryDirectory(prefix="bare86-update-", dir=output.parent) as temp:
             image = Path(temp) / "update.img"
-            pack_bios_updater(image)
+            pack_bios_updater(image, args.build_dir.resolve())
             if os.name == "nt":
                 image.rename(output)
             else:
@@ -242,10 +320,17 @@ def main():
             merge_bootstrap(image, legacy, first)
         if args.installer:
             bundle = work / "install.pak"
-            installer_bundle(image, bundle, sector_size)
+            with Path(payload).open("rb") as f:
+                header = f.read(24)
+            local = header[:4] == b"B8D3" and bool(struct.unpack_from("<I", header, 20)[0] & (1 << 14))
+            installer_bundle(image, bundle, sector_size, local)
+            diag = diagnostics(work, args.llvm)
             inst_entries = [
+                f"{diag}=DIAG.PAK",
                 f"{build_dir / 'installx64.efi'}=EFI/BOOT/BOOTX64.EFI",
                 f"{build_dir / 'installia32.efi'}=EFI/BOOT/BOOTIA32.EFI",
+                f"{build_dir / 'bootx64.efi'}=UEFI64.EFI",
+                f"{build_dir / 'bootia32.efi'}=UEFI32.EFI",
                 f"{bundle}=INSTALL.PAK",
             ]
             bundle4k = None
@@ -265,7 +350,7 @@ def main():
                                 *esp_entries], check=True)
                 merge_bootstrap(image4k, legacy4k, first4k, 4096)
                 bundle4k = work / "inst4k.pak"
-                installer_bundle(image4k, bundle4k, 4096)
+                installer_bundle(image4k, bundle4k, 4096, local)
                 inst_entries.append(f"{bundle4k}=INST4K.PAK")
             image = work / "installer.img"
             first = ESP_ALIGNMENT
@@ -277,7 +362,7 @@ def main():
                          ESP_ALIGNMENT) * ESP_ALIGNMENT
             subprocess.run([mkusb, image, "--esp-start", str(first), *inst_entries], check=True)
             if not uefi_only:
-                add_bios_installer(image, bundle, first, build_dir / "bios-mbr-ia32.bin",
+                add_bios_installer(image, bundle, first, build_dir / "bios-upgrade-mbr.bin",
                                    build_dir / "bios-install.bin", bundle4k=bundle4k)
         # Publish the finished file without replacing a concurrent output.
         if os.name == "nt":

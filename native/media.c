@@ -1,11 +1,14 @@
+#include "usb_images.h"
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "ata.h"
+#include "volume.h"
 #include "ff.h"
 #include "floppy_host.h"
 #include "media.h"
 #include "payload.h"
 #include "settings.h"
 #include "storage_pci.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -30,6 +33,7 @@ typedef struct {
     uint8_t *ram;
     uint64_t size;
     BareAta ata;
+    uint32_t base_sector;
     bool (*read_blocks)(uint32_t lba, unsigned sectors, uint8_t *buffer);
     bool (*write_sector)(uint32_t lba, const uint8_t *buffer);
     OverlaySector *overlay[OVERLAY_BUCKETS];
@@ -40,7 +44,8 @@ typedef struct {
 } Medium;
 
 static Medium media[BARE_MEDIA_COUNT];
-static const char *const filenames[BARE_MEDIA_COUNT] = {"guest.img", "games.img", "guest.iso", "usbfloppy.img", "fdcfloppy.img"};
+static const char *const filenames[BARE_MEDIA_COUNT] = {"guest.img", "games.img", "guest.iso", "usbfloppy.img", "fdcfloppy.img", "floppy-a.img",
+    "floppy-b.img", "ata0-1.img", "ata1-0.img", "ata1-1.img"};
 static bool primary_floppy, optical_configured, optical_usb, optical_ahci, usb_floppy, fdc_floppy, high_usb_mmio;
 static bool fdc_floppy_write;
 static uint8_t fdc_loaded[(2880 * 1024 / SECTOR_SIZE + 7) / 8];
@@ -113,6 +118,118 @@ static bool open_persistent_block_disk(Medium *disk, unsigned block_bytes)
     return true;
 }
 
+static Volume installed_volume;
+
+static const char *disk_error = "Guest disk initialization failed";
+const char *bare_media_error(void) { return disk_error; }
+static bool disk_failed(const char *reason)
+{
+    disk_error = reason;
+    return false;
+}
+
+/* Keep the furthest stage reached on any bus. A later empty port must
+ * never hide a readable disk rejected by the boot identity checks. */
+static enum BareDiskProgress progress;
+static char disk_detail[72];
+
+void bare_disk_progress(enum BareDiskProgress step, const char *bus, unsigned port,
+                        uint32_t address, uint32_t detail)
+{
+    if (step <= progress)
+        return;
+    const char *reason;
+    switch (step) {
+    case BARE_CONTROLLER: reason = "controller unavailable"; break;
+    case BARE_NO_PORT:    reason = "no active disk"; break;
+    case BARE_LINK:       reason = "port not ready"; break;
+    case BARE_IDENTIFY:   reason = "IDENTIFY failed"; break;
+    case BARE_SECTOR:     reason = "cannot read sector 0"; break;
+    case BARE_OTHER_ID:   reason = "boot ID mismatch"; break;
+    case BARE_LAYOUT:     reason = "partition layout mismatch"; break;
+    default: return;
+    }
+    progress = step;
+    snprintf(disk_detail, sizeof(disk_detail), "%s %u @%08x  %s  [%08x]",
+             bus, port, address, reason, detail);
+}
+
+bool bare_disk_check(const uint8_t *mbr, unsigned bytes, uint64_t last, uint32_t id,
+                     const char *bus, unsigned port, uint32_t address)
+{
+    Volume volume;
+    if (volume_layout(mbr, bytes, last, id, &volume))
+        return true;
+    uint32_t found = volume_word(mbr + 440);
+    bare_disk_progress(found == id ? BARE_LAYOUT : BARE_OTHER_ID, bus, port, address,
+                       found == id ? (uint32_t)last : found);
+    return false;
+}
+
+/* Keep transport addresses private. The emulated PC can only use offsets
+ * relative to the installed guest extent, including partial-sector writes. */
+static bool open_system_volume(Medium *disk, uint32_t id)
+{
+    uint8_t block[4096];
+    Volume vol;
+    unsigned bytes = 512;
+    uint64_t capacity = 0;
+    if (!id || bare_ahci_games_size() || bare_nvme_games_size())
+        return disk_failed("Invalid or duplicate system disk identity");
+    if (bare_ahci_size()) {
+        capacity = bare_ahci_size();
+        bytes = bare_ahci_block_bytes();
+        disk->read_blocks = bare_ahci_read;
+        disk->write_sector = bare_ahci_write;
+    }
+    if (bare_nvme_size()) {
+        if (capacity)
+            return disk_failed("Multiple matching system disks. Disconnect duplicates.");
+        capacity = bare_nvme_size();
+        bytes = bare_nvme_block_bytes();
+        disk->read_blocks = bare_nvme_read;
+        disk->write_sector = bare_nvme_write;
+    }
+    unsigned cursor = 0;
+    for (unsigned i = 0;; ++i) {
+        BareAta candidate;
+        if (i < 4) {
+            if (!(i ? bare_ata_open(&candidate, i-1) : bare_ata_open_primary_master(&candidate)))
+                continue;
+        } else if (!bare_ata_next_native(&candidate, &cursor)) {
+            break;
+        }
+        bare_disk_progress(BARE_SECTOR, "IDE", candidate.device, candidate.io, (uint32_t)candidate.sectors);
+        if (!bare_ata_read(&candidate, 0, block) ||
+            !bare_disk_check(block, 512, candidate.sectors-1, id, "IDE", candidate.device, candidate.io))
+            continue;
+        if (capacity)
+            return disk_failed("Multiple matching system disks. Disconnect duplicates.");
+        disk->ata = candidate;
+        capacity = candidate.sectors * 512;
+        pata_disks_configured = true;
+    }
+    if (!capacity)
+        return disk_failed(progress ? disk_detail : "No usable IDE, AHCI or NVMe disk detected");
+    if (bytes != 512 && bytes != 4096)
+        return disk_failed("Unsupported system disk sector size");
+    unsigned factor = bytes / 512;
+    uint64_t last = (capacity >> (bytes == 4096 ? 12 : 9)) - 1;
+    if (!(disk->read_blocks ? disk->read_blocks(0, factor, block) : bare_ata_read(&disk->ata, 0, block)) ||
+        !volume_layout(block, bytes, last, id, &vol))
+        return disk_failed("Cannot verify system disk partition table");
+    uint32_t at = vol.start * factor;
+    if (!(disk->read_blocks ? disk->read_blocks(at, factor, block) : bare_ata_read(&disk->ata, at, block)) ||
+        memcmp(block, &vol, sizeof(vol)))
+        return disk_failed("Guest partition header unreadable or damaged");
+    installed_volume = vol;
+    disk->base_sector = at + 2048;
+    disk->size = (uint64_t)vol.count * bytes - 1048576u;
+    disk->persistent = true;
+    bare_serial("Bare86: isolated persistent guest partition ready\n");
+    return true;
+}
+
 bool bare_media_init(const BareBoot *boot)
 {
     if (!boot || boot->disk_overlay_mib > UINT32_MAX / (1048576u / SECTOR_SIZE))
@@ -148,8 +265,17 @@ bool bare_media_init(const BareBoot *boot)
             primary_floppy = bytes == 720 * 1024 || bytes == 1200 * 1024 ||
                              bytes == 1440 * 1024 || bytes == 2880 * 1024;
     }
+    if (boot->setup_test) {
+        /* Isolated volatile IDE scratch disk for the guest's PIO test. */
+        media[1].size = 2u << 20;
+        media[1].ram = calloc(1, media[1].size);
+        if (!media[1].ram)
+            return false;
+    }
     pata_disks_configured = (boot->flags & BARE_EXTERNAL_IDE) != 0;
-    if (pata_disks_configured) {
+    if (boot->local_disk && !open_system_volume(&media[0], boot->volume_id))
+        return false;
+    if (boot->flags & BARE_EXTERNAL_IDE) {
         for (unsigned slot = 0; slot < 2; ++slot) {
             if (!bare_settings_reserved(slot) && bare_ata_open(&media[slot].ata, slot))
                 media[slot].size = (uint64_t)media[slot].ata.sectors * SECTOR_SIZE;
@@ -207,6 +333,52 @@ bool bare_media_init(const BareBoot *boot)
     return true;
 }
 
+/* Only called while the installed guest is paused and its drive is empty. */
+const char *bare_media_drive(bool floppy, bool usb)
+{
+    if (!floppy) {
+        optical_usb = usb;
+        optical_configured = true;
+        return filenames[BARE_MEDIA_OPTICAL];
+    }
+    usb_floppy = usb;
+    fdc_floppy = !usb;
+    fdc_floppy_write = false;
+    return filenames[usb ? BARE_MEDIA_USB_FLOPPY : BARE_MEDIA_FDC_FLOPPY];
+}
+
+_Static_assert(BARE_MEDIA_IMAGE_FDD + IMAGE_SLOTS == BARE_MEDIA_COUNT, "one medium per OSD drive");
+
+void bare_media_release_image(unsigned drive)
+{
+    if (drive >= IMAGE_SLOTS) return;
+    Medium *m = &media[BARE_MEDIA_IMAGE_FDD + drive];
+    bare_image_close(drive);
+    free(m->ram);
+    m->ram = NULL;
+    m->size = 0;
+}
+
+const char *bare_media_image(unsigned drive, unsigned index)
+{
+    if (drive >= IMAGE_SLOTS) return NULL;
+    unsigned slot = BARE_MEDIA_IMAGE_FDD + drive;
+    Medium *m = &media[slot];
+    if (m->size) return NULL;
+    uint32_t size = bare_image_open(drive, index);
+    if (!size) return NULL;
+    if (drive < IMAGE_IDE1) {
+        m->ram = malloc(size);
+        if (!m->ram || !bare_image_read(drive, 0, m->ram, size)) {
+            bare_media_release_image(drive);
+            return NULL;
+        }
+        bare_image_close(drive);
+    }
+    m->size = size;
+    return filenames[slot];
+}
+
 const char *bare_media_name(unsigned slot)
 {
     if (slot == BARE_MEDIA_OPTICAL)
@@ -245,6 +417,11 @@ static OverlaySector *overlay_find(Medium *medium, uint32_t lba)
 
 static bool backing_read(Medium *medium, uint32_t lba, unsigned sectors, uint8_t *buffer)
 {
+    if (medium->base_sector) {
+        if ((uint64_t)lba + sectors > medium->size / 512)
+            return false;
+        lba += medium->base_sector;
+    }
     if (medium->read_blocks)
         return medium->read_blocks(lba, sectors, buffer);
     return bare_ata_read_run(&medium->ata, lba, sectors, buffer);
@@ -402,6 +579,41 @@ static bool pata_disk_offline(const Medium *medium)
            !medium->ata.sectors;
 }
 
+/* Two independent 4 KiB aligned records in the reserved MiB. Verify the
+ * installed volume again before accessing either. Never expose the header
+ * to the guest or take a caller-supplied absolute sector number. */
+static bool local_config_sector(unsigned slot, uint32_t *lba)
+{
+    Medium *m = &media[BARE_MEDIA_PRIMARY];
+    const Volume *v = &installed_volume;
+    uint8_t header[512];
+    if (!v->id || !m->persistent || pata_disk_offline(m) || slot < 1 || slot > 2 ||
+        m->base_sector != v->start * (v->bytes / 512) + 2048)
+        return false;
+    uint32_t start = m->base_sector - 2048;
+    if (!(m->read_blocks ? m->read_blocks(start, 1, header) : bare_ata_read(&m->ata, start, header)) ||
+        memcmp(header, v, sizeof(*v)))
+        return false;
+    *lba = start + slot * 8;
+    return true;
+}
+
+bool bare_local_config_read(unsigned slot, uint8_t *data)
+{
+    Medium *m = &media[BARE_MEDIA_PRIMARY];
+    uint32_t lba;
+    return data && local_config_sector(slot, &lba) &&
+           (m->read_blocks ? m->read_blocks(lba, 1, data) : bare_ata_read(&m->ata, lba, data));
+}
+
+bool bare_local_config_write(unsigned slot, const uint8_t *data)
+{
+    Medium *m = &media[BARE_MEDIA_PRIMARY];
+    uint32_t lba;
+    return data && local_config_sector(slot, &lba) &&
+           (m->write_sector ? m->write_sector(lba, data) : bare_ata_write(&m->ata, lba, data));
+}
+
 void bare_s3_pata_optical_suspend(void)
 {
     Medium *medium = &media[BARE_MEDIA_OPTICAL];
@@ -451,6 +663,8 @@ FRESULT f_open(FIL *file, const TCHAR *path, BYTE mode)
     if (mode & ~(FA_READ | FA_WRITE))
         return FR_DENIED;
     Medium *medium = &media[slot];
+    if (slot >= BARE_MEDIA_IMAGE_IDE1 && (mode & FA_WRITE))
+        return FR_WRITE_PROTECTED;
     if (slot == BARE_MEDIA_OPTICAL) {
         if (mode & FA_WRITE)
             return FR_WRITE_PROTECTED;
@@ -489,6 +703,9 @@ FRESULT f_close(FIL *file)
 {
     if (!file)
         return FR_INVALID_OBJECT;
+    for (unsigned i = 0; i < IMAGE_SLOTS; ++i)
+        if (file->obj.fs == &media[BARE_MEDIA_IMAGE_FDD+i])
+            bare_media_release_image(i);
     if (file->obj.fs == &media[BARE_MEDIA_OPTICAL])
         pata_optical_mounted = false;
     if (file->obj.fs == &media[BARE_MEDIA_FDC_FLOPPY])
@@ -541,6 +758,14 @@ FRESULT f_read(FIL *file, void *buffer, UINT size, UINT *done)
         (medium == &media[BARE_MEDIA_USB_FLOPPY] && !bare_usb_floppy_ready()))
         return FR_DISK_ERR;
     size = available_bytes(file, size);
+    if (medium >= &media[BARE_MEDIA_IMAGE_IDE1]) {
+        unsigned drive = (unsigned)(medium - media) - BARE_MEDIA_IMAGE_FDD;
+        if (size && !bare_image_read(drive, (uint32_t)file->fptr, buffer, size))
+            return FR_DISK_ERR;
+        file->fptr += size;
+        *done = size;
+        return FR_OK;
+    }
     if (medium == &media[BARE_MEDIA_FDC_FLOPPY] && !fdc_range_ready(medium, file->fptr, size))
         return FR_DISK_ERR;
     if (medium->ram) {
@@ -729,6 +954,9 @@ FRESULT f_write(FIL *file, const void *buffer, UINT size, UINT *done)
                 memcpy(sector_data + offset, source, count);
                 data = sector_data;
             }
+            if ((uint64_t)lba >= medium->size / SECTOR_SIZE)
+                return FR_DISK_ERR;
+            lba += medium->base_sector;
             /* The backend confirms durability before reporting success. */
             const bool saved = medium->write_sector ? medium->write_sector(lba, data) :
                                                      bare_ata_write(&medium->ata, lba, data);

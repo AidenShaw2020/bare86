@@ -5,7 +5,6 @@
 #include <string.h>
 
 enum {
-    IGC_MMIO_BYTES = 128u * 1024u,
     IGC_CTRL       = 0x0000u,
     IGC_STATUS     = 0x0008u,
     IGC_IMC        = 0x150Cu,
@@ -223,9 +222,16 @@ static int igc_poll(void *opaque, uint8_t *frame, int cap_in)
     return (int)len;
 }
 
+uintptr_t bare_igc_base(BarePci pci, bool high_mmio)
+{
+    if (!is_igc_id(bare_pci_read(pci, 0)))
+        return 0;
+    return bare_pci_mmio(pci, 0x10, BARE_IGC_MMIO_BYTES, high_mmio);
+}
+
 static bool igc_mapping_valid(BarePci pci)
 {
-    return bare_pci_mmio(pci, 0x10, IGC_MMIO_BYTES, saved_high_mmio) == mmio_base;
+    return bare_igc_base(pci, saved_high_mmio) == mmio_base;
 }
 
 static bool igc_sleep_drain(void)
@@ -262,8 +268,7 @@ static const BareEthernetSleepOps igc_sleep_ops = {
 
 bool bare_igc_attach(BarePci pci, NE2000State *card, bool high_mmio)
 {
-    if (!is_igc_id(bare_pci_read(pci, 0))) return false;
-    uintptr_t base = bare_pci_mmio(pci, 0x10, IGC_MMIO_BYTES, high_mmio);
+    uintptr_t base = bare_igc_base(pci, high_mmio);
     if (!base) return false;
     uint8_t mac[6];
     if (!igc_init_hw(pci, base, mac, NULL)) return false;

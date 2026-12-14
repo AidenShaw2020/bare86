@@ -6,7 +6,6 @@
 #include <string.h>
 
 enum {
-    TG3_MMIO_BYTES         = 64u * 1024u,
     REG_RX_STD_PROD_LO     = 0x026Cu, /* MAILBOX_RCV_STD_PROD_IDX + TG3_64BIT_REG_LOW */
     REG_RX_RET_CONS_LO     = 0x0284u, /* MAILBOX_RCVRET_CON_IDX_0 + TG3_64BIT_REG_LOW */
     REG_TX_PROD_LO         = 0x0304u, /* MAILBOX_SNDHOST_PROD_IDX_0 + TG3_64BIT_REG_LOW */
@@ -228,9 +227,16 @@ static int tg3_poll(void *opaque, uint8_t *frame, int cap_in)
     return (int)out;
 }
 
+uintptr_t bare_tg3_base(BarePci pci, bool high_mmio)
+{
+    if (!is_tg3_id(bare_pci_read(pci, 0)))
+        return 0;
+    return bare_pci_mmio(pci, 0x10, BARE_TG3_MMIO_BYTES, high_mmio);
+}
+
 static bool tg3_mapping_valid(BarePci pci)
 {
-    return bare_pci_mmio(pci, 0x10, TG3_MMIO_BYTES, saved_high_mmio) == mmio_base;
+    return bare_tg3_base(pci, saved_high_mmio) == mmio_base;
 }
 
 static bool tg3_sleep_drain(void) { w32(REG_RX_MODE, 0u); w32(REG_TX_MODE, 0u); return true; }
@@ -245,8 +251,7 @@ static const BareEthernetSleepOps tg3_sleep_ops = {
 
 bool bare_tg3_attach(BarePci pci, NE2000State *card, bool high_mmio)
 {
-    if (!is_tg3_id(bare_pci_read(pci, 0))) return false;
-    uintptr_t base = bare_pci_mmio(pci, 0x10, TG3_MMIO_BYTES, high_mmio);
+    uintptr_t base = bare_tg3_base(pci, high_mmio);
     if (!base) return false;
     uint8_t mac[6];
     if (!tg3_init_hw(pci, base, mac, NULL)) return false;

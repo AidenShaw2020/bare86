@@ -22,9 +22,12 @@ typedef struct EfiInstallFs {
     EFI_STATUS (*open_volume)(struct EfiInstallFs *, EfiInstallFile **);
 } EfiInstallFs;
 
-void install_show(EFI_SYSTEM_TABLE *system, const CHAR16 *text);
+void update_screen(const char *title, const char *detail, unsigned percent);
+void update_target(unsigned index, const CHAR16 *name, bool pending, bool restore);
+unsigned update_select(unsigned count);
+unsigned update_confirm(unsigned index, bool update, bool restore);
 uint16_t install_key(EFI_SYSTEM_TABLE *system);
 
 EFI_STATUS bare_upgrade(EFI_SYSTEM_TABLE *system, EfiInstallFile *source,
-                        const EFI_DEVICE_PATH *source_path, const EFI_GUID *fs_guid);
+                        const EFI_DEVICE_PATH *source_path, const EFI_GUID *fs_guid, bool probe);
 #endif

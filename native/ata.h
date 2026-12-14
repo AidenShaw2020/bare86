@@ -15,6 +15,7 @@ typedef struct {
 } BareAta;
 
 bool bare_ata_open(BareAta *ata, unsigned slot);
+bool bare_ata_next_native(BareAta *ata, unsigned *cursor);
 bool bare_ata_open_primary_master(BareAta *ata);
 bool bare_ata_read_run(const BareAta *ata, uint32_t lba, unsigned sectors, uint8_t *bytes);
 bool bare_ata_read(const BareAta *ata, uint32_t lba, uint8_t *bytes);

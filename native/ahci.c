@@ -51,7 +51,13 @@ typedef struct {
     bool removed;
 } Disk;
 
-enum { GUEST_DRIVES = 2 };
+#include "volume.h"
+#include "ftp/volumes.h"
+static uint32_t local_id;
+void bare_ahci_local(uint32_t id) { local_id = id; }
+
+static bool ftp_only;
+enum { GUEST_DRIVES = FTP_PORTS };
 /* Keep one DMA buffer for probing after both guest disks and settings attach. */
 static PortDma buffers[GUEST_DRIVES + 2];
 static Disk guest_disks[GUEST_DRIVES], settings_disk;
@@ -61,10 +67,9 @@ static Disk optical_drive;
 
 #define REG(base, offset) ((base)[(offset) / 4])
 
-uintptr_t bare_ahci_base(BarePci device)
+static uint32_t port_map(BarePci device, volatile uint32_t *controller)
 {
-    return ((bare_pci_read(device, 8) >> 8) & 255) == 1 ?
-           bare_pci_mmio32(device, 0x24, BARE_AHCI_BYTES) : 0;
+    return bare_ahci_ports(device, (uintptr_t)controller, REG(controller, IMPLEMENTED));
 }
 
 static bool wait_clear(volatile uint32_t *reg, uint32_t mask, uint32_t timeout)
@@ -381,26 +386,45 @@ void bare_ahci_scan(unsigned guest_drives, bool want_settings)
     if (guest_drives > GUEST_DRIVES)
         return;
     while (bare_pci_next(0x0106, &cursor, &device)) {
+        uint32_t address = bare_pci_read(device, 0x24) & ~15u;
+        if (local_id)
+            bare_disk_progress(BARE_CONTROLLER, "AHCI", 0, address, bare_pci_read(device, 0));
         volatile uint32_t *controller = claim_controller(device, buffers, sizeof(buffers));
         if (!controller)
             continue;
-        uint32_t ports = REG(controller, IMPLEMENTED);
+        uint32_t ports = port_map(device, controller);
+        if (local_id) {
+            bare_serial("Bare86: AHCI ABAR ");
+            bare_serial_hex(address);
+            bare_serial(" PI ");
+            bare_serial_hex(ports);
+            bare_serial("\n");
+            bare_disk_progress(BARE_NO_PORT, "AHCI", 0, address, ports);
+        }
         for (unsigned i = 0; i < 32; ++i) {
             if (!(ports & (1u << i)))
                 continue;
             volatile uint32_t *port = controller + (0x100 + i * 0x80) / 4;
-            if ((REG(port, SSTS) & 0xf0f) != 0x103 || REG(port, SIG) != 0x101 ||
+            uint32_t link = REG(port, SSTS);
+            if (local_id && (link & 15))
+                bare_disk_progress(BARE_LINK, "AHCI", i, address, link);
+            if ((link & 0xf0f) != 0x103 || REG(port, SIG) != 0x101 ||
                 REG(port, CI) || REG(port, SACT) || !stop_port(port))
                 continue;
             Disk candidate = {.port = port, .controller = device, .dma = &buffers[reserved]};
             start_port(&candidate);
             candidate.blocks = identify(&candidate);
+            if (local_id)
+                bare_disk_progress(candidate.blocks ? BARE_SECTOR : BARE_IDENTIFY,
+                                   "AHCI", i, address, REG(port, TFD));
             /* Exclude both marked settings disks and Bare86's own boot/installed/installer media (512B & 4Kn). */
             const bool small = candidate.blocks * candidate.block_bytes == BARE_SETTINGS_SECTORS * UINT64_C(512);
             const bool lba0_ok = candidate.blocks && send_command(&candidate, READ_DMA_EXT, 0, 1);
             const bool settings = small && lba0_ok &&
                                   bare_settings_block_identity(candidate.dma->sector, candidate.block_bytes);
-            const bool self_media = !settings && lba0_ok && is_bare86_self_media(&candidate);
+            const bool self_media = !settings && lba0_ok && (local_id ?
+                !bare_disk_check(candidate.dma->sector, candidate.block_bytes, candidate.blocks - 1,
+                                 ftp_only ? volume_word(candidate.dma->sector + 440) : local_id, "AHCI", i, address) : is_bare86_self_media(&candidate));
             if (want_settings && small && !lba0_ok)
                 settings_count = 2;
             if (settings && want_settings) {
@@ -415,12 +439,12 @@ void bare_ahci_scan(unsigned guest_drives, bool want_settings)
                        !candidate.removed && candidate.blocks) {
                 guest_disks[attached++] = candidate;
                 ++reserved;
-                bare_serial(attached == 1 ? "Bare86: AHCI companion attached\n" :
+                bare_serial(local_id ? "Bare86: AHCI system partition candidate\n" : attached == 1 ? "Bare86: AHCI companion attached\n" :
                                             "Bare86: AHCI games companion attached\n");
                 if (attached == guest_drives && !want_settings)
                     return;
                 continue;
-            } else if (self_media) {
+            } else if (self_media && !local_id) {
                 bare_serial("Bare86: AHCI skipped Bare86 system media\n");
             }
             if (!stop_port(port))
@@ -473,7 +497,7 @@ bool bare_ahci_probe_esp(BareEspDiskVisitor visitor, void *user_ctx)
         volatile uint32_t *controller = claim_controller(device, probe_dma, sizeof(*probe_dma));
         if (!controller)
             continue;
-        const uint32_t ports = REG(controller, IMPLEMENTED);
+        const uint32_t ports = port_map(device, controller);
         for (unsigned i = 0; i < 32; ++i) {
             if (!(ports & (1u << i)))
                 continue;
@@ -530,7 +554,7 @@ static bool attach_optical(void)
         volatile uint32_t *controller = claim_controller(device, &optical_dma, sizeof(optical_dma));
         if (!controller)
             continue;
-        const uint32_t ports = REG(controller, IMPLEMENTED);
+        const uint32_t ports = port_map(device, controller);
         for (unsigned i = 0; i < 32; ++i) {
             if (!(ports & (1u << i)))
                 continue;
@@ -604,9 +628,8 @@ bool bare_ahci_games_read(uint32_t lba, unsigned sectors, uint8_t *output)
 
 unsigned bare_ahci_block_bytes(void) { return guest_disks[0].block_bytes; }
 
-bool bare_ahci_write(uint32_t lba, const uint8_t *input)
+static bool write_disk(Disk *disk, uint32_t lba, const uint8_t *input)
 {
-    Disk *disk = &guest_disks[0];
     if (!input || !disk->port || disk->removed || disk->blocks < 2)
         return false;
     const unsigned sectors_per_block = disk->block_bytes / 512;
@@ -618,6 +641,30 @@ bool bare_ahci_write(uint32_t lba, const uint8_t *input)
         return false;
     memcpy(disk->dma->sector + (lba % sectors_per_block) * 512u, input, 512);
     return send_command(disk, WRITE_DMA_EXT, block, 1) && send_command(disk, FLUSH_EXT, 0, 0);
+}
+
+bool bare_ahci_write(uint32_t lba, const uint8_t *input)
+{
+    return write_disk(&guest_disks[0], lba, input);
+}
+
+void bare_ahci_ftp_scan(void)
+{
+    ftp_only = true;
+    local_id = 1;
+    bare_ahci_scan(FTP_PORTS, false);
+}
+uint64_t bare_ahci_ftp_size(unsigned i, unsigned *bytes)
+{
+    if (!ftp_only || i >= FTP_PORTS) return 0;
+    *bytes = guest_disks[i].block_bytes;
+    return guest_disks[i].blocks * *bytes;
+}
+bool bare_ahci_ftp_io(unsigned i, uint32_t lba, uint8_t *sector, bool write)
+{
+    if (!ftp_only || i >= FTP_PORTS) return false;
+    Disk *d = &guest_disks[i];
+    return write ? write_disk(d, lba, sector) : read_disk(d, lba, 1, sector);
 }
 
 unsigned bare_ahci_settings_count(void) { return settings_count; }
@@ -745,7 +792,7 @@ static bool s3_owned_port(const S3Controller *controller, volatile uint32_t *reg
 
 static bool s3_stop_controller(S3Controller *controller, bool stop)
 {
-    const uint32_t implemented = REG(controller->mmio, IMPLEMENTED);
+    const uint32_t implemented = port_map(controller->device, controller->mmio);
     for (unsigned i = 0; i < 32; ++i) {
         if (!(implemented & (1u << i)))
             continue;

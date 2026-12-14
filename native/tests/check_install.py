@@ -8,13 +8,14 @@ import shutil
 import struct
 import subprocess
 import sys
+import time
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from smoke import Monitor, wait_serial
 
 SECTOR = 512
-HEADER = 17 * SECTOR
+HEADER = 106496 * SECTOR
 IMAGE = HEADER + SECTOR
 CHUNK = 1024 * 1024
 
@@ -109,7 +110,7 @@ def read_efi_bundle(media, writes):
         head = next(blocks)
         magic, sectors, crc = struct.unpack_from("<8sII", head)
         image_bytes = sectors * 4096
-        if magic != b"BAREINS2" or not (2 << 20 <= image_bytes <= 512 << 20) or image_bytes + 16 != length:
+        if magic not in (b"BAREINS2", b"BAREINS4") or not (2 << 20 <= image_bytes <= 512 << 20) or image_bytes + 16 != length:
             raise ValueError("invalid 4Kn installer bundle")
         remaining, calculated = image_bytes, 0
         sha = hashlib.sha256()
@@ -172,7 +173,9 @@ def check_installed_boot(command, work, qemu_share, args, sector_size):
             monitor = Monitor(vm)
             arch = "IA-32" if args.arch == "ia32" else "x86-64"
             wait_serial(vm, serial, f"Bare86: {handoff} {arch}", 90)
-            wait_serial(vm, serial, "Bare86: software CPU backend", 30)
+            if getattr(args, "local", False):
+                wait_serial(vm, serial, "isolated persistent guest partition ready", 60)
+            wait_serial(vm, serial, "Bare86: software CPU backend", 60)
             if guest_disk is not None:
                 wait_serial(vm, serial, "guest disk read and overlay OK", 90)
             monitor.call("quit")
@@ -185,7 +188,7 @@ def check_installed_boot(command, work, qemu_share, args, sector_size):
         raise AssertionError("installed target changed during boot verification")
 
 
-def run_installer(command, work, name, outcome, resume=False, cancel=False):
+def run_installer(command, work, name, outcome, resume=False, cancel=False, formatting=False):
     prefix = "" if name == "initial" else f"{name}-"
     serial = work / f"{prefix}serial.log"
     command = [f"file:{serial.name}" if part == "file:serial.log" else part for part in command]
@@ -197,15 +200,28 @@ def run_installer(command, work, name, outcome, resume=False, cancel=False):
             if outcome in ("source validation failed", "no eligible target"):
                 wait_serial(vm, serial, "Bare86 installer: " + outcome, 240)
             else:
-                wait_serial(vm, serial, "Bare86 installer: select target", 240)
+                wait_serial(vm, serial, "Bare86 installer: main menu", 240)
+                monitor.call("human-monitor-command", **{"command-line": "sendkey ret"})
+                wait_serial(vm, serial, "Bare86 installer: select target", 30)
                 if resume:
                     wait_serial(vm, serial, "Bare86 installer: resumable target", 10)
-                monitor.call("human-monitor-command", **{"command-line": "sendkey 1"})
+                time.sleep(.25)
+                monitor.call("human-monitor-command", **{"command-line": "sendkey ret"})
+                if formatting or outcome == "format option":
+                    wait_serial(vm, serial, "Bare86 installer: format option", 30)
                 wait_serial(vm, serial, "Bare86 installer: confirm target", 30)
-                key = "esc" if cancel else "y"
-                monitor.call("human-monitor-command", **{"command-line": "sendkey " + key})
+                if outcome != "format option":
+                    if not cancel:
+                        time.sleep(.25)
+                        monitor.call("human-monitor-command", **{"command-line": "sendkey right"})
+                    time.sleep(.25)
+                    monitor.call("human-monitor-command", **{"command-line": "sendkey ret"})
                 wait_serial(vm, serial, "Bare86 installer: " + outcome, 480)
-            monitor.call("quit")
+            if outcome == "target installed and verified":
+                time.sleep(.4)
+                monitor.call("human-monitor-command", **{"command-line": "sendkey ret"})
+            else:
+                monitor.call("quit")
             if vm.wait(timeout=10) != 0:
                 raise RuntimeError(f"QEMU failed in {name}")
         finally:
@@ -222,13 +238,16 @@ def main():
     parser.add_argument("work", type=Path, help="New directory for disposable disks")
     parser.add_argument("--controller", choices=("ide", "ahci", "nvme"), default="ide")
     parser.add_argument("--sector-size", type=int, choices=(512, 4096), default=512)
-    parser.add_argument("--case", choices=("install", "cancel", "occupied", "bad-source", "write-error", "wrong-geometry",
+    parser.add_argument("--case", choices=("install", "cancel", "format", "format-cancel", "occupied", "bad-source", "write-error", "wrong-geometry",
                                  "resume", "resume-foreign", "resume-mismatch", "resume-publish"),
                         default="install")
     parser.add_argument("--different-media", type=Path, help="Different valid installer for resume-mismatch")
     parser.add_argument("--ahci-guest-disk", type=Path, help="Simulated AHCI companion guest disk for target-only boot verification")
+    parser.add_argument("--usb-source", choices=("ehci", "xhci"), help="Boot installer as USB storage with IDE targets")
     parser.add_argument("--qemu", type=Path, default=Path("C:/Program Files/qemu"))
     args = parser.parse_args()
+    if args.usb_source and args.controller != "ide":
+        parser.error("--usb-source requires IDE targets")
     if args.case == "bad-source" and args.firmware != "bios":
         parser.error("bad-source modifies the BIOS copy of the install bundle")
     if args.sector_size == 4096 and (args.controller != "nvme" or args.case == "bad-source"):
@@ -249,11 +268,11 @@ def main():
             source.seek(HEADER)
             header = source.read(16)
             magic, sectors, _ = struct.unpack("<8sII", header)
-            if magic != b"BAREINS1" or sectors < 4096 or IMAGE + sectors * SECTOR > media.stat().st_size:
+            if magic not in (b"BAREINS1", b"BAREINS3") or sectors < 4096 or IMAGE + sectors * SECTOR > media.stat().st_size:
                 parser.error("expected a packaged BIOS and UEFI installer")
         image_bytes = sectors * SECTOR
         image_hash = digest(media, IMAGE, image_bytes)
-        body_hash = digest(media, IMAGE + device_sector, image_bytes - device_sector) if args.case == "resume-publish" else None
+        body_hash = digest(media, IMAGE + device_sector, image_bytes - device_sector) if args.case == "resume-publish" or magic == b"BAREINS3" else None
         with media.open("rb") as source:
             source.seek(IMAGE)
             remaining = image_bytes
@@ -276,13 +295,28 @@ def main():
             previous = file.read(1)
             file.seek(offset)
             file.write(bytes([previous[0] ^ 0x80]))
+    local = header[:8] in (b"BAREINS3", b"BAREINS4")
+    if local and args.ahci_guest_disk:
+        parser.error("single disk test expects no companion")
     target = work / "target.img"
     other = work / "occupied.img"
     for path in (target, other):
         with path.open("xb") as disk:
-            disk.truncate(image_bytes + 8 * CHUNK)
+            disk.truncate(image_bytes + (224 if local else 8) * CHUNK)
             if path == other:
                 disk.write(b"Keep the occupied disk unchanged")
+            elif args.case.startswith("format"):
+                mbr = bytearray(device_sector)
+                mbr[446], mbr[450] = 128, 12
+                struct.pack_into("<II", mbr, 454, 2048, 4096)
+                mbr[510:512] = b"\x55\xaa"
+                disk.write(mbr)
+                disk.seek(2048 * device_sector)
+                disk.write(b"FAT32 test volume")
+                disk.seek(16 * CHUNK)
+                disk.write(b"Remove stale bytes in a zero chunk")
+                disk.seek(-device_sector, 2)
+                disk.write(b"EFI PART")
             elif args.case == "occupied":
                 # On 4Kn, put data beyond the first 512 bytes of a block.
                 offset = 32 * SECTOR + (3072 if device_sector == 4096 else 0)
@@ -294,7 +328,7 @@ def main():
         parser.error("this bundle needs two nonzero body chunks for fault injection")
     if resume:
         with target.open("r+b") as disk:
-            disk.seek(image_bytes + CHUNK)
+            disk.seek(image_bytes + (4 if local else 1) * CHUNK)
             disk.write(b"Preserve data beyond the installation region")
     suffix = digest(target, image_bytes)
     target_hash, other_hash = digest(target), digest(other)
@@ -323,8 +357,11 @@ def main():
             fault = f'[inject-error]\nevent = "write_aio"\nerrno = "5"\nsector = "{writes.offsets[1] // SECTOR}"\n'
         (work / "fault.conf").write_text(fault, encoding="ascii")
         target_path = "blkdebug:fault.conf:target.img"
+    # Avoid a host filesystem sync per 512-byte IDE operation for full-disk
+    # format. QEMU exits cleanly before hashing. Keep fault injection synchronous.
+    cache = "writeback" if args.case in ("format", "bad-source") else "directsync"
     drives = (f"snapshot=on,format=raw,file={boot_media}",
-              f"format=raw,cache=directsync,werror=report,file={target_path}",
+              f"format=raw,cache={cache},werror=report,file={target_path}",
               "format=raw,cache=directsync,file=occupied.img")
     if args.controller == "ahci":
         command += ["-device", "ich9-ahci,id=sata"]
@@ -338,13 +375,20 @@ def main():
                         "-device", f"nvme,serial=Bare86-test-{index},drive=disk{index},"
                                    f"logical_block_size={device_sector},physical_block_size={device_sector}"]
     else:
+        if args.usb_source:
+            model = "qemu-xhci" if args.usb_source == "xhci" else "usb-ehci"
+            command += ["-drive", f"if=none,id=stick,{drives[0]}", "-device", f"{model},id=usb",
+                        "-device", "usb-storage,bus=usb.0,drive=stick,bootindex=1"]
+            drives = drives[1:]
         for index, drive in enumerate(drives):
             command += ["-drive", f"if=ide,index={index},{drive}"]
-    outcome = {"install": "target installed and verified", "cancel": "canceled",
+    outcome = {"format": "target installed and verified", "format-cancel": "canceled",
+               "install": "target installed and verified", "cancel": "canceled",
                "occupied": "installation failed", "write-error": "installation failed",
-               "wrong-geometry": "no eligible target", "bad-source": "source validation failed"}.get(
+               "wrong-geometry": "no eligible target", "bad-source": "installation failed"}.get(
                    args.case, "installation failed")
-    run_installer(command, work, "initial", outcome, cancel=args.case == "cancel")
+    run_installer(command, work, "initial", outcome, cancel=args.case.endswith("cancel"),
+                  formatting=args.case.startswith("format"))
     if interrupted:
         with target.open("rb") as disk:
             marker = disk.read(device_sector)
@@ -381,7 +425,7 @@ def main():
         before_retry = digest(target)
         retry_outcome = {"resume": "target installed and verified", "resume-publish": "target installed and verified",
                          "resume-foreign": "installation failed",
-                         "resume-mismatch": "no eligible target"}[args.case]
+                         "resume-mismatch": "format option"}[args.case]
         run_installer(retry, work, "retry", retry_outcome, resume=args.case != "resume-mismatch")
         if args.case in ("resume-foreign", "resume-mismatch") and digest(target) != before_retry:
             raise AssertionError("invalid resumed target was modified")
@@ -389,12 +433,42 @@ def main():
             raise AssertionError("the alternate source changed")
     if digest(media) != source_hash or digest(other) != other_hash:
         raise AssertionError("the source or occupied disk changed")
-    if args.case in ("install", "resume", "resume-publish"):
-        if digest(target, 0, image_bytes) != image_hash:
+    if args.case in ("install", "format", "resume", "resume-publish"):
+        if local:
+            if digest(target, device_sector, image_bytes-device_sector) != body_hash:
+                raise AssertionError("incorrect installed body")
+            with target.open("rb") as f:
+                mbr = f.read(device_sector)
+                start, count = struct.unpack_from("<II", mbr, 470)
+                disk_id = struct.unpack_from("<I", mbr, 440)[0]
+                last = target.stat().st_size // device_sector - 1
+                assert disk_id and mbr[466] == 0xda and start * device_sector == image_bytes
+                assert (last-start-count) * device_sector == 128 * CHUNK
+                f.seek(image_bytes)
+                fields = struct.unpack("<8I", f.read(32))
+                assert fields[:-1] == (0x56363842, 1, disk_id, device_sector, start, count, last)
+                check = 0xffffffff
+                for field in fields:
+                    check ^= field
+                assert not check and not any(f.read(2*CHUNK - 32))
+                f.seek((start+count)*device_sector - CHUNK)
+                assert not any(f.read(CHUNK))
+        elif digest(target, 0, image_bytes) != image_hash:
             raise AssertionError("the installed prefix differs from the packaged image")
-        if digest(target, image_bytes) != suffix:
+        if args.case == "format":
+            with target.open("rb") as f:
+                f.seek(-device_sector, 2)
+                if any(f.read(device_sector)):
+                    raise AssertionError("stale backup header after format")
+        elif not local and digest(target, image_bytes) != suffix:
             raise AssertionError("data beyond the installed prefix changed")
+        args.local = local
         check_installed_boot(boot_command, work, firmware, args, device_sector)
+    elif args.case == "bad-source":
+        # No up-front scan. Corrupt data must never result in a bootable MBR.
+        with target.open("rb") as f:
+            if f.read(8) != b"BAREWRK1" or digest(target, image_bytes) != suffix:
+                raise AssertionError("corrupt source did not leave an isolated unbootable target")
     elif not interrupted and digest(target) != target_hash:
         raise AssertionError("the rejected or canceled target changed")
     print(f"{args.firmware} {args.arch} installer: {args.case} verified")

@@ -65,7 +65,9 @@ static void show_char(char c)
             break;
         }
     }
+#ifndef INSTALL_GRAPHICS
     bios_install_show((uint8_t)c);
+#endif
 }
 
 static void show(const char *text)
@@ -77,7 +79,7 @@ static void show(const char *text)
     }
 }
 
-static void decimal(uint32_t number)
+static inline void decimal(uint32_t number)
 {
     char digits[10];
     unsigned length = 0;

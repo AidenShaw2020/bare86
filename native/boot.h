@@ -7,7 +7,7 @@
 #include <stdint.h>
 
 #define BARE_BOOT_MAGIC 0x36385242u
-#define BARE_BOOT_VERSION 20
+#define BARE_BOOT_VERSION 21
 #define BARE_MAX_RANGES 2048
 #define BARE_AP_PAGES 16
 #define BARE_DISK_OVERLAY_SPANS 24
@@ -83,6 +83,8 @@ typedef struct {
     BareSpan wake_page; /* Dedicated low-memory firmware wake entry page. */
     uint32_t display_i945_gtt; /* Mapped Mobile 945 translation-table BAR, or zero. */
     uint32_t display_ddi_ggtt; /* Mapped Skylake aperture translation entries, or zero. */
+    uint32_t volume_id;
+    bool local_disk, setup_test, setup_ftp;
 } BareBoot;
 
 _Static_assert(offsetof(BareBoot, ranges) == 168, "boot info layout");

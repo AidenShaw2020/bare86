@@ -5,7 +5,6 @@
 #include <string.h>
 
 enum {
-    RTL8125_MMIO_BYTES = 16u * 1024u,
     REG_MAC0           = 0x0000u,
     REG_MAC4           = 0x0004u,
     REG_TNPDS_LO       = 0x0020u,
@@ -171,9 +170,16 @@ static int rtl8125_poll(void *opaque, uint8_t *frame, int cap_in)
     return (int)out;
 }
 
+uintptr_t bare_rtl8125_base(BarePci pci, bool high_mmio)
+{
+    if (!is_rtl8125_id(bare_pci_read(pci, 0)))
+        return 0;
+    return bare_pci_mmio(pci, 0x18, BARE_RTL8125_MMIO_BYTES, high_mmio);
+}
+
 static bool rtl8125_mapping_valid(BarePci pci)
 {
-    return bare_pci_mmio(pci, 0x18, RTL8125_MMIO_BYTES, saved_high_mmio) == mmio_base;
+    return bare_rtl8125_base(pci, saved_high_mmio) == mmio_base;
 }
 
 static bool rtl8125_sleep_drain(void) { w32(REG_RXCONFIG, 0u); return true; }
@@ -188,8 +194,7 @@ static const BareEthernetSleepOps rtl8125_sleep_ops = {
 
 bool bare_rtl8125_attach(BarePci pci, NE2000State *card, bool high_mmio)
 {
-    if (!is_rtl8125_id(bare_pci_read(pci, 0))) return false;
-    uintptr_t base = bare_pci_mmio(pci, 0x18, RTL8125_MMIO_BYTES, high_mmio);
+    uintptr_t base = bare_rtl8125_base(pci, high_mmio);
     if (!base) return false;
     uint8_t mac[6];
     if (!rtl8125_init_hw(pci, base, mac, NULL)) return false;

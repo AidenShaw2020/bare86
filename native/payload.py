@@ -18,6 +18,8 @@ WGPU_WORKSPACE_SIZES = (1, 32, 64, 128)
 LARGE_DISK_OVERLAY_FLAG = 16777216
 DISK_OVERLAY_SIZES = (64, 128)
 DISK_OVERLAY_SHIFT = 16
+LOCAL_DISK = 1 << 14
+SETUP_TEST = 1 << 13
 PERSISTENT_DISK = 1 << 15
 USB_OPTICAL = 1 << 31
 USB_FLOPPY = 1 << 30
@@ -27,7 +29,7 @@ EXTERNAL_DISKS_MASK = 1 | 64 | 128 | 512
 
 
 def payload_memory(flags, memory):
-    guest_mib = memory & (PERSISTENT_DISK - 1)
+    guest_mib = memory & (SETUP_TEST - 1)
     overlay_mib = (memory & ~(USB_OPTICAL | USB_FLOPPY | FDC_FLOPPY | FDC_WRITE)) >> DISK_OVERLAY_SHIFT
     if memory & USB_OPTICAL and flags & 2:
         raise ValueError("--usb-cd requires the optical slot")
@@ -57,6 +59,9 @@ def main():
     source.add_argument("--disk", type=Path, help="Guest floppy or raw hard disk image")
     source.add_argument("--floppy", type=Path, help="Explicit inline guest floppy image")
     source.add_argument("--hdd", type=Path, help="Explicit inline raw hard disk image")
+    source.add_argument("--single-disk", action="store_true",
+                        help="Use the private guest partition created by the installer")
+    parser.add_argument("--setup-test", action="store_true", help=argparse.SUPPRESS)
     source.add_argument("--ide-companions", action="store_true",
                         help="Read guest media from primary slave and secondary master")
     source.add_argument("--ahci-companion", action="store_true", help="Use a SATA disk on a dedicated AHCI controller")
@@ -73,7 +78,7 @@ def main():
                             help="Persist writes on a prepared primary-slave IDE image")
     optical = parser.add_mutually_exclusive_group()
     optical.add_argument("--atapi-cd", action="store_true",
-                         help="Read an optical disc from the secondary slave")
+                         help="Read a supported secondary IDE or AHCI optical disc")
     optical.add_argument("--usb-cd", action="store_true",
                          help="Expose a read-only USB Bulk-Only optical drive as guest ATAPI")
     removable = parser.add_mutually_exclusive_group()
@@ -200,6 +205,14 @@ def main():
         flags |= 131072
 
     memory = args.ram_mib | ((args.disk_overlay_mib or 0) << DISK_OVERLAY_SHIFT)
+    if args.single_disk:
+        if args.persistent_disk or args.persistent_ide or args.disk_overlay_mib or args.large_disk_overlay:
+            parser.error("single-disk storage already persists writes")
+        memory |= LOCAL_DISK
+    if args.setup_test:
+        if not args.floppy or len(disk) != 1440 * 1024 or memory != 32 or flags != 0x40001538:
+            parser.error("invalid setup test profile")
+        memory |= SETUP_TEST
     if args.persistent_ide and not args.ide_companions:
         parser.error("--persistent-ide requires --ide-companions")
     if args.persistent_disk and not flags & (64 | 128 | 512):

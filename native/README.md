@@ -74,6 +74,8 @@ Run these commands from the Bare86 checkout in Git Bash. Set `LLVM` to the direc
 
 ```sh
 git clone --branch 7.0.0 --depth 1 https://github.com/uACPI/uACPI.git work/uacpi-7.0.0
+git clone --branch STABLE-2_2_1_RELEASE --depth 1 https://github.com/lwip-tcpip/lwip.git work/lwip-2.2.1
+git clone --branch 2022.10.3 --depth 1 https://github.com/tuxera/ntfs-3g.git work/ntfs-3g
 ./native/build.sh all
 ```
 
@@ -96,9 +98,100 @@ Use `--fdc-floppy` to mount drive 0 on the host's internal PC floppy controller 
 
 Use `--usb-floppy` for a removable USB diskette using UFI or transparent SCSI over Bulk-Only Transport. xHCI, OHCI, UHCI and high-speed EHCI also support UFI over Control/Bulk/Interrupt. The floppy must have 512-byte sectors and a recognized image geometry. Common sizes include 160, 180, 320, 360, 640, 720, 1200, 1440 and 2880 KiB. Linear extended formats already supported by the guest floppy controller, including DMF and 82-track 1722 KiB, are also accepted. Bare86 mounts it as guest A: and keeps guest writes in a RAM snapshot until eject. Use an explicit `--hdd` for a separate inline hard disk.
 
-Win+F12 opens the Disk Manager to resume the guest, insert and eject configured floppy and optical media, or restart once with a floppy, hard disk or CD-ROM first in the guest BIOS boot order. Eject and insert in Disk Manager when replacing an optical disc so the guest sees its new capacity and media-change status.
+Win+F12 opens Disk Manager. On installed systems the guest system disk
+ATA0-0 stays hidden. FDD-0 and FDD-1 are A and B. ATA0-1, ATA1-0 and
+ATA1-1 accept an optical drive or a hard disk image. Press Enter to select
+a source or eject an inserted medium. If a drive is busy, resume the guest
+to let it complete the transfer before reopening the menu and ejecting.
+The manager supports one physical
+floppy and one physical optical drive at a time, internal or USB.
 
-Win+F11 opens Settings. Use Tab to switch between sound and input, and the arrow keys to select and adjust a setting. Settings controls guest sound devices, master and per-source volume, pointer speed and vertical inversion. Both menus pause the guest while open.
+For **Image on USB flash drive**, use FAT16/FAT32 with 512-byte logical
+sectors. Connect it before boot. The browser lists up to 256 matching
+entries per directory. Standard IMG, IMA and FLP diskettes are copied to
+RAM independently. Ejecting discards changes. ISO, raw HDD/IMG/RAW and fixed
+VHD images stream from the stick read-only. Files must be smaller than 4 GiB.
+Keep the stick connected while any streamed image is in use. Use **Reset
+guest** for a newly attached ATA disk or select **Restart once from floppy A:**
+or **Restart once from CD-ROM**. Companion profiles retain their configured
+media sources.
+
+Win+F11 opens Settings. Tab changes page, arrows adjust values, Enter saves
+and Esc closes. Installed systems have CPU, GPU, SOUND, INPUT and POWER tabs.
+CPU speed limits interpreted execution approximately. Framebuffer picture
+options are 4:3, fill and native pixels. The headphones slider attenuates
+HDA headphone pins. POWER controls restart after guest shutdown and lid sleep
+where host S3 is available. Model-specific firmware options such as AC loss
+recovery and display routing are unavailable. Legacy companion profiles
+retain Sound, Input and GPU. RAM, VGA, Voodoo2 and Windows 3D choices depend
+on the selected CPU and payload. Restart Bare86 for boot-time changes.
+The single-disk profile stores two
+alternating CRC-checked settings records at offsets 4096 and 8192 in the
+reserved 1 MiB header of the validated Bare86 partition. It does not need
+a separate settings disk. Both hotkeys pause the guest and can switch
+directly between panels.
+
+### FTP before guest boot
+
+Choose **FTP server** in Setup or press **X** during the installed startup
+prompt. Press Enter at the prompt to skip the countdown. Both paths use
+the same standalone driver stack. The guest stays stopped. Type a temporary
+password of 12 to 32 lowercase letters or digits using the US keyboard layout.
+Select **Start FTP**. Use passive FTP, the displayed DHCP IPv4 address, port 21,
+and username **bare86**. This is unencrypted FTP. Use an isolated, trusted LAN and
+a unique temporary password. No credentials are stored on disk. Stop FTP
+before restarting. Esc opens the restart confirmation.
+
+Each installed disk must have a valid partition table and matching Bare86
+volume header. The server scans up to eight IDE, eight AHCI and eight NVMe
+devices. Additional disks have a -DiskN suffix. A single client can access
+the following folders.
+
+- **Bare86** contains the installed boot files. Read access is automatic.
+  To permit changes, enable **Write to Bare86** and confirm with Y before
+  starting FTP. The permission covers every listed system partition and
+  expires on stop. Editing boot files can prevent startup.
+- **Guest1** through **Guest4** expose recognized guest primary FAT or NTFS
+  partitions, including writes without a separate toggle. Unpartitioned
+  FAT and NTFS volumes are also recognized. NTFS writes require a clean,
+  non-hibernated volume accepted by NTFS-3G. The server never requests
+  journal recovery. Extended partitions, encrypted files and reparse points
+  are unsupported. An unformatted guest disk has no folder yet.
+
+The installer USB, outer partition tables, private settings and BIOS update
+slots are outside these shares. No FTP listener runs during normal boot.
+
+To test FTP in QEMU, provide a fresh installation from
+`native/tests/check_install.py` and two empty filesystem images (32 MiB FAT16
+and 48 MiB NTFS). The test writes to a copy, uses a temporary password and
+binds the forwarded ports to loopback. Run one FTP test at a time.
+
+```sh
+python native/tests/check_ftp.py uefi64 work/nvme/target.img work/test.fat work/test.ntfs work/ftp-boot
+python native/tests/check_ftp.py bios work/sata/target.img work/test.fat work/test.ntfs work/ftp-setup --setup work/bare86-installer-universal.img --multi --system-write
+```
+
+Use a 4Kn NVMe installation for uefi64 and 512-byte SATA for uefi32 or BIOS.
+The first command checks the default write protection of the system partition.
+The second checks explicit write approval and discovery of two installations.
+Both check file contents, subdirectories and removal on FAT and NTFS.
+
+### Startup diagnostics
+
+The startup panel below the logo identifies the active initialization step.
+A red panel reports a stopped startup. Record the step and error before
+restarting. OSD is available once the virtual PC and host input are running.
+
+When an installed disk cannot be opened, the panel reports the furthest
+storage check reached. An AHCI message includes the port number and the
+controller register address. A boot ID or partition layout mismatch means
+the host read sector zero and rejected the disk. Check the boot source
+and disconnect other disks before retrying. Do not format to diagnose it.
+
+The AHCI driver preserves the 1 KiB alignment of PCI BAR5 on older
+controllers and bounds the port bitmap to the register window. The host
+regression test `native/tests/test_ahci_window.c` uses simulated PCI
+configuration reads and can run without access to physical hardware.
 
 Pass `--large-disk-overlay` to reserve 32 MiB for changes to external guest
 disks. Use `--disk-overlay-mib 64` or `--disk-overlay-mib 128` for installations
@@ -446,7 +539,29 @@ remain unqualified.
 
 ## Installation from BIOS or UEFI
 
-Build both targets and generate installer media with the guest payload to install.
+Build both targets and choose a storage profile. For a single system disk,
+build a payload with a persistent guest partition and an ATAPI CD drive.
+
+```sh
+python native/payload.py work/local.pak --single-disk --atapi-cd --ram-mib 128
+python native/install-image.py work/local-installer.img --payload work/local.pak --installer
+```
+
+The installer creates the Bare86 boot area and ESP, then an MBR type 0xDA
+partition with 1 MiB reserved for its own metadata. The guest sees only its
+512-byte sectors after this header. Bare86 reserves a further 128 MiB plus
+one sector outside the partitions for BIOS updates. The target needs at least
+the boot layout size plus 145 MiB and one sector, up to 2 TiB. Use a disk on
+a supported IDE, AHCI or NVMe controller. Firmware detection alone does not
+guarantee a native driver can access the controller. Boot requires a matching
+disk signature, geometry and volume header.
+
+**Back up the disk before formatting.** A new guest needs its own OS. Boot
+from a supported bootable guest CD after removing the installer. Formatting
+does not migrate the old OS. This quick format clears the guest boot area
+and end of the guest disk. Old contents elsewhere may remain readable.
+Guest writes are persistent. A separate companion drive is optional in
+other profiles. To build media with an existing payload, run the following.
 
 ```sh
 python native/install-image.py work/bare86-installer.img --payload efi/build/native-laptop/dos.pak --installer
@@ -466,28 +581,91 @@ Use the same image to check a 4Kn installation in QEMU.
 python native/tests/check_install.py uefi x64 work/bare86-installer.img work/test-4kn-install --controller nvme --sector-size 4096
 ```
 
-In QEMU, use a separate disposable target image. Select the listed BIOS drive
-or UEFI device path and press Y to confirm. A new installation needs a writable
-whole disk with enough space, a zeroed installation region and a zeroed last
-sector. The installer writes an unbootable progress marker first, checks the
-image checksum and reads back each write before publishing the MBR. The UEFI
-path flushes the marker, the staged image and the published MBR. BIOS uses EDD
-readback. Disconnect the installer image and boot the installed disk.
+Setup draws the startup artwork and a progress strip in BIOS VGA mode 10h
+or the active UEFI framebuffer. UEFI can use the firmware console when no
+compatible framebuffer is available. The menu reads disk metadata and skips
+the initial full-image checksum pass. Check your download before using it.
+Corruption in the image body can now be detected **after** writes have begun.
 
-If writing stops after the marker was verified, boot the same installer again
-and select the entry marked **resume**. The marker must match the validated
-bundle and target geometry. The installer checks the entire region, skips
-chunks that already match, and rejects sectors containing data outside the
-bundle. The test option `--case resume` injects a QEMU write error and verifies
-a successful retry and cold boot.
+Select **Install Bare86** with the arrow keys and **Enter**. Choose a disk. Check its firmware
+identifier, capacity and sector size before confirming. The source disk is
+excluded. Disconnect unrelated storage before installation.
+
+- **Blank** means the initial metadata samples were empty. Setup checks the
+  firmware region and guest boot and end areas before writing. This is not a scan of all guest sectors.
+- **Contains data** opens a confirmation with **Cancel** selected.
+  Choosing **Format and install** and pressing **Enter** replaces the disk layout and writes a freshly formatted
+  Bare86 filesystem. Back up the entire disk first. This removes access to all
+  existing partitions including any installed operating system. It does not
+  import that system as a guest or securely erase all remaining sectors.
+  **Esc** cancels before the final confirmation. Once writing starts, keep power on.
+- **Interrupted** can resume from the same package if the marker matches
+  the disk geometry and all written blocks match the bundle or are zero.
+  If a format was interrupted with old data still present, a normal resume
+  can fail. The old filesystem cannot be recovered by this option.
+- **Update or restore** appears only when Setup detects an installation for the
+  current boot mode. Choose the update target again. The BIOS and UEFI
+  updaters operate separately. Neither converts another operating system to Bare86.
+
+Setup checks writes by reading them back and computes a checksum during the copy.
+It publishes the boot sector only after the checksum matches. UEFI also flushes
+the marker, staged image and final boot sector. Disconnect the installer and boot
+the installed disk with **Restart computer**. A companion payload still requires its separate guest drive.
+
+### Hardware test
+
+Choose **Hardware test** even if there is no eligible installation target.
+On the host screen, use the arrows and Enter to run a CPU CRC32 check, a
+16 KiB scratch RAM test, read the first, middle and last sectors of eligible
+disks, or list PCI controllers. These checks do not install anything.
+
+**Virtual PC tests** launches a temporary 32 MiB guest. No existing guest or
+installation target is attached. Use the arrows and Enter to choose one test,
+run all or restart. Space or Esc skips a running check. Select Yes, No or Skip
+when asked about the picture or sound. Choose **Restart** and press Enter to confirm a restart.
+Remove the installer first to return to the normal boot disk.
+
+| Test | What to check |
+| --- | --- |
+| VGA graphics | Color bars, gray ramp, checkerboard and pixel readback |
+| Voodoo2 | RGB565 triangle and background readback, followed by a CPU-projected rotating cube |
+| Sound Blaster | A synthesized launch effect via guest SB16 PCM |
+| AdLib | A short original two-channel FM tune |
+| Keyboard | Press A, B, C and Enter in order |
+| Mouse | Move the pointer and click the left button |
+| CPU speed | Integer loop iterations per guest second, measured with the guest PIT |
+| Guest RAM | Two patterns over 30 MiB, excluding the lowest and highest MiB |
+| IDE disk | Write and read back 16 KiB on a temporary 2 MiB RAM disk |
+| Ethernet | NE2000 packet RAM readback and host driver attachment, with no wire or link test |
+
+A successful graphics test can use software rendering. It does not certify
+physical GPU acceleration. Keyboard and mouse input can arrive through USB
+or PS/2. Test the desired device directly. No network traffic is generated.
+
+Run these checks against disposable QEMU disks in new output directories.
+
+```sh
+python native/tests/check_setup.py bios work/bare86-installer.img work/qa-bios --source xhci
+python native/tests/check_setup.py uefi64 work/bare86-installer.img work/qa-uefi
+python native/tests/check_install.py bios ia32 work/bare86-installer.img work/qa-format --case format
+python native/tests/check_install.py bios ia32 work/bare86-installer.img work/qa-cancel --case format-cancel --usb-source ehci
+```
 
 The QEMU installer check accepts `--controller nvme` with either UEFI
 architecture. It tests the install and boots the target with fresh UEFI
 variables and the installer media disconnected.
 
+To check the installed settings area, use a fresh, empty single-disk
+installation with the 128 MiB profile. The test only writes a disposable
+overlay. Choose bios for IDE, uefi32 for AHCI or uefi64 for 4Kn NVMe.
+
+```sh
+python native/tests/check_installed_osd.py bios work/qa-install/target.img work/qa-settings
+```
+
 ### Update an existing UEFI installation
 
-Build both architectures and generate a separate upgrade image.
+Choose **Update or restore** in the universal UEFI installer or create dedicated update media.
 
 ```sh
 python native/install-image.py work/bare86-upgrade.img --upgrade
@@ -502,30 +680,29 @@ the entry marked **resume**. A matching journal permits it to finish the
 rename.
 
 To restore the previous pair, boot the same upgrade image and choose the
-Bare86 partition marked **rollback available**. Press **R**, then **Y**.
+Bare86 partition marked **rollback available**. Choose **Restore** and confirm with **Restore**.
 The installer verifies and stages both archived files before restoring them.
 It preserves the installed guest payload and archives the pair it replaces.
 If rollback is interrupted, start the same upgrade image, select **resume**
-and press **R**, then **Y** to finish the rollback. You can apply the update
-again with **Y** once rollback is complete.
+and confirm **Restore** to finish the rollback. You can apply the update
+again with **Update** once rollback is complete.
 
 ### Update an existing BIOS installation
 
-Build both architectures and create a separate BIOS update image.
+Choose **Update or restore** in the universal BIOS installer or create dedicated update media.
 
 ```sh
 python native/install-image.py work/bare86-bios-upgrade.img --bios-upgrade
 ```
 
-Boot the update media in BIOS mode. Select the Bare86 target disk, press **U**
-to stage both runtimes supported by that installation, then press **Y** to
-confirm. The updater requires a 512-byte EDD target and free unpartitioned
+Boot the update media in BIOS mode. Select the Bare86 target disk, choose **Update**
+to stage both runtimes supported by that installation and confirm **Update**. The updater requires a 512-byte EDD target and free unpartitioned
 space after its last partition. It preserves the original guest payload and
 changes the boot sector only after verifying the complete staged slot.
 
-If staging is interrupted, boot the same update media and confirm **U** again
+If staging is interrupted, boot the same update media and confirm **Update** again
 to resume. The original boot remains active until the new slot is published.
-Choose **R** and confirm **Y** to restore the previous verified bootstrap.
+Choose **Restore** and confirm **Restore** to restore the previous verified bootstrap.
 Remove the update media before rebooting into Bare86.
 
 ### Update an offline BIOS disk image

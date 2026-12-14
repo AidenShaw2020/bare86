@@ -7,7 +7,50 @@
 #define BARE_NVME_BYTES 8192u
 #define BARE_GUEST_DISK_MAX (UINT64_C(2) << 40) /* 2^32 guest sectors */
 
-uintptr_t bare_ahci_base(BarePci device);
+/* Older controllers such as ICH7-M expose
+ * only 1 KiB and may share a 4 KiB page with unrelated PCI functions.
+ * Keep the original register address, including bits 10 and 11. */
+static inline uintptr_t bare_ahci_base(BarePci device)
+{
+    if (((bare_pci_read(device, 8) >> 8) & 0xffffffu) != 0x010601u)
+        return 0;
+    return bare_pci_mmio32(device, 0x24, 1024);
+}
+
+static inline unsigned bare_ahci_window(BarePci device, uintptr_t base)
+{
+    if ((base & 1023u) || !base)
+        return 0;
+    if ((base & 1024u) || bare_pci_read(device, 0) == 0x27c58086u)
+        return 1024;
+    if (base & 2048u)
+        return 2048;
+    return (base & 4096u) ? BARE_AHCI_BYTES : 8192u;
+}
+
+/* PI can be sparse. Port n occupies 128 bytes at 0x100 + n * 0x80. */
+static inline uint32_t bare_ahci_ports(BarePci device, uintptr_t base, uint32_t pi)
+{
+    unsigned bytes = bare_ahci_window(device, base);
+    if (!bytes)
+        return 0;
+    /* Preserve the full port bitmap on controllers with a large BAR. */
+    if (bytes >= 256 + 128 * 32)
+        return pi;
+    unsigned count = (bytes - 256) / 128;
+    return pi & ((UINT32_C(1) << count) - 1);
+}
+
+enum BareDiskProgress {
+    BARE_NO_CONTROLLER, BARE_CONTROLLER, BARE_NO_PORT, BARE_LINK, BARE_IDENTIFY,
+    BARE_SECTOR, BARE_OTHER_ID, BARE_LAYOUT
+};
+void bare_disk_progress(enum BareDiskProgress step, const char *bus, unsigned port,
+                        uint32_t address, uint32_t detail);
+bool bare_disk_check(const uint8_t *mbr, unsigned bytes, uint64_t last, uint32_t id,
+                     const char *bus, unsigned port, uint32_t address);
+void bare_ahci_local(uint32_t id);
+void bare_nvme_local(uint32_t id);
 void bare_ahci_scan(unsigned guest_drives, bool want_settings);
 uint32_t bare_ahci_optical_open(void);
 bool bare_ahci_optical_read(uint32_t lba, uint8_t *output);

@@ -4,6 +4,10 @@
 
 #include "boot.h"
 
+void bare_splash(const BareFramebuffer *fb);
+void bare_start_step(const char *step);
+void bare_start_error(const char *reason, const char *hint);
+
 static inline unsigned bare_pixel_bytes(uint32_t format)
 {
     switch (format) {

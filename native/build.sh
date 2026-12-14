@@ -14,6 +14,18 @@ if [ "$(git -C "$uacpi_dir" rev-parse HEAD 2>/dev/null)" != 686a9a52d9ad72690406
     echo "Use a clean checkout of uACPI 7.0.0 in work/uacpi-7.0.0 or set BARE86_UACPI_DIR" >&2
     exit 2
 fi
+ntfs=${BARE86_NTFS_DIR:-work/ntfs-3g}
+if [ "$(git -C "$ntfs" rev-parse HEAD 2>/dev/null)" != 78414d93613532fd82f3a82aba5d4a1c32898781 ] ||
+    [ -n "$(git -C "$ntfs" status --porcelain -- include libntfs-3g)" ]; then
+    echo "Use a clean checkout of NTFS-3G 2022.10.3 in work/ntfs-3g or set BARE86_NTFS_DIR" >&2
+    exit 2
+fi
+lwip=${BARE86_LWIP_DIR:-work/lwip-2.2.1}
+if [ "$(git -C "$lwip" rev-parse HEAD 2>/dev/null)" != 77dcd25a72509eb83f72b033d219b1d40cd8eb95 ] ||
+    [ -n "$(git -C "$lwip" status --porcelain -- src)" ]; then
+    echo "Use a clean checkout of lwIP 2.2.1 in work/lwip-2.2.1 or set BARE86_LWIP_DIR" >&2
+    exit 2
+fi
 case "${1:-x64}" in
     x64)
         arch=x64
@@ -41,10 +53,10 @@ flags="$arch_flags -std=gnu11 -O2 -ffreestanding -nostdlibinc
        -DBPP=32 -DNATIVE_JIT=0 -DBLOCK_JIT=0 -DTRACE_PORTS=0
        -DSOUND_FREQUENCY=48000 -DCIRCLE_PC_NO_UART=1 -DVOODOO_PORT_NO_JIT=1"
 
-flags="$flags -DBARE86_LAPTOP_ACPI=1"
+flags="$flags -DBARE86_LAPTOP_ACPI=1 -DFF_MAX_SS=4096"
 
 stamp="$objdir/headers"
-if [ ! -f "$stamp" ] || [ -n "$(find native pc efi/include efi/libc efi/platform \
+if [ ! -f "$stamp" ] || [ -n "$(find native pc efi/include efi/libc efi/platform efi/fatfs \
     \( -name '*.h' -o -name '*.inl' -o -name '*.rgb' -o -name '*.fw' \) -newer "$stamp" -print -quit)" ]; then
     touch "$stamp"
 fi
@@ -69,6 +81,40 @@ for source in native/arith.c native/runtime.c native/host_clock.c native/upgrade
               native/ap.S native/enter.S native/suspend_entry.S efi/platform/audio.c; do
     compile "$source" "-Wall -Wextra -Werror"
 done
+compile efi/fatfs/ff.c "-include efi/fatfs/rename.h -w"
+compile efi/fatfs/ffunicode.c "-include efi/fatfs/rename.h -w"
+for source in core/init core/def core/inet_chksum core/ip core/mem core/memp core/netif core/pbuf \
+    core/stats core/sys core/tcp core/tcp_in core/tcp_out core/timeouts core/udp core/ipv4/dhcp \
+    core/ipv4/acd core/ipv4/etharp core/ipv4/icmp core/ipv4/ip4 core/ipv4/ip4_addr core/ipv4/ip4_frag netif/ethernet; do
+    obj="$objdir/lwip-${source##*/}.obj"
+    if [ ! -f "$obj" ] || [ "$stamp" -nt "$obj" ] || [ "$lwip/src/$source.c" -nt "$obj" ]; then
+        "$LLVM/clang" $flags -Inative/ftp -I"$lwip/src/include" -c "$lwip/src/$source.c" -o "$obj"
+    fi
+    objects="$objects $obj"
+done
+ntflags="-Inative/ftp/nt -I$ntfs/include/ntfs-3g -I$ntfs/include -DHAVE_CONFIG_H -include native/ftp/nt/config.h"
+# NTFS-3G uses packed enums in disk structures. The MSVC target widens
+# them to int, so use Clang's GNU Windows layout for these objects only.
+ntarch=
+if [ "$arch" = x64 ]; then
+    ntarch=--target=x86_64-w64-windows-gnu
+fi
+for unit in acls attrib attrlist bitmap bootsect cache collate compress device dir index inode \
+    lcnalloc logfile mft misc mst object_id ea reparse runlist security unistr volume; do
+    obj="$objdir/ntfs-$unit.obj"
+    if [ ! -f "$obj" ] || [ "$stamp" -nt "$obj" ] || [ "$ntfs/libntfs-3g/$unit.c" -nt "$obj" ] ||
+        [ native/build.sh -nt "$obj" ] || [ native/ftp/nt/config.h -nt "$obj" ]; then
+        "$LLVM/clang" $ntflags $flags $ntarch -w -c "$ntfs/libntfs-3g/$unit.c" -o "$obj"
+    fi
+    objects="$objects $obj"
+done
+"$LLVM/clang" $ntflags $flags $ntarch -Wall -Wextra -Werror -Wno-unused-parameter -c native/ftp/nt/files.c -o "$objdir/nt-files.obj"
+objects="$objects $objdir/nt-files.obj"
+compile native/ftp/transport.c "-Wall -Wextra -Werror -Inative/ftp -I$lwip/src/include"
+compile native/ftp/volumes.c "-Wall -Wextra -Werror"
+compile native/ftp/panel.c "-Wall -Wextra -Werror"
+compile efi/platform/extras_ftp.c "-Wall -Wextra -Werror"
+compile native/usb_images.c "-Wall -Wextra -Werror"
 compile efi/platform/gpu3d.c "-Wall -Wextra -Werror"
 compile efi/platform/gpu3d_v2.c "-Wall -Wextra -Werror"
 for source in efi/libc/*.c efi/platform/gen8_asm.c pc/*.c pc/nuked/*.c pc/voodoo/86box/*.c; do
@@ -108,6 +154,9 @@ compile native/uefi.c "-Wall -Wextra -Werror"
     -out:"$out/boot$arch.efi" $objects
 
 objects=$common_objects
+"$LLVM/clang" $flags -Wall -Wextra -Werror -DBARE86_DIAGNOSTICS -Defi_main=setup_diagnostics \
+    -c native/uefi.c -o "$objdir/setup-diag.obj"
+objects="$objects $objdir/setup-diag.obj"
 compile native/installer.c "-Wall -Wextra -Werror"
 compile native/install-copy.c "-Wall -Wextra -Werror"
 compile native/install-upgrade.c "-Wall -Wextra -Werror"
@@ -133,7 +182,7 @@ if [ "$arch" = ia32 ]; then
     "$LLVM/clang" --target=i386-unknown-none-elf -DBIOS_SLOT_BOOT -c native/bios-mbr.S -o "$objdir/bios-slot-mbr.obj"
     "$LLVM/ld.lld" -m elf_i386 --image-base=0 -Ttext=0x7c00 --oformat=binary \
         "$objdir/bios-slot-mbr.obj" -o "$out/bios-slot-mbr.bin"
-    bios_install_flags="--target=i386-unknown-none-elf -m16 -march=i386 -Oz
+    bios_install_flags="--target=i386-unknown-none-elf -m16 -march=i386 -Oz -ffunction-sections -fdata-sections
         -Wall -Wextra -Werror -ffreestanding -fno-builtin -fno-pic -fno-pie
         -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables"
     for source in bios-install install-copy; do
@@ -141,13 +190,12 @@ if [ "$arch" = ia32 ]; then
     done
     "$LLVM/clang" --target=i386-unknown-none-elf -c native/bios-install-entry.S \
         -o "$objdir/legacy-install-entry.obj"
-    "$LLVM/ld.lld" -m elf_i386 -T native/bios-install.ld --oformat=binary \
+    "$LLVM/ld.lld" -m elf_i386 -T native/bios-install.ld --gc-sections --defsym=bios_stage_limit=0xc000 --oformat=binary \
         "$objdir/legacy-install-entry.obj" "$objdir/legacy-bios-install.obj" \
         "$objdir/legacy-install-copy.obj" -o "$out/bios-install.bin"
-    for source in bios-firmware-upgrade upgrade-hash; do
-        "$LLVM/clang" $bios_install_flags -c "native/$source.c" -o "$objdir/legacy-$source.obj"
-    done
-    "$LLVM/ld.lld" -m elf_i386 -T native/bios-install.ld --defsym=bios_stage_limit=0xc000 --oformat=binary \
+    "$LLVM/clang" $bios_install_flags -c native/bios-firmware-upgrade.c -o "$objdir/legacy-bios-firmware-upgrade.obj"
+    "$LLVM/clang" $bios_install_flags -O2 -c native/upgrade-hash.c -o "$objdir/legacy-upgrade-hash.obj"
+    "$LLVM/ld.lld" -m elf_i386 -T native/bios-install.ld --gc-sections --defsym=bios_stage_limit=0xc000 --oformat=binary \
         "$objdir/legacy-install-entry.obj" "$objdir/legacy-bios-firmware-upgrade.obj" \
         "$objdir/legacy-install-copy.obj" "$objdir/legacy-upgrade-hash.obj" -o "$out/bios-firmware-upgrade.bin"
     "$LLVM/clang" --target=i386-unknown-none-elf -DBIOS_LOAD_SECTORS=BIOS_UPDATER_SECTORS \

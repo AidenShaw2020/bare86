@@ -390,6 +390,18 @@ uint32_t get_uticks();
 #define NE2000_POLL_GAP_MAX  8000u
 static uint32_t ne2000_poll_at, ne2000_poll_gap;
 
+const NE2000Host *ne2000_boot_host(NE2000State *card, uint8_t mac[6])
+{
+    if (!card || !ne2000_host_attached()) return NULL;
+    memcpy(mac, card->macaddr, 6);
+    return &ne2000_host;
+}
+
+int ne2000_host_attached(void)
+{
+    return ne2000_host.send && ne2000_host.poll;
+}
+
 void ne2000_set_host(const NE2000Host *host)
 {
     if (host) ne2000_host = *host;

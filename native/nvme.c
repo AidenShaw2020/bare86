@@ -44,7 +44,13 @@ typedef struct {
     uint32_t id, block_bytes;
 } Namespace;
 
-enum { GUEST_DRIVES = 2 };
+#include "volume.h"
+#include "ftp/volumes.h"
+static uint32_t local_id;
+void bare_nvme_local(uint32_t id) { local_id = id; }
+
+static bool ftp_only;
+enum { GUEST_DRIVES = FTP_PORTS };
 /* Keep one controller per guest drive or settings disk and a reusable probe.
  * The controller's queues keep their original DMA addresses after selection. */
 static Controller controllers[GUEST_DRIVES + 2];
@@ -236,6 +242,13 @@ static bool scan_namespaces(unsigned guest_drives, bool want_settings)
                     continue;
                 }
             }
+            if (local_id) {
+                bare_disk_progress(BARE_SECTOR, "NVMe", nsid, 0, ns.block_bytes);
+                uint64_t last_block = (ns.bytes >> (ns.block_bytes == 512 ? 9 : 12)) - 1;
+                if (!namespace_io(2, nsid, 0, 1, 0, active->probe_data) ||
+                    !bare_disk_check(active->probe_data, ns.block_bytes, last_block, ftp_only ? volume_word(active->probe_data + 440) : local_id, "NVMe", nsid, 0))
+                    continue;
+            }
             if (guest_count < guest_drives) {
                 guest_disks[guest_count++] = ns;
                 if (guest_count == guest_drives && !want_settings)
@@ -397,9 +410,9 @@ bool bare_nvme_games_read(uint32_t lba, unsigned sectors, uint8_t *output)
 
 unsigned bare_nvme_block_bytes(void) { return guest_disks[0].block_bytes; }
 
-bool bare_nvme_write(uint32_t lba, const uint8_t *input)
+static bool write_disk(unsigned i, uint32_t lba, const uint8_t *input)
 {
-    const Namespace *disk = &guest_disks[0];
+    const Namespace *disk = &guest_disks[i];
     active = disk->controller;
     if (!input || !active || active->failed || disk->bytes <= disk->block_bytes ||
         (uint64_t)lba * 512 >= disk->bytes - disk->block_bytes)
@@ -411,8 +424,38 @@ bool bare_nvme_write(uint32_t lba, const uint8_t *input)
         return false;
     memcpy(data + (lba % sectors_per_block) * 512u, input, 512);
     /* Invalidate the read page even if the outcome of the write is uncertain. */
-    read_pages[0].blocks = 0;
+    read_pages[i].blocks = 0;
     return namespace_io(1, disk->id, block, 1, 1u << 30, data); /* FUA */
+}
+
+bool bare_nvme_write(uint32_t lba, const uint8_t *input)
+{
+    return write_disk(0, lba, input);
+}
+
+void bare_nvme_ftp_scan(bool high)
+{
+    ftp_only = true;
+    local_id = 1;
+    bare_nvme_scan(high, FTP_PORTS, false);
+}
+uint64_t bare_nvme_ftp_size(unsigned i, unsigned *bytes)
+{
+    if (!ftp_only || i >= guest_count) return 0;
+    *bytes = guest_disks[i].block_bytes;
+    return guest_disks[i].bytes;
+}
+bool bare_nvme_ftp_io(unsigned i, uint32_t lba, uint8_t *sector, bool write)
+{
+    if (!ftp_only || i >= guest_count) return false;
+    if (write) return write_disk(i, lba, sector);
+    const Namespace *ns = &guest_disks[i];
+    active = ns->controller;
+    unsigned factor = ns->block_bytes / 512;
+    if (!active || active->failed || (uint64_t)lba * 512 >= ns->bytes ||
+        !namespace_io(2, ns->id, lba / factor, 1, 0, active->probe_data)) return false;
+    memcpy(sector, active->probe_data + (lba % factor)*512, 512);
+    return true;
 }
 
 bool bare_nvme_settings_read(uint32_t lba, uint8_t *output)

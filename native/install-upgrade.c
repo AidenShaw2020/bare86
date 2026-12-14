@@ -338,7 +338,7 @@ static unsigned partition_prefix(const EFI_DEVICE_PATH *path)
 }
 
 EFI_STATUS bare_upgrade(EFI_SYSTEM_TABLE *system, EfiInstallFile *source,
-                        const EFI_DEVICE_PATH *source_path, const EFI_GUID *fs_guid)
+                        const EFI_DEVICE_PATH *source_path, const EFI_GUID *fs_guid, bool probe)
 {
     EFI_BOOT_SERVICES *bs = system->BootServices;
     unsigned source_prefix = partition_prefix(source_path);
@@ -346,11 +346,9 @@ EFI_STATUS bare_upgrade(EFI_SYSTEM_TABLE *system, EfiInstallFile *source,
     if (!source_prefix || EFI_ERROR(bs->AllocatePool(EfiLoaderData, CHUNK, &buffer)))
         return EFI_LOAD_ERROR;
     EFI_STATUS status = EFI_LOAD_ERROR;
+    if (!probe) update_screen("UEFI update", "Finding Bare86 installations...", 0);
     Fingerprint next[2];
-    for (unsigned i = 0; i < 2; ++i)
-        if (fingerprint(source, images[i].source, images[i].machine, buffer, &next[i]) != EFI_SUCCESS)
-            goto release;
-
+    bool package_ready = false;
     EFI_HANDLE *handles;
     size_t count;
     if (EFI_ERROR(bs->LocateHandleBuffer(ByProtocol, fs_guid, 0, &count, &handles)))
@@ -374,21 +372,32 @@ EFI_STATUS bare_upgrade(EFI_SYSTEM_TABLE *system, EfiInstallFile *source,
             !prefix || (prefix == source_prefix && !memcmp(path, source_path, prefix)) ||
             fs->open_volume(fs, &target.root) != EFI_SUCCESS)
             continue;
+        /* Do not scan the USB runtime files on a normal first install. */
+        if (!package_ready) {
+            if (!payload_present(target.root)) {
+                target.root->close(target.root);
+                continue;
+            }
+            for (unsigned j = 0; j < 2; ++j) {
+                if (fingerprint(source, images[j].source, images[j].machine, buffer, &next[j]) != EFI_SUCCESS) {
+                    target.root->close(target.root);
+                    bs->FreePool(handles);
+                    goto release;
+                }
+            }
+            package_ready = true;
+        }
         target.can_update = inspect(&target, next, false);
         const bool update_pending = target.can_update && target.pending;
         if (!update_pending)
             target.can_rollback = inspect(&target, next, true);
         if (target.can_update || target.can_rollback) {
             targets[found++] = target;
-            CHAR16 label[] = L"1. ";
-            label[0] += found - 1;
-            install_show(system, label);
-            CHAR16 *name = path_text ? path_text->path_text(path, false, false) : NULL;
-            install_show(system, name ? name : L"Bare86 EFI partition");
+            if (probe) break;
+            CHAR16 *name = path_text ? path_text->path_text(path, true, true) : NULL;
+            update_target(found, name, target.pending, target.can_rollback);
             if (name)
                 bs->FreePool(name);
-            install_show(system, target.pending ? L" (resume)\r\n" :
-                         target.can_rollback ? L" (rollback available)\r\n" : L"\r\n");
             if (target.pending)
                 bare_serial("Bare86 updater: resumable target\n");
         } else {
@@ -397,33 +406,27 @@ EFI_STATUS bare_upgrade(EFI_SYSTEM_TABLE *system, EfiInstallFile *source,
     }
     bs->FreePool(handles);
     status = EFI_NOT_FOUND;
+    if (probe) {
+        if (found) status = EFI_SUCCESS;
+        goto close_targets;
+    }
     if (!found) {
-        install_show(system, L"No matching Bare86 EFI partition found.\r\n");
+        update_screen("No matching Bare86 EFI partition", "Press a key to exit.", 0);
         bare_serial("Bare86 updater: no eligible target\n");
         goto release;
     }
-    install_show(system, L"Select the Bare86 partition. Escape cancels.\r\n");
     bare_serial("Bare86 updater: select target\n");
-    unsigned chosen = install_key(system);
-    if (chosen < '1' || chosen - '1' >= found)
-        goto canceled;
-    Upgrade *target = &targets[chosen - '1'];
-    if (target->can_update)
-        install_show(system, L"Press Y to update both UEFI boot files.\r\n");
-    if (target->can_rollback)
-        install_show(system, L"Press R to restore the previous UEFI boot files.\r\n");
-    bare_serial("Bare86 updater: confirm target\n");
-    uint16_t input = install_key(system);
-    const bool rollback = target->can_rollback && (input == 'r' || input == 'R');
-    if (rollback) {
-        install_show(system, L"Restore both UEFI boot files and keep the guest payload. Press Y to confirm.\r\n");
-        bare_serial("Bare86 updater: confirm rollback\n");
-        input = install_key(system);
-    }
-    if ((!rollback && !target->can_update) || (input != 'y' && input != 'Y'))
-        goto canceled;
-
+    unsigned chosen = update_select(found);
+    if (chosen == found) goto canceled;
+    Upgrade *target = &targets[chosen];
+    char title[] = "Bare86    /    EFI partition 1";
+    title[sizeof(title)-2] = (char)('1' + chosen);
+    bare_serial("Bare86 updater: select action\n");
+    unsigned action = update_confirm(chosen, target->can_update, target->can_rollback);
+    if (!action) goto canceled;
+    const bool rollback = action == 2;
     status = EFI_DEVICE_ERROR;
+    update_screen(title, "Checking and staging the EFI files...", 50);
     if (inspect(target, next, rollback)) {
         bool current = !rollback && !target->pending && equal(target->journal.previous[0], next[0]) &&
                        equal(target->journal.previous[1], next[1]);
@@ -432,24 +435,27 @@ EFI_STATUS bare_upgrade(EFI_SYSTEM_TABLE *system, EfiInstallFile *source,
                         publish(target, 0) && publish(target, 1) &&
                         remove_file(target, images[0].staged) && remove_file(target, images[1].staged) &&
                         remove_file(target, journal_name))) {
-            install_show(system, rollback ? L"Bare86 UEFI rollback verified.\r\n" :
-                         L"Bare86 UEFI update verified.\r\n");
+            update_screen(rollback ? "UEFI rollback verified" : "UEFI update verified",
+                          "Remove the USB drive before restarting.", 100);
             bare_serial(rollback ? "Bare86 updater: rollback verified\n" : "Bare86 updater: update verified\n");
             status = EFI_SUCCESS;
         }
     }
     if (status != EFI_SUCCESS) {
-        install_show(system, L"Operation stopped. Restart with the same upgrade media to resume.\r\n");
+        update_screen("Update stopped", "Restart with the same USB drive to resume. Press a key to exit.", 0);
         bare_serial("Bare86 updater: update failed\n");
     }
     goto close_targets;
 canceled:
+    update_screen("Update canceled", "Press a key to exit.", 0);
     status = EFI_SUCCESS;
     bare_serial("Bare86 updater: canceled\n");
 close_targets:
     for (unsigned i = 0; i < found; ++i)
         targets[i].root->close(targets[i].root);
 release:
+    if (!probe && status == EFI_LOAD_ERROR)
+        update_screen("Update unavailable", "Check the USB drive. Press a key to exit.", 0);
     bs->FreePool(buffer);
     return status;
 }

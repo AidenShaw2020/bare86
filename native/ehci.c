@@ -8,7 +8,7 @@
 
 enum {
     USBCMD = 0, USBSTS = 4, USBINTR = 8, SEGMENT = 0x10,
-    PERIODIC = 0x14, ASYNC = 0x18, CONFIGFLAG = 0x40, PORTSC = 0x44,
+    PERIODIC = 0x14, ASYNC = 0x18, CONFIGFLAG = 0x40, PORTSC = BARE_EHCI_PORTSC,
     RUN = 1, RESET = 2, PERIODIC_ENABLE = 16, ASYNC_ENABLE = 32, HALTED = 1 << 12,
     PERIODIC_ACTIVE = 1 << 14, ASYNC_ACTIVE = 1 << 15,
     PORT_CONNECTED = 1, PORT_CONNECTION_CHANGED = 2, PORT_ENABLED = 4,
@@ -61,13 +61,6 @@ static struct {
 static uint32_t dma_addr(const volatile void *ptr)
 {
     return (uint32_t)(uintptr_t)ptr;
-}
-
-uintptr_t bare_ehci_base(BarePci device, bool high_mmio)
-{
-    if (((bare_pci_read(device, 8) >> 8) & 255) != 0x20)
-        return 0;
-    return bare_pci_mmio(device, 0x10, BARE_EHCI_BYTES, high_mmio);
 }
 
 static bool wait_bits(volatile uint32_t *reg, uint32_t mask, uint32_t value, unsigned timeout)
@@ -265,7 +258,7 @@ static bool start_controller(BarePci device, uintptr_t base)
     volatile uint32_t *cap = (void *)base;
     unsigned offset = cap[0] & 255, ports = cap[1] & 15;
     bool switch_power = (cap[1] & 16) != 0;
-    if (offset < 0x10 || (offset & 3) || !ports ||
+    if (!bare_ehci_layout(base, offset, ports) ||
         !take_ownership(device, (cap[2] >> 8) & 255))
         return false;
     op = (void *)(base + offset);

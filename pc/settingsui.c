@@ -69,14 +69,14 @@ typedef struct {
 } Row;
 
 static const int mouse_speed_options[] = { 25, 50, 75, 100, 125, 150, 200, 300, 400 };
-#if !defined(BARE86_BUILD)
 static const int cpu_options[] = {
     PC_CPU_386, PC_CPU_486, PC_CPU_PENTIUM, PC_CPU_PENTIUM_II, PC_CPU_PENTIUM_III
 };
+#if !defined(BARE86_BUILD)
 static const int power_restore_options[] = { POWER_RESTORE_OFF, POWER_RESTORE_ON, POWER_RESTORE_LAST };
 static const int power_button_options[] = { 0, 1 };
-static const int picture_options[] = { PICTURE_4_3, PICTURE_FILL, PICTURE_SHARP_2X };
 #endif
+static const int picture_options[] = { PICTURE_4_3, PICTURE_FILL, PICTURE_SHARP_2X };
 #if WYSE_BUILD
 bool wyse_display_switch(int output);
 static bool display_switch_failed;
@@ -90,8 +90,7 @@ static void display_output_preview(int output)
 static const int display_options[] = { DISPLAY_AUTO, DISPLAY_MONITOR_1, DISPLAY_MONITOR_2, DISPLAY_MIRROR };
 #endif
 
-static const Row rows[] = {
-#if !defined(BARE86_BUILD)
+static const Row templates[] = {
     { ROW_TAB,     "CPU",                  0, 0, 0, 0, EFFECT_NOW },
     /* Null options: the sizes depend on the processor, because it is the
      * board rather than the chip that limits them.  Fetched when the row is
@@ -120,6 +119,10 @@ static const Row rows[] = {
     { ROW_CHOICE,  "Voodoo2 memory",       config_get_voodoo2_mem, config_set_voodoo2_mem,
                                            0, 0, EFFECT_RESTART },
     { ROW_HEADING, "Windows 3D",            0, 0, 0, 0, EFFECT_NOW },
+#if defined(BARE86_BUILD)
+    { ROW_TOGGLE,  "Windows 3D accelerator", bare_3d_get, bare_3d_set, 0, 0, EFFECT_RESTART },
+    { ROW_CHOICE,  "Windows 3D memory", bare_3d_memory, bare_settings_wgpu_set, 0, 0, EFFECT_RESTART },
+#else
     { ROW_TOGGLE,  "Windows 3D accelerator", config_get_wgpu, config_set_wgpu,
                                            0, 0, EFFECT_RESTART },
     { ROW_CHOICE,  "Windows 3D memory", config_get_wgpu_mem, config_set_wgpu_mem,
@@ -128,9 +131,7 @@ static const Row rows[] = {
 
     { ROW_TAB,     "SOUND",                0, 0, 0, 0, EFFECT_NOW },
     { ROW_VOLUME,  "Volume",               config_get_volume, config_set_volume, 0, 0, EFFECT_NOW },
-#if !defined(BARE86_BUILD)
     { ROW_VOLUME,  "Headphones",           config_get_mix_headphones, config_set_mix_headphones, 0, 0, EFFECT_NOW },
-#endif
     { ROW_HEADING, "Devices",              0, 0, 0, 0, EFFECT_NOW },
     { ROW_TOGGLE,  "PC speaker",           config_get_pcspeaker, config_set_pcspeaker, 0, 0, EFFECT_DEVICE },
     { ROW_TOGGLE,  "AdLib",                config_get_adlib, config_set_adlib, 0, 0, EFFECT_DEVICE },
@@ -155,27 +156,56 @@ static const Row rows[] = {
 #endif
 
     { ROW_TAB,     "INPUT",                0, 0, 0, 0, EFFECT_NOW },
-#if !defined(BARE86_BUILD)
     { ROW_TOGGLE,  "Mouse",                config_get_mouse, config_set_mouse, 0, 0, EFFECT_DEVICE },
-#endif
     { ROW_CHOICE,  "Mouse speed",          config_get_mouse_speed, config_set_mouse_speed,
                                            mouse_speed_options, 9, EFFECT_NOW },
     { ROW_TOGGLE,  "Invert mouse Y",       config_get_mouse_invert_y, config_set_mouse_invert_y, 0, 0, EFFECT_NOW },
-#if !defined(BARE86_BUILD)
     { ROW_TOGGLE,  "Joystick",             config_get_joystick, config_set_joystick, 0, 0, EFFECT_DEVICE },
 
     { ROW_TAB,     "POWER",                0, 0, 0, 0, EFFECT_NOW },
+#if !defined(BARE86_BUILD)
     { ROW_CHOICE,  "When power returns",   config_get_power_restore, config_set_power_restore,
                                            power_restore_options, 3, EFFECT_NOW },
     { ROW_CHOICE,  "Power button",         config_get_power_button, config_set_power_button,
                                            power_button_options, 2, EFFECT_NOW },
 #else
-    { ROW_TAB,     "GPU",                  0, 0, 0, 0, EFFECT_NOW },
-    { ROW_CHOICE,  "Windows 3D workspace", bare_settings_wgpu_get, bare_settings_wgpu_set,
-                                           0, 0, EFFECT_RESTART },
+    { ROW_TOGGLE,  "Restart after guest shutdown", bare_restart_get, bare_restart_set, 0, 0, EFFECT_NOW },
+    { ROW_TOGGLE,  "Sleep when lid closes", bare_lid_get, bare_lid_set, 0, 0, EFFECT_NOW },
 #endif
 };
-#define ROW_COUNT ((int)(sizeof rows / sizeof rows[0]))
+#define ALL_ROWS ((int)(sizeof templates / sizeof templates[0]))
+#if defined(BARE86_BUILD)
+static Row rows[ALL_ROWS];
+static int row_count;
+static bool panel_changed;
+#define ROW_COUNT row_count
+/* Non-installed payloads keep the original SOUND / INPUT / GPU layout.
+ * They have no machine record and must not advertise machine settings. */
+static void prepare_pages(void)
+{
+    row_count = 0;
+    for (int i = 0; i < ALL_ROWS; ++i) {
+        const Row *r = templates + i;
+        if (!bare_settings_machine()) {
+            if (r->kind == ROW_TAB && !strcmp(r->label, "SOUND")) {
+                for (; i < ALL_ROWS && !(templates[i].kind == ROW_TAB &&
+                     !strcmp(templates[i].label, "POWER")); ++i) {
+                    const Row *a = templates + i;
+                    if (a->get != config_get_mouse && a->get != config_get_joystick &&
+                        a->get != config_get_mix_headphones) rows[row_count++] = *a;
+                }
+                rows[row_count++] = (Row){ ROW_TAB, "GPU", 0, 0, 0, 0, EFFECT_NOW };
+                rows[row_count++] = (Row){ ROW_CHOICE, "Windows 3D workspace", bare_settings_wgpu_get,
+                                           bare_settings_wgpu_set, 0, 0, EFFECT_RESTART };
+                return;
+            }
+        } else rows[row_count++] = *r;
+    }
+}
+#else
+#define rows templates
+#define ROW_COUNT ALL_ROWS
+#endif
 
 #define PANEL_X  13
 #define PANEL_Y  1
@@ -217,7 +247,14 @@ void settingsui_clear_restart(void) { restart_requested = false; }
 
 static void draw(void);
 
-void settingsui_init(void) { state = STATE_CLOSED; cursor = 1; scroll = 1; }
+void settingsui_init(void)
+{
+#if defined(BARE86_BUILD)
+    prepare_pages();
+#endif
+    state = STATE_CLOSED;
+    cursor = scroll = 1;
+}
 
 bool settingsui_is_open(void) { return state != STATE_CLOSED; }
 
@@ -225,6 +262,9 @@ void settingsui_open(void)
 {
     if (state != STATE_CLOSED) return;
     state = STATE_MAIN;
+#if defined(BARE86_BUILD)
+    panel_changed = false;
+#endif
 #if WYSE_BUILD
     display_switch_failed = false;
 #endif
@@ -263,7 +303,13 @@ static const int *row_options(const Row *r, int *count)
 {
     if (r->options) { *count = r->option_count; return r->options; }
 #if defined(BARE86_BUILD)
-    if (r->set == bare_settings_wgpu_set) return bare_settings_wgpu_options(count);
+    if (r->set == config_set_mem_size_mb) return bare_machine_ram_options(count);
+    if (r->set == config_set_vga_mem_kb) return bare_machine_vga_options(count);
+    if (r->set == bare_settings_wgpu_set) {
+        const int *opt = bare_settings_wgpu_options(count);
+        if (r->get == bare_3d_memory && *count) { --*count; ++opt; }
+        return opt;
+    }
     if (r->set == bare_settings_audio_set) return bare_settings_audio_options(count);
     if (r->set == bare_settings_hda_analog_set) return bare_settings_hda_analog_options(count);
 #endif
@@ -282,6 +328,15 @@ static int fpu_is_fixed(const Row *r)
 static bool row_locked(const Row *r)
 {
 #if defined(BARE86_BUILD)
+    if (fpu_is_fixed(r)) return true;
+    if (r->get == bare_lid_get) return !bare_lid_available();
+    if (r->get == config_get_speed_mhz) return !bare_cpu_speed_available();
+    if (r->get == bare_3d_get && !bare_3d_memory()) return true;
+    if (r->get == bare_3d_memory && !bare_3d_get()) return true;
+    if ((r->set == config_set_voodoo2 || r->set == config_set_voodoo2_mem) &&
+        !bare_machine_voodoo()) return true;
+    if (r->effect == EFFECT_RESTART && r->kind == ROW_TOGGLE)
+        return !bare_settings_available();
     if (r->effect == EFFECT_RESTART) {
         int count;
         row_options(r, &count);
@@ -294,6 +349,13 @@ static bool row_locked(const Row *r)
 static void format_value(const Row *r, char *out, size_t cap)
 {
     const int v = r->get ? r->get() : 0;
+#if defined(BARE86_BUILD)
+    if ((r->get == bare_lid_get && !bare_lid_available()) ||
+        (r->get == config_get_speed_mhz && !bare_cpu_speed_available())) {
+        snprintf(out, cap, "unavailable");
+        return;
+    }
+#endif
     switch (r->kind) {
     case ROW_TOGGLE:
         if (fpu_is_fixed(r)) snprintf(out, cap, "always");
@@ -350,9 +412,15 @@ static void format_value(const Row *r, char *out, size_t cap)
             snprintf(out, cap, "%s", v == DISPLAY_MONITOR_1 ? "monitor 1 only" :
                                      v == DISPLAY_MONITOR_2 ? "monitor 2 only" :
                                      v == DISPLAY_MIRROR ? "mirror" : "automatic");
+#if defined(BARE86_BUILD)
+        else if (r->set == config_set_picture)
+            snprintf(out, cap, "%s", v == PICTURE_FILL ? "fill screen" :
+                                    v == PICTURE_SHARP_2X ? "native pixels" : "4:3");
+#else
         else if (r->set == config_set_picture)
             snprintf(out, cap, "%s", v == PICTURE_FILL ? "fill the screen" :
                                      v == PICTURE_SHARP_2X ? "sharp, 2x pixels" : "4:3");
+#endif
         else if (r->set == config_set_voodoo2_mem)
             snprintf(out, cap, "%d MB", v);
         else if (r->set == config_set_wgpu_mem) {
@@ -372,8 +440,7 @@ static void format_value(const Row *r, char *out, size_t cap)
 static void draw(void)
 {
     osd_clear();
-    osd_draw_box_titled(PANEL_X, PANEL_Y, PANEL_W, PANEL_H, "Settings",
-                        OSD_ATTR(OSD_WHITE, OSD_LIGHTBLUE));
+    osd_draw_box_titled(PANEL_X, PANEL_Y, PANEL_W, PANEL_H, "Settings", OSD_ATTR_NORMAL);
 
     const int x = PANEL_X + 2;
 
@@ -446,13 +513,14 @@ static void draw(void)
     const int footer = PANEL_Y + PANEL_H - 2;
 #if defined(BARE86_BUILD)
     if (rows[cursor].effect == EFFECT_RESTART) {
-        int count;
-        row_options(&rows[cursor], &count);
-        const char *note = count <= 1 ? "Device unavailable in this boot image" :
+        const char *note = fpu_is_fixed(&rows[cursor]) ? "Included in this processor" :
             !bare_settings_available() ? "A settings disk is required to change this" :
-            "Save to apply on the next Bare86 boot";
-        osd_print(x, footer - 2, note, OSD_ATTR_HINT);
+            row_locked(&rows[cursor]) ? "Fixed by the selected hardware profile" :
+            "\x07 takes effect when Bare86 restarts";
+        osd_print(x, footer - 2, note, OSD_ATTR(OSD_BROWN, OSD_BLUE));
     }
+    if (bare_settings_available() && (panel_changed || config_has_changes() || bare_settings_dirty()))
+        osd_print(x, footer - 1, "changed, not yet saved", OSD_ATTR_HINT);
     if (bare_settings_available())
         osd_print(x, footer, "Tab page  \x18\x19 choose  \x1B\x1A change  Enter save  Esc", OSD_ATTR_HINT);
     else {
@@ -591,6 +659,9 @@ static void change(int delta)
     default:
         break;
     }
+#if defined(BARE86_BUILD)
+    if (r->get() != v) panel_changed = true;
+#endif
 }
 
 bool settingsui_handle_key(int keycode, bool is_down)
@@ -641,6 +712,7 @@ bool settingsui_handle_key(int keycode, bool is_down)
 #if defined(BARE86_BUILD)
         if (bare_settings_available()) {
             state = bare_settings_save() ? STATE_SAVED : STATE_SAVE_FAILED;
+            if (state == STATE_SAVED) panel_changed = false;
             draw();
         } else {
             settingsui_close();

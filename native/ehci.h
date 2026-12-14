@@ -5,9 +5,29 @@
 #include "pci_host.h"
 #include "usb_storage.h"
 
-#define BARE_EHCI_BYTES 4096u
+/* EHCI BAR0 can share a page with other devices. The standard
+ * register set ends at the last PORTSC, relative to CAPLENGTH. */
+#define BARE_EHCI_PORTSC 0x44u
+static inline uintptr_t bare_ehci_base(BarePci device, bool high_mmio)
+{
+    if (((bare_pci_read(device, 8) >> 8) & 0xffffffu) != 0x0c0320u)
+        return 0;
+    return bare_pci_mmio(device, 0x10, 256u, high_mmio);
+}
 
-uintptr_t bare_ehci_base(BarePci device, bool high_mmio);
+static inline unsigned bare_ehci_window(uintptr_t base)
+{
+    if (!base || (base & 255u))
+        return 0;
+    return (base & 256u) ? 256u : 512u;
+}
+
+static inline bool bare_ehci_layout(uintptr_t base, unsigned offset, unsigned ports)
+{
+    return offset >= 0x10 && offset <= 0xff && !(offset & 3) && ports && ports <= 15 &&
+           offset + BARE_EHCI_PORTSC + 4 * ports <= bare_ehci_window(base);
+}
+
 enum { BARE_EHCI_STORAGE_TARGETS = 3 };
 
 bool bare_ehci_storage_start(unsigned target, bool high_mmio, bool floppy);

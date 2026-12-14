@@ -47,7 +47,7 @@ static uint8_t block[BARE_OHCI_STORAGE_BYTES > BARE_USB_SUPER_READ_BYTES
 static uint8_t write_block[4096];
 static uint32_t next_tag;
 static BareStoragePage read_page;
-typedef enum { BOT_DISK, BOT_OPTICAL, BOT_FLOPPY } BotMedia;
+typedef enum { BOT_DISK, BOT_OPTICAL, BOT_FLOPPY, BOT_IMAGES } BotMedia;
 static BotTarget disk, optical_disc, floppy_disk;
 typedef enum {
     OPTICAL_CURRENT,
@@ -572,7 +572,8 @@ static uint64_t probe_lun(BotTarget *target, BotMedia media, bool restoring)
     }
     if (optical ? block_bytes != USB_OPTICAL_BLOCK_BYTES : (block_bytes != 512 && block_bytes != 4096))
         return 0;
-    if ((media == BOT_FLOPPY && !diskette_capacity(block_bytes, last)) ||
+    if ((media == BOT_IMAGES && (block_bytes != 512 || diskette_capacity(block_bytes, last))) ||
+        (media == BOT_FLOPPY && !diskette_capacity(block_bytes, last)) ||
         (media == BOT_DISK && reserve_floppy && removable && diskette_capacity(block_bytes, last)))
         return 0;
     uint64_t max_blocks = optical ? (UINT64_C(1) << 32) : BARE_GUEST_DISK_MAX / block_bytes;
@@ -741,6 +742,36 @@ static bool target_ready(const BotTarget *target)
     const BotTransport *transport = target->transport;
     return target->size && !transport->failed && transport->ready() &&
            (!transport->generation || target->generation == transport->generation());
+}
+
+static BotTarget images;
+bool bare_usb_images_start(bool high_mmio)
+{
+    return select_target(&images, high_mmio, BOT_IMAGES);
+}
+
+bool bare_usb_images_ready(void) { return target_ready(&images); }
+
+bool bare_usb_images_read(uint32_t lba, unsigned sectors, uint8_t *dst)
+{
+    if (!dst || !sectors || !target_ready(&images) ||
+        (uint64_t)lba + sectors > images.size / 512)
+        return false;
+    BotTransport *t = images.transport;
+    unsigned batch = (t->buffer_bytes ? t->buffer_bytes() : t->fixed_buffer_bytes) / 512;
+    if (!batch)
+        return false;
+    while (sectors) {
+        unsigned n = sectors < batch ? sectors : batch;
+        if (!target_ready(&images) || read_blocks(&images, lba, n, dst, false) != BOT_SUCCESS) {
+            images.size = 0;
+            return false;
+        }
+        dst += n * 512;
+        sectors -= n;
+        lba += n;
+    }
+    return true;
 }
 
 static bool read_floppy_image(const BotTarget *drive, uint8_t *image, uint8_t digest[32])

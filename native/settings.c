@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "settings.h"
 #include "ata.h"
+#include "media.h"
+#include "cpu_profile.h"
 #include "host_audio.h"
 #include "config_save.h"
 #include "payload.h"
@@ -38,7 +40,9 @@ typedef struct {
     uint8_t wgpu_choice;
     uint8_t audio_route;
     uint8_t hda_analog_preference;
-    uint8_t reserved[512 - 19 - 2 * FIELD_COUNT];
+    uint8_t machine_version, cpu, fpu, ram_lo, ram_hi, vga_units, voodoo, voodoo_mib;
+    uint8_t ui_version, mouse, joystick, headphones, picture, speed_lo, speed_hi, restart, lid;
+    uint8_t reserved[512 - 36 - 2 * FIELD_COUNT];
     uint32_t crc;
 } Record;
 
@@ -50,7 +54,17 @@ static Record restored;
 static bool restored_valid, pata_settings_saved;
 static uint8_t pata_settings_digest[32];
 static const int wgpu_options[] = {0, 1, 32, 64, 128};
-static int wgpu_ceiling, wgpu_pending, wgpu_saved;
+static int wgpu_ceiling, wgpu_pending, wgpu_saved, wgpu_preferred;
+static int auto_restart, lid_sleep;
+int bare_restart_get(void) { return auto_restart; }
+void bare_restart_set(int value) { auto_restart = !!value; }
+int bare_lid_get(void) { return lid_sleep; }
+void bare_lid_set(int value) { lid_sleep = !!value; }
+int bare_3d_get(void) { return wgpu_pending != 0; }
+int bare_3d_memory(void) { return wgpu_preferred; }
+void bare_3d_set(int enabled) { wgpu_pending = enabled ? wgpu_preferred : 0; }
+
+
 static uint32_t audio_allowed;
 static int audio_options[4] = { BARE_AUDIO_AUTO };
 static int audio_count = 1, audio_pending, audio_saved;
@@ -58,8 +72,13 @@ static const int hda_analog_options[] = {
     BARE_HDA_ANALOG_AUTO, BARE_HDA_ANALOG_SPEAKER, BARE_HDA_ANALOG_HEADPHONES, BARE_HDA_ANALOG_LINE_OUT,
 };
 static int hda_analog_pending, hda_analog_saved;
+bool bare_settings_dirty(void)
+{
+    return wgpu_pending != wgpu_saved || audio_pending != audio_saved ||
+           hda_analog_pending != hda_analog_saved;
+}
 enum { WGPU_SAVED_OFF = 255 };
-static enum { SETTINGS_ATA, SETTINGS_AHCI, SETTINGS_NVME } transport;
+static enum { SETTINGS_ATA, SETTINGS_AHCI, SETTINGS_NVME, SETTINGS_LOCAL } transport;
 
 static uint32_t checksum(const Record *record)
 {
@@ -107,6 +126,8 @@ static bool is_settings_disk(const BareAta *ata)
 
 static bool read_sector(unsigned lba, uint8_t *data)
 {
+    if (transport == SETTINGS_LOCAL)
+        return bare_local_config_read(lba, data);
     if (transport == SETTINGS_NVME)
         return bare_nvme_settings_read(lba, data);
     if (transport == SETTINGS_AHCI)
@@ -116,6 +137,8 @@ static bool read_sector(unsigned lba, uint8_t *data)
 
 static bool write_sector(unsigned lba, const uint8_t *data)
 {
+    if (transport == SETTINGS_LOCAL)
+        return bare_local_config_write(lba, data);
     if (transport == SETTINGS_NVME)
         return bare_nvme_settings_write(lba, data);
     if (transport == SETTINGS_AHCI)
@@ -126,7 +149,7 @@ static bool write_sector(unsigned lba, const uint8_t *data)
 void bare_settings_open(uint32_t flags)
 {
     wgpu_ceiling = (int)bare_wgpu_workspace_mib(flags);
-    wgpu_pending = wgpu_saved = wgpu_ceiling;
+    wgpu_preferred = wgpu_pending = wgpu_saved = wgpu_ceiling;
     audio_allowed = flags & BARE_AUDIO_FLAGS;
     audio_count = 1;
     audio_pending = audio_saved = BARE_AUDIO_AUTO;
@@ -216,6 +239,7 @@ void bare_settings_wgpu_set(int mib)
     const int *options = bare_settings_wgpu_options(&count);
     for (int i = 0; i < count; ++i)
         if (mib == options[i]) {
+            if (mib) wgpu_preferred = mib;
             wgpu_pending = mib;
             return;
         }
@@ -270,14 +294,85 @@ void bare_settings_hda_analog_set(int preference)
         }
 }
 
+static int ram_limit, vga_limit;
+static bool voodoo_present;
+static Record saved_machine;
+
+bool bare_settings_machine(void) { return transport == SETTINGS_LOCAL; }
+bool bare_machine_voodoo(void) { return voodoo_present; }
+
+void bare_settings_local(int memory, int cpu, int vga, bool voodoo)
+{
+    transport = SETTINGS_LOCAL;
+    available = true;
+    ram_limit = memory;
+    vga_limit = vga;
+    voodoo_present = voodoo;
+    config_note_machine(memory, cpu);
+    config_note_vga_mem(vga);
+    config_note_fpu(1);
+    config_note_voodoo2(voodoo, 12);
+    bare_serial("Bare86: installed settings area selected\n");
+}
+
+const int *bare_machine_ram_options(int *count)
+{
+    const int *opt = config_mem_options(count);
+    while (*count && opt[*count-1] > ram_limit) --*count;
+    while (*count && *opt < 8) { ++opt; --*count; }
+    return opt;
+}
+
+const int *bare_machine_vga_options(int *count)
+{
+    const int *opt = config_vga_mem_options(count);
+    while (*count && opt[*count-1] > vga_limit) --*count;
+    return opt;
+}
+
+static void capture_machine(Record *r)
+{
+    r->machine_version = 1;
+    r->cpu = config_get_cpu_gen();
+    r->fpu = config_get_fpu();
+    r->ram_lo = config_get_mem_size_mb() & 255;
+    r->ram_hi = config_get_mem_size_mb() >> 8;
+    r->vga_units = config_get_vga_mem_kb() / 256;
+    r->voodoo = config_get_voodoo2();
+    r->voodoo_mib = config_get_voodoo2_mem();
+}
+
+static void apply_machine(const Record *r)
+{
+    if (r->machine_version != 1 || !pc_cpu_profile_valid(r->cpu))
+        return;
+    int memory = r->ram_lo + 256 * r->ram_hi, vga = r->vga_units * 256;
+    if (memory < 8 || memory > ram_limit || (memory & (memory-1)) ||
+        vga < 256 || vga > vga_limit || (vga & (vga-1)))
+        return;
+    config_note_machine(memory, r->cpu);
+    int n;
+    const int *options = bare_machine_ram_options(&n);
+    if (n && memory > options[n-1])
+        config_note_machine(options[n-1], r->cpu);
+    config_note_fpu(r->cpu >= PC_CPU_PENTIUM || r->fpu);
+    config_note_vga_mem(vga);
+    config_note_voodoo2(voodoo_present && r->voodoo, r->voodoo_mib == 8 ? 8 : 12);
+}
+
 void bare_settings_revert_boot_changes(void)
 {
     wgpu_pending = wgpu_saved;
+    if (wgpu_saved) wgpu_preferred = wgpu_saved;
     audio_pending = audio_saved;
+    if (bare_settings_machine())
+        apply_machine(&saved_machine);
 }
 
 void bare_settings_load(void)
 {
+    if (bare_settings_machine())
+        capture_machine(&saved_machine);
     if (!available)
         return;
     Record records[2];
@@ -288,6 +383,10 @@ void bare_settings_load(void)
         return;
     restored = records[current];
     restored_valid = true;
+    if (bare_settings_machine()) {
+        apply_machine(&restored);
+        capture_machine(&saved_machine);
+    }
     if (restored.wgpu_choice)
         bare_settings_wgpu_set(restored.wgpu_choice == WGPU_SAVED_OFF ? 0 : restored.wgpu_choice);
     wgpu_saved = wgpu_pending;
@@ -303,6 +402,18 @@ void bare_settings_restore(void)
         return;
     for (unsigned i = 0; i < FIELD_COUNT; ++i)
         fields[i].set(restored.values[i]);
+    if (bare_settings_machine() && restored.ui_version == 1) {
+        config_set_mouse(!!restored.mouse);
+        config_set_joystick(!!restored.joystick);
+        if (restored.headphones <= 16) config_set_mix_headphones(restored.headphones);
+        if (restored.picture <= PICTURE_SHARP_2X) config_set_picture(restored.picture);
+        int n, speed = restored.speed_lo + 256 * restored.speed_hi;
+        const int *values = config_speed_options(&n);
+        for (int i = 0; i < n; ++i)
+            if (values[i] == speed) config_set_speed_mhz(speed);
+        bare_restart_set(restored.restart);
+        bare_lid_set(restored.lid);
+    }
     config_apply_all();
     config_clear_changes();
     bare_serial("Bare86: saved settings restored\n");
@@ -336,11 +447,25 @@ bool bare_settings_save(void)
     next.hda_analog_preference = current < 0 ? 0 : records[current].hda_analog_preference;
     if ((audio_allowed & BARE_HDA_AUDIO) && hda_analog_pending != hda_analog_saved)
         next.hda_analog_preference = (uint8_t)hda_analog_pending;
+    if (bare_settings_machine()) {
+        capture_machine(&next);
+        next.ui_version = 1;
+        next.mouse = config_get_mouse();
+        next.joystick = config_get_joystick();
+        next.headphones = config_get_mix_headphones();
+        next.picture = config_get_picture();
+        next.speed_lo = config_get_speed_mhz() & 255;
+        next.speed_hi = config_get_speed_mhz() >> 8;
+        next.restart = auto_restart;
+        next.lid = lid_sleep;
+    }
     next.crc = checksum(&next);
     if (!write_sector(lba, (const uint8_t *)&next) ||
         !read_sector(lba, (uint8_t *)&records[0]) ||
         memcmp(&next, &records[0], sizeof(next)))
         return false;
+    if (bare_settings_machine())
+        saved_machine = next;
     wgpu_saved = wgpu_pending;
     audio_saved = audio_pending;
     hda_analog_saved = hda_analog_pending;

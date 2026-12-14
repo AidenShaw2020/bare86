@@ -12,6 +12,8 @@
 #include "display.h"
 #include "edid.h"
 #include "hda.h"
+#include "config_save.h"
+int g_mix_level[MIX_COUNT];
 #include "hda_display.h"
 #include "host_audio.h"
 #include "laptop/suspend.h"

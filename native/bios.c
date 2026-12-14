@@ -159,6 +159,11 @@ _Noreturn void bios_main(const BiosInfo *info)
         bare_serial("Bare86: invalid BIOS payload\n");
         bare_halt();
     }
+    /* The MBR remains at 0000:7c00 through the stage-two handoff. */
+    if (boot.local_disk)
+        boot.volume_id = *(volatile uint32_t *)(uintptr_t)(0x7c00 + 440);
+    if (boot.setup_test && *(volatile uint32_t *)0x7c00 == 0x46543842u)
+        boot.setup_ftp = true;
     bind_bios_gpu_firmware(info);
     if (boot.flags & (BARE_NATIVE_DISPLAY | BARE_DISPLAY_AUDIO)) {
         const BareDisplayAdapter adapter = bare_display_probe(&boot.framebuffer);

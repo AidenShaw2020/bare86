@@ -301,7 +301,6 @@ static void try_bios_esp_gpu_firmware(BareBoot *runtime_boot)
 
 _Noreturn void bare_runtime(const BareBoot *boot)
 {
-    void bare_splash(const BareFramebuffer *fb);
     initialize_idt();
     bare_serial_init();
     if (!boot || boot->magic != BARE_BOOT_MAGIC || boot->version != BARE_BOOT_VERSION ||
@@ -391,9 +390,10 @@ _Noreturn void bare_runtime(const BareBoot *boot)
         bare_serial("Bare86: VGA text fallback\n");
     }
     bare_serial("Bare86: runtime ready\n");
+    if (bare_framebuffer_valid(&framebuffer))
+        bare_splash(&framebuffer);
     if (boot->rom.size && timer_ok) {
-        if (bare_framebuffer_valid(&framebuffer))
-            bare_splash(&framebuffer);
+        bare_start_step("Detecting display and audio outputs");
         bool have_edid = false;
         if (boot->flags & (BARE_NATIVE_DISPLAY | BARE_DISPLAY_AUDIO)) {
             bare_display_audio_bind(boot, &framebuffer);
@@ -440,5 +440,7 @@ _Noreturn void bare_runtime(const BareBoot *boot)
 #if UINTPTR_MAX > UINT32_MAX
     bare_svm_probe(NULL, NULL, 0);
 #endif
+    bare_start_error(timer_ok ? "Guest BIOS missing" : "Host timer unavailable",
+                     "Restart from the installer and run Hardware test.");
     bare_halt();
 }

@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "framebuffer.h"
+#include "ftp/panel.h"
+#include "ftp/volumes.h"
 #include "display.h"
 #include "render_gen8.h"
 #include "render_universal.h"
@@ -18,6 +20,7 @@
 #include "x86.h"
 #include "x86_translate.h"
 #include "media.h"
+#include "ne2000.h"
 #include "floppy_host.h"
 #include "laptop/service.h"
 #include "laptop/suspend.h"
@@ -26,6 +29,7 @@
 #include "payload.h"
 #include "pc.h"
 #include "settingsui.h"
+#include "usb_images.h"
 #include "settings.h"
 #include "smp.h"
 #include "storage_pci.h"
@@ -52,6 +56,7 @@ static int surface_height = SURFACE_HEIGHT;
 static BareSpan rom;
 static BareSpan video_rom;
 bool g_bare_vga_worker;
+static bool boot_server, skip_server;
 static bool guest_paused;
 static bool guest_powered_off;
 static uint64_t pause_started, paused_time;
@@ -60,7 +65,7 @@ static bool paced_clock, paced_wall_rate;
 
 enum {
     MENU_RESUME, MENU_RESET, MENU_FLOPPY, MENU_CD,
-    MENU_BOOT_FLOPPY, MENU_BOOT_DISK, MENU_BOOT_CD, MENU_POWER, MENU_ROWS, MENU_SETTINGS
+    MENU_BOOT_FLOPPY, MENU_BOOT_DISK, MENU_BOOT_CD, MENU_POWER, MENU_FLOPPY_B, MENU_IDE1, MENU_IDE3, MENU_ROWS, MENU_SETTINGS
 };
 static unsigned menu_row;
 static uint16_t next_boot_order;
@@ -83,6 +88,7 @@ void wyse_log_write(const char *text, size_t size)
 
 _Noreturn void wyse_fatal(const char *message)
 {
+    bare_start_error(message, "Startup stopped. Restart from USB to run Hardware test.");
     bare_serial("Bare86 fatal: ");
     bare_serial(message);
     bare_serial("\n");
@@ -194,6 +200,28 @@ static void present_surface(const BareFramebuffer *fb, const uint32_t *pixels,
     if ((unsigned)height > fb->height - (unsigned)y)
         height = (int)(fb->height - (unsigned)y);
 
+    if (pixels == surface && bare_settings_machine() && g_picture != PICTURE_SHARP_2X && !boot_server) {
+        unsigned w = fb->width, h = fb->height;
+        if (g_picture == PICTURE_4_3) {
+            if (w*3 > h*4) w = h*4/3;
+            else h = w*3/4;
+        }
+        if (w && h && (w != (unsigned)surface_width || h != (unsigned)surface_height)) {
+            unsigned bytes = bare_pixel_bytes(fb->format);
+            unsigned left = (fb->width-w)/2, top = (fb->height-h)/2;
+            unsigned x0 = (x*w + surface_width-1)/surface_width;
+            unsigned x1 = ((x+width)*w + surface_width-1)/surface_width;
+            unsigned y0 = (y*h + surface_height-1)/surface_height;
+            unsigned y1 = ((y+height)*h + surface_height-1)/surface_height;
+            for (unsigned j = y0; j < y1; ++j) {
+                volatile uint8_t *dst = (void *)(uintptr_t)(fb->span.base + (uint64_t)(top+j)*fb->stride_bytes);
+                const uint32_t *src = pixels + (j*surface_height/h)*surface_width;
+                for (unsigned i = x0; i < x1; ++i)
+                    bare_store_pixel(dst, left+i, bytes, bare_pack_color(fb->format, src[i*surface_width/w]));
+            }
+            return;
+        }
+    }
     BareFramebufferShadow *shadow = framebuffer_shadow;
     if (shadow && shadow->framebuffer != fb)
         shadow = NULL;
@@ -304,13 +332,17 @@ static bool boot_medium_present(unsigned row)
     if (row == MENU_BOOT_FLOPPY)
         return fdd_is_inserted(0);
     if (row == MENU_BOOT_CD)
-        return ata_is_inserted(2);
+        return (ata_is_inserted(1) && ata_is_cdrom(1)) ||
+               (ata_is_inserted(2) && ata_is_cdrom(2)) ||
+               (ata_is_inserted(3) && ata_is_cdrom(3));
     return ata_is_inserted(0) || ata_is_inserted(1);
 }
 
 static bool menu_power_available;
 static bool menu_power_open;
-static bool host_suspend_available, host_suspend_pending, host_suspend_on_lid;
+static bool host_suspend_available, host_suspend_pending, accelerated_cpu;
+bool bare_lid_available(void) { return host_suspend_available && bare_virgl_s3_ready(); }
+bool bare_cpu_speed_available(void) { return !accelerated_cpu; }
 static BareLid suspend_lid = BARE_LID_UNKNOWN;
 static const char *suspend_status;
 static uint64_t menu_power_refresh;
@@ -347,7 +379,7 @@ static void menu_power_draw(void)
         osd_print(22, 18, "More batteries detected", OSD_ATTR_HINT);
     if (suspend_available) {
         osd_print(22, 19, "Enter  Suspend host", OSD_ATTR_HINT);
-        osd_print(22, 20, host_suspend_on_lid ? "L  Lid sleep: On     Esc  Back" :
+        osd_print(22, 20, bare_lid_get() ? "L  Lid sleep: On     Esc  Back" :
                                                 "L  Lid sleep: Off    Esc  Back", OSD_ATTR_HINT);
         if (suspend_status)
             osd_print(22, 21, suspend_status, OSD_ATTR_HINT);
@@ -357,36 +389,237 @@ static void menu_power_draw(void)
     menu_power_refresh = bare_time_us() + 1000000;
 }
 
+static bool installed_osd, image_high_mmio;
+static enum { PICK_NONE, PICK_DRIVE, PICK_FILE } picker;
+static unsigned pick_row;
+static char image_path[512], mounted_label[IMAGE_SLOTS][37];
+static bool physical[IMAGE_SLOTS];
+static const unsigned drive_rows[IMAGE_SLOTS] = {
+    MENU_FLOPPY, MENU_FLOPPY_B, MENU_IDE1, MENU_CD, MENU_IDE3
+};
+static const char *const slots[IMAGE_SLOTS] = {"FDD-0", "FDD-1", "ATA0-1", "ATA1-0", "ATA1-1"};
+
+/* ATA0-0 holds the installed guest. Never expose it as a replaceable drive. */
+static unsigned drive_slot(void)
+{
+    for (unsigned i = 0; i < IMAGE_SLOTS; ++i)
+        if (menu_row == drive_rows[i]) return i;
+    return IMAGE_SLOTS;
+}
+static bool slot_present(unsigned slot)
+{
+    return slot < IMAGE_IDE1 ? fdd_is_inserted(slot) : ata_is_inserted(slot-1);
+}
+static unsigned menu_order(unsigned *order)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < IMAGE_SLOTS; ++i)
+        if (installed_osd || i == IMAGE_A || i == IMAGE_IDE2) order[n++] = drive_rows[i];
+    order[n++] = MENU_BOOT_FLOPPY;
+    order[n++] = MENU_BOOT_DISK;
+    order[n++] = MENU_BOOT_CD;
+    order[n++] = MENU_RESUME;
+    order[n++] = MENU_RESET;
+    if (menu_power_available) order[n++] = MENU_POWER;
+    return n;
+}
+
+static void short_label(char *dst, const char *src, unsigned max)
+{
+    size_t n = strlen(src);
+    if (n > max) {
+        memcpy(dst, "...", 3);
+        src += n - max + 3;
+    } else {
+        strcpy(dst, src);
+        return;
+    }
+    strcpy(dst + 3, src);
+}
+
+static void picker_draw(void)
+{
+    unsigned slot = drive_slot();
+    if (slot >= IMAGE_SLOTS) return;
+    bool floppy = slot < IMAGE_IDE1;
+    bool present = slot_present(slot);
+    const char *choices[] = {floppy ? "Internal floppy drive" : "Internal CD-ROM",
+                             floppy ? "USB floppy drive" : "USB CD-ROM",
+                             "Image on USB flash drive...", "Eject", "Back"};
+    osd_clear();
+    osd_draw_box_titled(10, 3, 60, 19, slots[slot], OSD_ATTR_NORMAL);
+    char line[56];
+    bool list = picker == PICK_FILE;
+    short_label(line, list ? image_path : present ?
+        (mounted_label[slot][0] ? mounted_label[slot] : "Physical medium inserted") :
+        "Drive empty", 52);
+    osd_print(14, 5, line, OSD_ATTR_VALUE);
+    unsigned total = list ? bare_images_count() + 1 : 5;
+    unsigned top = pick_row > 10 ? pick_row - 10 : 0;
+    for (unsigned i = top; i < total && i < top + 11; ++i) {
+        bool disabled = !list && ((present && i < 3) || (!present && i == 3));
+        uint8_t attr = i == pick_row ? OSD_ATTR_SELECTED : disabled ? OSD_ATTR_DISABLED : OSD_ATTR_NORMAL;
+        int y = 7 + (int)(i - top);
+        osd_fill(13, y, 54, 1, ' ', attr);
+        if (!list)
+            strcpy(line, choices[i]);
+        else if (!i)
+            strcpy(line, image_path[1] ? ".." : "Back");
+        else {
+            strcpy(line, bare_image_folder(i - 1) ? "+ " : "  ");
+            short_label(line + 2, bare_image_name(i - 1), 49);
+        }
+        osd_print(14, y, line, attr);
+    }
+    osd_print(14, 19, menu_status ? menu_status : list ? (floppy ? "FAT USB   Floppy changes stay in RAM" : "FAT USB   ISO or read-only hard disk image") :
+              present ? "Eject before switching media" : "Select a source", OSD_ATTR_HINT);
+}
+
 static void menu_draw(void)
 {
-    const bool floppy = bare_media_floppy_name() != NULL;
-    const bool cd = bare_media_name(BARE_MEDIA_OPTICAL) != NULL;
-    const char *rows[MENU_ROWS] = {
-        "Resume",
-        "Reset guest",
-        !floppy ? "Floppy A: unavailable" :
-            (fdd_is_inserted(0) ? "Eject floppy A:" : "Insert floppy A:"),
-        !cd ? "CD-ROM: unavailable" :
-            (ata_is_inserted(2) ? "Eject CD-ROM" : "Insert CD-ROM"),
-        "Restart once from floppy A:",
-        "Restart once from hard disk",
-        "Restart once from CD-ROM",
-        "Laptop power",
+    const char *labels[MENU_ROWS] = {
+        [MENU_RESUME] = "Resume", [MENU_RESET] = "Reset guest", [MENU_POWER] = "Laptop power",
+        [MENU_BOOT_FLOPPY] = "Restart once from floppy A:",
+        [MENU_BOOT_DISK] = "Restart once from hard disk",
+        [MENU_BOOT_CD] = "Restart once from CD-ROM"
     };
+    static const int y[MENU_ROWS] = {16,17,5,8,11,12,13,18,6,7,9};
     osd_clear();
-    osd_draw_box_titled(18, 5, 44, 15, "Disk Manager", OSD_ATTR_NORMAL);
-    const unsigned row_count = menu_power_available ? MENU_ROWS : MENU_POWER;
-    for (unsigned i = 0; i < row_count; ++i) {
-        bool unavailable = (i == MENU_FLOPPY && !floppy) || (i == MENU_CD && !cd) ||
-                           (i >= MENU_BOOT_FLOPPY && i <= MENU_BOOT_CD && !boot_medium_present(i));
+    osd_draw_box_titled(7, 1, 66, 22, "Disk Manager", OSD_ATTR_NORMAL);
+    osd_print(11, 3, "Slot      Type        Medium", OSD_ATTR_HIGHLIGHT);
+    osd_print(11, 10, "Boot once", OSD_ATTR_HIGHLIGHT);
+    osd_print(11, 15, "Machine", OSD_ATTR_HIGHLIGHT);
+    unsigned order[MENU_ROWS];
+    unsigned n = menu_order(order);
+    for (unsigned j = 0; j < n; ++j) {
+        unsigned i = order[j];
+        int line = y[i];
+        bool unavailable = i >= MENU_BOOT_FLOPPY && i <= MENU_BOOT_CD && !boot_medium_present(i);
         uint8_t attr = i == menu_row ? OSD_ATTR_SELECTED :
                        unavailable ? OSD_ATTR_DISABLED : OSD_ATTR_NORMAL;
-        osd_fill(21, 8 + (int)i, 38, 1, ' ', attr);
-        osd_print(22, 8 + (int)i, rows[i], attr);
+        osd_fill(11, line, 58, 1, ' ', attr);
+        if (labels[i]) { osd_print(12, line, labels[i], attr); continue; }
+        unsigned slot = installed_osd ? j : i == MENU_FLOPPY ? IMAGE_A : IMAGE_IDE2;
+        bool f = slot < IMAGE_IDE1, present = slot_present(slot);
+        bool has_source = installed_osd || (f ? bare_media_floppy_name() : bare_media_name(BARE_MEDIA_OPTICAL));
+        char label[26];
+        short_label(label, !present ? "[empty]" : mounted_label[slot][0] ?
+                    mounted_label[slot] : "Physical medium", 24);
+        osd_print(12, line, slots[slot], attr);
+        osd_print(21, line, f ? (slot == IMAGE_A ? "Floppy A:" : "Floppy B:") :
+                  !present ? "ATA" : ata_is_cdrom(slot-1) ? "CD-ROM" : "HDD (RO)", attr);
+        osd_print(33, line, label, i == menu_row ? attr : OSD_ATTR_VALUE);
+        osd_print(59, line, present ? "[Eject]" : has_source ? "[Select]" : "[N/A]", attr);
     }
-    if (menu_status)
-        osd_print(22, 16, menu_status, OSD_ATTR_VALUE);
-    osd_print(22, 18, "Arrows   Enter   Esc", OSD_ATTR_HINT);
+    if (menu_status) osd_print(12, 20, menu_status, OSD_ATTR_VALUE);
+    osd_print(12, 21, "Enter select    Esc resume", OSD_ATTR_HINT);
+}
+
+static void picker_key(PC *pc, unsigned key)
+{
+    unsigned slot = drive_slot();
+    if (slot >= IMAGE_SLOTS) return;
+    bool floppy = slot < IMAGE_IDE1;
+    bool present = slot_present(slot);
+    unsigned total = picker == PICK_FILE ? bare_images_count() + 1 : 5;
+    menu_status = NULL;
+    if (key == 0xe048 || key == 0xe050) {
+        pick_row = (pick_row + (key == 0xe048 ? total - 1 : 1)) % total;
+        picker_draw();
+        return;
+    }
+    if (key != 1 && key != 0x1c && key != 0xe01c)
+        return;
+    if (picker == PICK_FILE && (key == 1 || (!pick_row && !image_path[1]))) {
+        picker = PICK_DRIVE;
+        pick_row = 2;
+        picker_draw();
+        return;
+    }
+    if (key == 1 || (picker == PICK_DRIVE && pick_row == 4)) {
+        picker = PICK_NONE;
+        menu_draw();
+        return;
+    }
+    bool eject = picker == PICK_DRIVE && pick_row == 3;
+    if (present != eject) {
+        menu_status = present ? "Eject current medium first" : "Drive empty";
+        picker_draw();
+        return;
+    }
+    if ((picker == PICK_DRIVE && pick_row == 2) ||
+        (picker == PICK_FILE && (!pick_row || bare_image_folder(pick_row - 1)))) {
+        if (picker == PICK_DRIVE)
+            strcpy(image_path, "/");
+        else if (!pick_row) {
+            image_path[strlen(image_path)-1] = 0;
+            strrchr(image_path, '/')[1] = 0;
+        } else {
+            const char *name = bare_image_name(pick_row - 1);
+            size_t len = strlen(image_path);
+            if (len + strlen(name) + 2 > sizeof(image_path)) {
+                menu_status = "Path too long";
+                picker_draw();
+                return;
+            }
+            strcpy(image_path + len, name);
+            strcpy(image_path + len + strlen(name), "/");
+        }
+        if (!bare_images_scan(image_high_mmio, floppy, image_path)) {
+            picker = PICK_DRIVE;
+            pick_row = 2;
+            menu_status = "Cannot read USB. Check FAT16 / FAT32 drive.";
+            bare_serial("Bare86: USB image scan failed\n");
+        } else {
+            picker = PICK_FILE;
+            pick_row = bare_images_count() ? 1 : 0;
+            if (!pick_row)
+                menu_status = floppy ? "No IMG, IMA or FLP files" : "No ISO or hard disk images";
+            bare_serial("Bare86: USB image browser opened\n");
+        }
+        picker_draw();
+        return;
+    }
+    bool image = picker == PICK_FILE;
+    unsigned drive = floppy ? slot : slot-1;
+    if (!eject && !image) {
+        for (unsigned i = 0; i < IMAGE_SLOTS; ++i) {
+            if (physical[i] && (i < IMAGE_IDE1) == floppy) {
+                menu_status = "Physical drive already in use";
+                picker_draw();
+                return;
+            }
+        }
+    }
+    bool optical = !floppy && (!image || bare_image_iso(pick_row-1));
+    const char *name = eject ? NULL : image ? bare_media_image(slot, pick_row - 1) :
+                       bare_media_drive(floppy, pick_row == 1);
+    bool ok = eject ? ejectdisk(drive, floppy) : name && insertdisk(drive, floppy, optical, name);
+    if (!ok) {
+        if (image && name)
+            bare_media_release_image(slot);
+        /* OSD pauses the guest, including an outstanding ATA transfer.
+         * Leave the medium attached and let the guest drain it first. */
+        if (eject) {
+            picker = PICK_NONE;
+            menu_status = "Drive busy. Resume guest, then try Eject again.";
+            bare_serial("Bare86: OSD eject deferred, drive busy\n");
+            menu_draw();
+            return;
+        }
+        menu_status = image ? "Invalid or unreadable image" : "Drive or medium unavailable";
+        picker_draw();
+        return;
+    }
+    physical[slot] = !eject && !image;
+    if (!eject && optical)
+        ide_change_cd(drive < 2 ? pc->ide : pc->ide2, drive % 2, ata_get_dev(drive), 1);
+    short_label(mounted_label[slot], eject ? "" : image ? bare_image_name(pick_row-1) :
+                pick_row == 1 ? "USB drive" : "Internal drive", 36);
+    menu_status = eject ? "Media ejected" : mounted_label[slot];
+    bare_serial(eject ? "Bare86: OSD media ejected\n" : "Bare86: OSD media inserted\n");
+    picker = PICK_NONE;
+    menu_draw();
 }
 
 static void menu_open(unsigned row)
@@ -422,8 +655,10 @@ static void menu_open(unsigned row)
     bare_serial("Bare86: OSD opened\n");
 }
 
+static void clear_framebuffer(const BareFramebuffer *fb);
 static void menu_close(void)
 {
+    picker = PICK_NONE;
     menu_power_open = false;
     if (settingsui_is_open())
         settingsui_close();
@@ -431,6 +666,12 @@ static void menu_close(void)
         osd_hide();
     free(menu_surface);
     menu_surface = NULL;
+    if (bare_settings_machine() && (menu_framebuffer->width != (unsigned)surface_width ||
+        menu_framebuffer->height != (unsigned)surface_height ||
+        (g_picture == PICTURE_4_3 && surface_width*3 != surface_height*4))) {
+        clear_framebuffer(menu_framebuffer);
+        if (framebuffer_shadow) memset(framebuffer_shadow->valid, 0, sizeof(framebuffer_shadow->valid));
+    }
     present_surface(menu_framebuffer, surface, 0, 0, surface_width, surface_height);
     bare_virgl_restore_scanout();
     __atomic_store_n(&vga_snapshot_dirty, 1, __ATOMIC_RELEASE);
@@ -461,6 +702,10 @@ static void menu_key(PC *pc, unsigned key)
             menu_close();
         return;
     }
+    if (picker != PICK_NONE) {
+        picker_key(pc, key);
+        return;
+    }
     if (menu_power_open) {
         if (key == 1) {
             menu_power_open = false;
@@ -468,7 +713,7 @@ static void menu_key(PC *pc, unsigned key)
         } else if (host_suspend_available && bare_virgl_s3_ready() && (key == 0x1c || key == 0xe01c)) {
             host_suspend_pending = true;
         } else if (host_suspend_available && bare_virgl_s3_ready() && key == 0x26) { /* L */
-            host_suspend_on_lid = !host_suspend_on_lid;
+            bare_lid_set(!bare_lid_get());
             suspend_lid = bare_laptop_lid_read();
             menu_power_draw();
         }
@@ -478,11 +723,15 @@ static void menu_key(PC *pc, unsigned key)
         menu_close();
         return;
     }
-    const unsigned row_count = menu_power_available ? MENU_ROWS : MENU_POWER;
-    if (key == 0xe048)
-        menu_row = (menu_row + row_count - 1) % row_count;
-    else if (key == 0xe050)
-        menu_row = (menu_row + 1) % row_count;
+    if (key == 0xe048 || key == 0xe050) {
+        unsigned order[MENU_ROWS];
+        const unsigned row_count = menu_order(order);
+        for (unsigned i = 0; i < row_count; ++i)
+            if (menu_row == order[i]) {
+                menu_row = order[(i + (key == 0xe048 ? row_count-1 : 1)) % row_count];
+                break;
+            }
+    }
     else if (key == 0x1c || key == 0xe01c) {
         if (menu_row <= MENU_RESET) {
             if (menu_row == MENU_RESET)
@@ -496,7 +745,7 @@ static void menu_key(PC *pc, unsigned key)
             bare_serial("Bare86: power OSD opened\n");
             return;
         }
-        if (menu_row >= MENU_BOOT_FLOPPY) {
+        if (menu_row >= MENU_BOOT_FLOPPY && menu_row <= MENU_BOOT_CD) {
             if (boot_medium_present(menu_row)) {
                 /* SeaBIOS devices are floppy=1, disk=2, CD=3, in priority order. */
                 const uint16_t order[] = {0x321, 0x312, 0x213};
@@ -510,6 +759,16 @@ static void menu_key(PC *pc, unsigned key)
             return;
         }
         bool floppy = menu_row == MENU_FLOPPY;
+        if (installed_osd) {
+            picker = PICK_DRIVE;
+            unsigned slot = drive_slot();
+            if (slot >= IMAGE_SLOTS) return;
+            pick_row = slot_present(slot) ? 3 : 2;
+            menu_status = NULL;
+            if (pick_row == 3) picker_key(pc, key);
+            else picker_draw();
+            return;
+        }
         const char *name = floppy ? bare_media_floppy_name() : bare_media_name(BARE_MEDIA_OPTICAL);
         if (name) {
             uint8_t drive = floppy ? 0 : 2;
@@ -535,8 +794,18 @@ static void menu_key(PC *pc, unsigned key)
 
 typedef enum { INPUT_PS2, INPUT_XHCI, INPUT_UHCI, INPUT_OHCI, INPUT_COUNT } InputSource;
 
+/* The setup guest cannot request a host reset on its own. Also require
+ * the confirmation sequence from the local keyboard in the test session. */
+static bool testing_pc;
+static uint64_t reset_prompt, reset_confirm;
 static void keyboard_event(PC *pc, unsigned key, bool make, InputSource input)
 {
+    if (!pc) {
+        if (make && boot_server) bare_ftp_key(key);
+        else if (make && key == 0x2d) boot_server = true;
+        else if (make && (key == 1 || key == 28)) skip_server = true;
+        return;
+    }
     unsigned source = 1u << input;
     static uint8_t held[256];
     static bool forwarded[256];
@@ -556,14 +825,23 @@ static void keyboard_event(PC *pc, unsigned key, bool make, InputSource input)
         if (held[slot] || !(previous & source))
             return;
     }
+    if (testing_pc && make && !previous && !guest_paused) {
+        uint64_t now = bare_time_us();
+        /* Require the physical selection and confirmation as well as a
+         * reset from the dedicated diagnostic guest. Ignore key repeats. */
+        const unsigned scan = key & 0x7f;
+        reset_confirm = scan == 0x1c && now < reset_prompt ? now + 2000000 : 0;
+        reset_prompt = (scan == 0x4d || scan == 0x50) ? now + 30000000 : 0;
+    }
     bool meta = held[LEFT_META] || held[RIGHT_META];
     if ((key == 0x57 || key == 0x58) &&
         (shortcut_down[key - 0x57] || (make && meta && menu_framebuffer))) {
         if (make && !shortcut_down[key - 0x57]) {
             pending_meta[0] = pending_meta[1] = false;
+            bool toggle = guest_paused && (settingsui_is_open() == (key == 0x57));
             if (guest_paused)
                 menu_close();
-            else
+            if (!toggle)
                 menu_open(key == 0x58 ? MENU_FLOPPY : MENU_SETTINGS);
         }
         shortcut_down[key - 0x57] = make;
@@ -762,6 +1040,12 @@ static void mouse_event(PC *pc, InputSource source, int x, int y, int dz, int bu
 {
     static MouseScale scales[INPUT_COUNT];
     static int held[INPUT_COUNT], forwarded;
+    if (!pc->mouse_enabled) {
+        memset(held, 0, sizeof(held));
+        if (forwarded) ps2_mouse_event(pc->mouse, 0, 0, 0, 0);
+        forwarded = 0;
+        return;
+    }
     held[source] = buttons;
     buttons = 0;
     for (unsigned i = 0; i < INPUT_COUNT; ++i)
@@ -822,7 +1106,7 @@ static void poll_ps2(PC *pc)
         if (status & 0xc0)
             continue;
         if (status & 0x20) {
-            mouse_byte(pc, code);
+            if (pc) mouse_byte(pc, code);
             continue;
         }
         if (code == 0xe0) {
@@ -895,6 +1179,51 @@ static void poll_usb_keyboard(PC *pc)
     }
 }
 
+static void poll_boot_input(void)
+{
+    poll_ps2(NULL);
+    bare_xhci_poll();
+    bare_uhci_poll();
+    bare_ohci_poll();
+    poll_usb_keyboard(NULL);
+}
+
+static void boot_irq(void *pic, int irq, int level)
+{
+    (void)pic; (void)irq; (void)level;
+}
+
+static void boot_extras(const BareBoot *boot, const BareFramebuffer *fb)
+{
+    if (!boot->setup_ftp) {
+        bare_start_step("X  FTP server     Enter  Continue boot");
+        bare_serial("Bare86: FTP boot prompt\n");
+        uint64_t start = bare_time_us();
+        while (!skip_server && !boot_server && bare_time_us() - start < 3000000)
+            poll_boot_input();
+        if (!boot_server) return;
+    }
+    boot_server = true;
+    bare_start_step("Finding installed FTP volumes");
+    bare_ftp_scan(boot->firmware == BARE_UEFI);
+    NE2000State *card = isa_ne2000_init(0x300, 9, NULL, boot_irq);
+    bare_ethernet_bind(card, boot->firmware == BARE_UEFI);
+    bare_net_card(card);
+    bare_ftp_open();
+    while (bare_ftp_step()) {
+        poll_boot_input();
+        if (osd_take_dirty()) {
+            memset(surface, 0, sizeof(surface));
+            osd_render((uint8_t *)surface, surface_width * 4, surface_width, surface_height);
+            present_surface(fb, surface, 0, 0, surface_width, surface_height);
+        }
+    }
+    out8(0x64, 0xfe);
+    for (unsigned i = 0; i < 100000; ++i) cpu_pause();
+    out8(0xcf9, 0x06);
+    bare_halt();
+}
+
 _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuffer)
 {
     bool pace_pending = (boot->flags & BARE_NT5_PROFILE) != 0;
@@ -906,9 +1235,11 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
         if (framebuffer->height < SURFACE_HEIGHT)
             surface_height = (int)framebuffer->height;
     }
+    bare_start_step("Preparing guest memory");
     if (!bare_heap_init(boot->memory))
         wyse_fatal("guest heap missing");
     bare_gpu_driver_set_boot_info(boot);
+    bare_start_step("Reading ACPI tables");
     menu_power_available = bare_laptop_start(boot, framebuffer);
 #ifdef BARE86_LAPTOP_ACPI
     acpi_select_laptop_profile(menu_power_available);
@@ -920,68 +1251,99 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
             wyse_fatal("Voodoo2 scanout buffer unavailable");
     }
 
+    bare_start_step("Starting USB controllers");
+    installed_osd = boot->local_disk;
+    image_high_mmio = boot->firmware == BARE_UEFI;
+    testing_pc = boot->setup_test;
     rom = boot->rom;
     video_rom = boot->video_rom;
-    if ((boot->flags & (BARE_USE_XHCI | BARE_ETHERNET)) || boot->usb_optical || boot->usb_floppy) {
+    if (installed_osd || (boot->flags & (BARE_USE_XHCI | BARE_ETHERNET)) || boot->usb_optical || boot->usb_floppy) {
         bool keyboard = (boot->flags & BARE_USB_KEYBOARD) != 0;
         bool mouse = (boot->flags & BARE_USB_MOUSE) != 0;
         bare_xhci_start(boot->firmware == BARE_UEFI, keyboard, mouse,
-                        ((boot->flags & BARE_EXTERNAL_USB) != 0) + boot->usb_optical + boot->usb_floppy,
-                        boot->usb_optical || boot->usb_floppy, boot->usb_floppy,
+                        installed_osd ? 3 : ((boot->flags & BARE_EXTERNAL_USB) != 0) + boot->usb_optical + boot->usb_floppy,
+                        installed_osd || boot->usb_optical || boot->usb_floppy, installed_osd || boot->usb_floppy,
                         (boot->flags & BARE_USB_AUDIO) != 0,
                         (boot->flags & BARE_ETHERNET) != 0);
         bare_uhci_start(keyboard, mouse);
         bare_ohci_start(boot->firmware == BARE_UEFI, keyboard, mouse);
     }
+    if ((boot->local_disk || boot->setup_ftp) && (boot->flags & BARE_ETHERNET) &&
+        have_fb && surface_width >= OSD_COLS * OSD_CELL_W && surface_height >= OSD_ROWS * OSD_CELL_H) {
+        initialize_ps2();
+        boot_extras(boot, framebuffer);
+    }
+    if (boot->setup_ftp) wyse_fatal("FTP needs Ethernet and a graphical display");
+    bare_start_step("Checking boot disk identity");
     const bool settings = (boot->flags & BARE_SETTINGS_DISK) != 0;
-    const unsigned pci_disks = (boot->flags & BARE_PCI_GAMES) ? 2 : 1;
-    const bool ahci = (boot->flags & BARE_EXTERNAL_AHCI) != 0;
-    const bool nvme = (boot->flags & BARE_EXTERNAL_NVME) != 0;
+    if (boot->local_disk) {
+        if (!boot->volume_id)
+            wyse_fatal("missing boot disk signature");
+        bare_ahci_local(boot->volume_id);
+        bare_nvme_local(boot->volume_id);
+    }
+    const unsigned pci_disks = boot->local_disk || (boot->flags & BARE_PCI_GAMES) ? 2 : 1;
+    const bool ahci = boot->local_disk || (boot->flags & BARE_EXTERNAL_AHCI) != 0;
+    const bool nvme = boot->local_disk || (boot->flags & BARE_EXTERNAL_NVME) != 0;
+    bare_start_step("Detecting SATA / AHCI devices");
     if (ahci || settings)
         bare_ahci_scan(ahci ? pci_disks : 0, settings);
+    bare_start_step("Detecting NVMe devices");
     if (nvme || settings)
         bare_nvme_scan(boot->firmware == BARE_UEFI, nvme ? pci_disks : 0, settings);
-    bare_settings_open(boot->flags);
+    bare_start_step("Reading device settings");
+    bare_settings_open(installed_osd ? boot->flags & ~BARE_SETTINGS_DISK : boot->flags);
+    bare_start_step("Opening the guest disk");
     if (!bare_media_init(boot))
-        wyse_fatal("configured companion guest disk missing or unsupported");
+        wyse_fatal(boot->local_disk ? bare_media_error() :
+                   "configured companion guest disk missing or unsupported");
+    int cpu_profile = pace_pending ? PC_CPU_PENTIUM_III : PC_CPU_PENTIUM;
+    int vga_kb = bare_wgpu_workspace_mib(boot->flags) ? 8192 : 4096;
+    if (installed_osd)
+        bare_settings_local(boot->guest_mib, cpu_profile, vga_kb, have_voodoo);
     bare_settings_load();
     const unsigned wgpu_workspace_mib = (unsigned)bare_settings_wgpu_get();
     PCConfig config = {
         .bios = "bios.bin",
         .vga_bios = video_rom.size ? "vgabios.bin" : NULL,
-        .mem_size = (long)boot->guest_mib << 20,
+        .mem_size = (long)(installed_osd ? (unsigned)config_get_mem_size_mb() : boot->guest_mib) << 20,
         /* Leave room for textures beside 32-bit color and depth buffers. */
-        .vga_mem_size = (bare_wgpu_workspace_mib(boot->flags) ? 8 : 4) * 1024 * 1024,
+        .vga_mem_size = (installed_osd ? config_get_vga_mem_kb() : vga_kb) * 1024,
         .width = surface_width,
         .height = surface_height,
         .vga_force_8dm = surface_width < 720,
         .ide_bus_master = pace_pending,
-        .cpu_gen = pace_pending ? PC_CPU_PENTIUM_III : PC_CPU_PENTIUM,
-        .fpu = 1,
+        .cpu_gen = installed_osd ? config_get_cpu_gen() : cpu_profile,
+        .fpu = installed_osd ? config_get_fpu() : 1,
         .wgpu_mb = wgpu_workspace_mib,
-        .voodoo2 = have_voodoo,
-        .voodoo2_mem = 12,
+        .voodoo2 = installed_osd ? config_get_voodoo2() : have_voodoo,
+        .voodoo2_mem = installed_osd ? config_get_voodoo2_mem() : 12,
         .enable_serial = 1,
     };
     config.fdd[0] = bare_media_floppy_name();
     if (!bare_media_floppy())
         config.ata[0] = bare_media_name(BARE_MEDIA_PRIMARY);
-    config.ata[1] = bare_media_name(BARE_MEDIA_SECONDARY);
+    if (testing_pc)
+        config.ata[0] = bare_media_name(BARE_MEDIA_SECONDARY);
+    else
+        config.ata[1] = bare_media_name(BARE_MEDIA_SECONDARY);
     config.ata[2] = bare_media_name(BARE_MEDIA_OPTICAL);
     config.iscd[2] = config.ata[2] != NULL;
 
+    bare_start_step("Starting CPU cores");
     bare_smp_init(boot);
     if (have_fb) {
         if (surface_width >= OSD_COLS * OSD_CELL_W && surface_height >= OSD_ROWS * OSD_CELL_H)
             menu_framebuffer = framebuffer;
         osd_init();
         settingsui_init();
-        clear_framebuffer(framebuffer);
     }
+    bare_start_step("Preparing graphics");
     if (boot->flags & BARE_EXPERIMENTAL_GEN8)
         bare_gen8_configure();
     bare_virgl_configure(!have_fb);
     bare_virgl_set_scanout_size((unsigned)surface_width, (unsigned)surface_height);
+    bare_start_step("Creating the virtual PC");
     PC *pc = pc_new(have_fb ? present : NULL, NULL, (void *)framebuffer,
                     (uint8_t *)surface, &config);
     if (!pc)
@@ -1019,16 +1381,21 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
         bare_svm_probe(&pc->cpu->cb, pc->phys_mem, (size_t)pc->phys_mem_size);
     }
 #endif
+    accelerated_cpu = hardware_cpu;
     if (hardware_cpu)
         pace_pending = false;
     else
         bare_serial("Bare86: software CPU backend\n");
+    bare_start_step("Starting audio");
     const uint32_t audio_flags = bare_settings_audio_flags();
     const BareHdaAnalogPreference hda_analog = bare_settings_hda_analog_get();
     const bool late_usb_audio = (audio_flags & BARE_HDA_AUDIO) && (boot->flags & BARE_USB_AUDIO);
     bool audio = audio_flags && bare_audio_start(pc, boot->firmware == BARE_UEFI, audio_flags, hda_analog);
+    bare_start_step("Starting Ethernet");
     if (boot->flags & BARE_ETHERNET)
         bare_ethernet_bind(pc->ne2000, boot->firmware == BARE_UEFI);
+    if (testing_pc)
+        ((uint8_t *)(uintptr_t)boot->disk.base)[500] = ne2000_host_attached();
     const bool wgpu_smp = wgpu_workspace_mib && (boot->flags & BARE_WGPU_SMP);
     if (have_voodoo && have_fb)
         voodoo_helper = pc->voodoo2;
@@ -1039,6 +1406,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
     bare_timer_retry_before_workers(boot);
     extern bool (*g_vga_core_pause)(void);
     g_vga_core_pause = bare_s3_park_requested;
+    bare_start_step("Starting display and audio workers");
     unsigned workers = bare_smp_workers(audio && bare_audio_has_worker() ? bare_audio_worker : NULL,
                                         have_fb ? pc_vga_core_run : NULL,
                                         (boot->flags & BARE_SMT_DISPLAY) != 0);
@@ -1055,6 +1423,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
         voodoo2_set_split(voodoo_helper, true, true);
         bare_serial("Bare86: Voodoo2 shares display core\n");
     }
+    bare_start_step("Starting keyboard and mouse");
     initialize_ps2();
     host_suspend_available = menu_power_available && bare_s3_available(boot, framebuffer);
     if (host_suspend_available && bare_virgl_s3_ready())
@@ -1073,7 +1442,10 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
     bool reported_ide_dma = false;
     uint64_t audio_now = 0;
     bool usb_audio_clock_pending = false;
+    if (have_fb) clear_framebuffer(framebuffer);
     bool guest_started = false;
+    uint64_t speed_anchor = 0;
+    unsigned speed_budget = 0;
     for (;;) {
         bool audio_output_live = audio;
         if (workers & BARE_WORKER_AUDIO) {
@@ -1085,7 +1457,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
         }
         const BareLid lid = bare_laptop_poll(pc, !guest_started);
         if (lid != BARE_LID_UNKNOWN) {
-            host_suspend_pending |= host_suspend_on_lid && bare_virgl_s3_ready() && suspend_lid == BARE_LID_OPEN &&
+            host_suspend_pending |= bare_lid_get() && bare_lid_available() && suspend_lid == BARE_LID_OPEN &&
                                     lid == BARE_LID_CLOSED;
             suspend_lid = lid;
         }
@@ -1116,7 +1488,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
                 menu_power_draw();
         }
         poll_ps2(pc);
-        if (boot->fdc_floppy)
+        if (installed_osd || boot->fdc_floppy)
             bare_fdc_poll();
         bare_xhci_poll();
         if (!guest_powered_off && !audio && late_usb_audio && bare_xhci_audio_class())
@@ -1149,6 +1521,14 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
         }
         if (pc->reset_request) {
             pc->reset_request = 0;
+            if (testing_pc && bare_time_us() < reset_confirm) {
+                bare_serial("Bare86: confirmed diagnostic restart\n");
+                out8(0x64, 0xfe);
+                for (unsigned i = 0; i < 100000; ++i)
+                    cpu_pause();
+                out8(0xcf9, 0x06);
+                bare_halt();
+            }
             if (guest_powered_off) {
                 guest_powered_off = false;
                 __atomic_store_n(&g_audio_pause, 0, __ATOMIC_RELEASE);
@@ -1178,10 +1558,29 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
             continue;
         }
         guest_started = true;
+        /* The interpreter runs at most 512 instructions per step. Limit
+         * batches against wall time and never accumulate credit in the OSD. */
+        if (!hardware_cpu && g_cpu_speed_mhz > 0 && !pc->cpu->halt) {
+            uint64_t now = bare_time_us();
+            if (now - speed_anchor >= 1000) {
+                speed_anchor = now;
+                speed_budget = 0;
+            }
+            if (speed_budget > (now-speed_anchor) * (unsigned)g_cpu_speed_mhz) {
+                audio_now = now;
+                cpu_pause();
+                continue;
+            }
+            speed_budget += 512;
+        } else speed_budget = 0;
         pc_step(pc);
         if (pc->shutdown_state == 8) {
             pc->shutdown_state = 0;
             ide_sync_idle(1);
+            if (installed_osd && bare_restart_get()) {
+                pc->reset_request = 1;
+                continue;
+            }
             guest_powered_off = true;
             __atomic_store_n(&g_audio_pause, 1, __ATOMIC_RELEASE);
             bare_serial("Bare86: Guest powered off\n");

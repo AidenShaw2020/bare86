@@ -51,7 +51,9 @@
 #define BARE_PAYLOAD_FDC_WRITE (1u << 28)
 #define BARE_PAYLOAD_FLOPPY_MASK (BARE_PAYLOAD_USB_FLOPPY | BARE_PAYLOAD_FDC_FLOPPY)
 #define BARE_PAYLOAD_MEDIA_MASK (BARE_PAYLOAD_USB_OPTICAL | BARE_PAYLOAD_FLOPPY_MASK | BARE_PAYLOAD_FDC_WRITE)
-#define BARE_PAYLOAD_GUEST_MIB_MASK 0x7fffu
+#define BARE_PAYLOAD_LOCAL (1u << 14)
+#define BARE_PAYLOAD_TEST (1u << 13)
+#define BARE_PAYLOAD_GUEST_MIB_MASK 0x1fffu
 #define BARE_AUDIO_FLAGS (BARE_HDA_AUDIO | BARE_DISPLAY_AUDIO)
 #define BARE_EXTERNAL_PCI (BARE_EXTERNAL_AHCI | BARE_EXTERNAL_NVME)
 #define BARE_EXTERNAL_DISKS (BARE_EXTERNAL_IDE | BARE_EXTERNAL_PCI | BARE_EXTERNAL_USB)
@@ -64,7 +66,8 @@ typedef struct {
     uint32_t video_rom_size;
     uint32_t disk_size;
     uint32_t flags;
-    /* Low 15 bits are guest RAM. Bit 15 enables a prepared companion disk.
+    /* Low 13 bits are guest RAM. Bits 13 and 14 select setup tests or local storage.
+     * Bit 15 enables a prepared companion disk.
      * Bit 28 enables host FDC writes. Bits 29–31 select host FDC floppy, USB floppy
      * and USB optical. Bits 16–27 set the overlay size. */
     uint32_t memory_mib;
@@ -98,6 +101,12 @@ static inline size_t bare_payload_bytes(const BarePayload *payload)
         ((payload->memory_mib & BARE_PAYLOAD_FLOPPY_MASK) == BARE_PAYLOAD_FLOPPY_MASK) ||
         ((payload->memory_mib & BARE_PAYLOAD_FLOPPY_MASK) && payload->disk_size &&
          !(payload->flags & BARE_INLINE_HDD)) ||
+        ((payload->memory_mib & BARE_PAYLOAD_LOCAL) &&
+         (external || payload->disk_size || (payload->memory_mib & (BARE_PAYLOAD_TEST | BARE_PAYLOAD_PERSISTENT_DISK)))) ||
+        ((payload->memory_mib & BARE_PAYLOAD_TEST) &&
+         (payload->flags != (BARE_INLINE_FDD | BARE_ETHERNET | BARE_HDA_AUDIO | BARE_USB_AUDIO |
+                             BARE_USB_KEYBOARD | BARE_USB_MOUSE | BARE_VOODOO2) ||
+          payload->memory_mib != (BARE_PAYLOAD_TEST | 32) || payload->disk_size != 1440 * 1024)) ||
         (external & (external - 1)) ||
         (external && payload->disk_size) ||
         ((payload->memory_mib & BARE_PAYLOAD_PERSISTENT_DISK) &&
@@ -130,6 +139,8 @@ static inline bool bare_payload_bind(BareBoot *boot, BareSpan span)
     boot->disk = (BareSpan){base, payload->disk_size};
     boot->flags = payload->flags;
     boot->guest_mib = payload->memory_mib & BARE_PAYLOAD_GUEST_MIB_MASK;
+    boot->local_disk = (payload->memory_mib & BARE_PAYLOAD_LOCAL) != 0;
+    boot->setup_test = (payload->memory_mib & BARE_PAYLOAD_TEST) != 0;
     boot->persistent_disk = (payload->memory_mib & BARE_PAYLOAD_PERSISTENT_DISK) != 0;
     boot->usb_optical = (payload->memory_mib & BARE_PAYLOAD_USB_OPTICAL) != 0;
     boot->usb_floppy = (payload->memory_mib & BARE_PAYLOAD_USB_FLOPPY) != 0;

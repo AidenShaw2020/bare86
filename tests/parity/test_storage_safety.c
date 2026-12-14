@@ -14,6 +14,7 @@
  *     zero-submission rejection after controller failure (active->failed = true).
  */
 #include "ata.h"
+#include "usb_images.h"
 #include "boot.h"
 #include "floppy_host.h"
 #include "laptop/suspend.h"
@@ -106,6 +107,24 @@ void *malloc(size_t n)
     return p;
 }
 void free(void *p) { (void)p; }
+void *calloc(size_t n, size_t size)
+{
+    if (size && n > sizeof(g_heap) / size) return NULL;
+    void *p = malloc(n*size);
+    return p ? memset(p, 0, n*size) : NULL;
+}
+int snprintf(char *dst, size_t n, const char *fmt, ...)
+{
+    (void)fmt;
+    if (n) dst[0] = 0;
+    return 0;
+}
+void bare_serial_hex(uint64_t value) { (void)value; }
+bool bare_ata_next_native(BareAta *a, unsigned *cursor) { (void)a; (void)cursor; return false; }
+uint32_t bare_image_open(unsigned slot, unsigned i) { (void)slot; (void)i; return 0; }
+void bare_image_close(unsigned slot) { (void)slot; }
+bool bare_image_read(unsigned slot, uint32_t off, void *b, unsigned n)
+{ (void)slot; (void)off; (void)b; (void)n; return false; }
 
 void bare_serial(const char *s) { (void)s; }
 _Noreturn void bare_halt(void) { fail(99); for (;;) {} }

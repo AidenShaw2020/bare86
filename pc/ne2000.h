@@ -41,6 +41,8 @@ uint32_t ne2000_asic_ioport_read(void *opaque, uint32_t addr);
 /* Called from the machine's step: hands the card whatever has arrived. */
 void ne2000_step(NE2000State *s);
 /* Where the frames go and come from; null unbinds. */
+const NE2000Host *ne2000_boot_host(NE2000State *card, uint8_t mac[6]);
+int ne2000_host_attached(void);
 void ne2000_set_host(const NE2000Host *host);
 /* The address the card answers to; see the .c for why it is the adapter's. */
 void ne2000_set_mac(NE2000State *s, const uint8_t mac[6]);

@@ -11,6 +11,11 @@ bool bare_settings_identity(const uint8_t *header);
 bool bare_settings_block_identity(const uint8_t *header, unsigned block_bytes);
 void bare_settings_open(uint32_t flags);
 void bare_settings_load(void);
+void bare_settings_local(int memory, int cpu, int vga, bool voodoo);
+bool bare_settings_machine(void);
+const int *bare_machine_ram_options(int *count);
+const int *bare_machine_vga_options(int *count);
+bool bare_machine_voodoo(void);
 void bare_settings_restore(void);
 const int *bare_settings_wgpu_options(int *count);
 int bare_settings_wgpu_get(void);
@@ -32,5 +37,15 @@ bool bare_settings_available(void);
 void bare_s3_pata_settings_suspend(void);
 void bare_s3_pata_settings_resume(void);
 bool bare_settings_save(void);
+bool bare_settings_dirty(void);
+int bare_3d_get(void);
+void bare_3d_set(int enabled);
+int bare_3d_memory(void);
+int bare_restart_get(void);
+void bare_restart_set(int value);
+int bare_lid_get(void);
+void bare_lid_set(int value);
+bool bare_lid_available(void);
+bool bare_cpu_speed_available(void);
 
 #endif

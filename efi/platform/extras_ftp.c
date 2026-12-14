@@ -1,6 +1,20 @@
+#ifdef BARE86_BUILD
+#include "../../native/ftp/transport.h"
+#define BARE_FTP_DISPATCH
+#include "../../native/ftp/nt/ops.h"
+#define FTP_WELCOME "220 Bare86 FTP\r\n"
+#define FTP_OWNER "bare86 bare86"
+#define FTP_NO_NET "Network adapter unavailable"
+#else
 #include "extras_net.h"
+#define FTP_WELCOME "220 WyseDOS Extras FTP\r\n"
+#define FTP_OWNER "wyse wyse"
+#define FTP_NO_NET "UEFI TCP4 unavailable"
+#endif
 #include "extras_disk.h"
+#ifndef BARE86_BUILD
 #include "ff.h"
+#endif
 #include "ctype.h"
 
 #define TCP_FIN EFI_ERR(104)
@@ -92,7 +106,7 @@ void extras_ftp_start(const ExtrasConfig *config) {
     memcpy(address.dns, config->dns, sizeof(address.dns));
     if (!config->dhcp && !ip_set(config->ip)) { status = "Set a static IP address"; return; }
     if (!config->dhcp && !config->enabled) return;
-    if (!extras_net_begin()) { status = "UEFI TCP4 unavailable"; return; }
+    if (!extras_net_begin()) { status = FTP_NO_NET; return; }
     if (config->dhcp) {
         if (extras_net_pxe_lease(&address)) {
             have_address = true;
@@ -216,7 +230,7 @@ static int list_entry(void) {
         return snprintf(payload, sizeof(payload), "type=%s;size=%llu; %s\r\n",
             dir ? "dir" : "file", (unsigned long long)item.fsize, item.fname);
     if (op == NLST) return snprintf(payload, sizeof(payload), "%s\r\n", item.fname);
-    return snprintf(payload, sizeof(payload), "%crwxr-xr-x 1 wyse wyse %llu Jan 01 2000 %s\r\n",
+    return snprintf(payload, sizeof(payload), "%crwxr-xr-x 1 " FTP_OWNER " %llu Jan 01 2000 %s\r\n",
         dir ? 'd' : '-', (unsigned long long)item.fsize, item.fname);
 }
 
@@ -403,6 +417,10 @@ static void poll_client(void) {
 }
 
 bool extras_ftp_poll(void) {
+#ifdef BARE86_BUILD
+    if (control.failed) { close_client(); status = running; return true; }
+    if (data.failed) { if (op) end_transfer(false); else close_transfer(); }
+#endif
     if (negotiating) {
         int result = extras_net_lease(&address);
         if (!result) return false;
@@ -427,7 +445,7 @@ bool extras_ftp_poll(void) {
     }
     else if (extras_net_accept(&listener, &control, control_peer)) {
         activity = wyse_ticks_us();
-        reply("220 WyseDOS Extras FTP\r\n");
+        reply(FTP_WELCOME);
         if (!control.tcp) extras_net_wait_client(&listener);
         else status = "FTP client connected";
         return true;

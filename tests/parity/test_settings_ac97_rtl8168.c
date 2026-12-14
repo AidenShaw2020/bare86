@@ -103,6 +103,37 @@ CFG_STUB(mix_tandy, g_b0)
 CFG_STUB(mix_covox, g_b0)
 CFG_STUB(mouse_speed, g_mouse_spd)
 CFG_STUB(mouse_invert_y, g_b0)
+static int mem, cpu, fpu, vga, voodoo, vmem, speed, mouse, joystick, headphones, picture;
+CFG_STUB(mem_size_mb, mem)
+CFG_STUB(cpu_gen, cpu)
+CFG_STUB(fpu, fpu)
+CFG_STUB(vga_mem_kb, vga)
+CFG_STUB(voodoo2, voodoo)
+CFG_STUB(voodoo2_mem, vmem)
+CFG_STUB(mouse, mouse)
+CFG_STUB(joystick, joystick)
+CFG_STUB(picture, picture)
+CFG_STUB(mix_headphones, headphones)
+CFG_STUB(speed_mhz, speed)
+void config_note_machine(int size, int profile) { mem = size; cpu = profile; }
+void config_note_fpu(int enabled) { fpu = enabled; }
+void config_note_vga_mem(int kb) { vga = kb; }
+void config_note_voodoo2(int on, int mb) { voodoo = on; vmem = mb; }
+const int *config_mem_options(int *n) { static const int sizes[] = {8, 64, 128}; *n=3; return sizes; }
+const int *config_speed_options(int *n) { static const int speeds[] = {100, 0}; *n=2; return speeds; }
+const int *config_vga_mem_options(int *n) { static const int sizes[] = {4096, 8192}; *n=2; return sizes; }
+bool bare_local_config_read(unsigned slot, uint8_t *data)
+{
+    if (!slot || slot > 2) return false;
+    memcpy(data, g_sectors[slot], 512);
+    return true;
+}
+bool bare_local_config_write(unsigned slot, const uint8_t *data)
+{
+    if (!slot || slot > 2) return false;
+    memcpy(g_sectors[slot], data, 512);
+    return true;
+}
 void config_apply_all(void) {}
 void config_clear_changes(void) {}
 

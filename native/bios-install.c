@@ -1,171 +1,172 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#define INSTALL_GRAPHICS 1
 #include "bios-install-io.h"
+#include "bios.h"
+#include "install-ui.h"
 
-enum { HEADER_LBA = 17, IMAGE_LBA = 18 };
-
-/* Layout of HEADER_LBA (512 bytes):
- *   +0..15:  InstallImage image512 (BAREINS1, payload starts at IMAGE_LBA)
- *   +16..31: optional InstallImage image4k (BAREINS2, 4Kn payload)
- *   +32..39: uint64_t image4k_lba (512B LBA where BAREINS2 payload begins on source media) */
-typedef struct __attribute__((packed)) {
-    InstallImage image512;
-    InstallImage image4k;
+/* 32-sector loader, standard updater body, splash planes, updater stage,
+ * diagnostic runtime, then the install header and the 512B and optional 4Kn disk layouts. */
+enum { HEADER_LBA = 106496, IMAGE_LBA = HEADER_LBA + 1,
+       UPDATE_LBA = 65536 - 32, LOGO_LBA = UPDATE_LBA - 200 };
+typedef struct {
+    InstallImage image512, image4k;
     uint64_t image4k_lba;
+    uint32_t updater_crc;
+    uint8_t palette[48];
+    uint32_t diag_crc;
 } BiosInstallHeader;
-
-_Static_assert(sizeof(BiosInstallHeader) == 40, "BIOS installer header layout");
+_Static_assert(__builtin_offsetof(BiosInstallHeader, palette) == 44, "setup palette offset");
 
 static uint8_t *const mbr = (void *)0x1000;
 static uint8_t *const data = (void *)0x2000;
-/* Stage 2 occupies 0x8000 through 0x9fff. Keep both 16 KiB buffers outside it. */
-static uint8_t *const verify = (void *)0xa000;
+static uint8_t *const verify = (void *)0xc000;
 
-static unsigned find_targets(unsigned boot, const InstallImage *image512,
-                             const InstallImage *image4k, bool have_4k,
-                             Drive targets[MAX_TARGETS])
+extern void bios_stage_enter(unsigned drive, unsigned manifest) __attribute__((noreturn));
+#include "bios-display.h"
+
+static void trace(const char *text) { show(text); }
+static unsigned key(void) { return bios_install_key(); }
+
+static void splash(const Drive *boot, const uint8_t *palette)
 {
-    unsigned count = 0;
-    for (unsigned number = HARD_DISK; number < HARD_DISK + 16 && count < MAX_TARGETS; ++number) {
-        DriveParameters params;
-        if (number == boot || !parameters(number, &params) || (params.flags & EDD_REMOVABLE))
-            continue;
-        const InstallImage *bundle = 0;
-        if (params.bytes_per_sector == INSTALL_SECTOR)
-            bundle = image512;
-        else if (params.bytes_per_sector == INSTALL_SECTOR_4K && have_4k)
-            bundle = image4k;
-        else
-            continue;
-        if (params.sectors < bundle->sectors)
-            continue;
-        Drive drive = {
-            .drive = number,
-            .sector_bytes = params.bytes_per_sector,
-            .sectors = params.sectors,
-        };
-        InstallIo target = {.context = &drive, .read = disk_read};
-        drive.kind = install_target_kind(&target, bundle, params.sectors - 1, verify);
-        if (drive.kind != INSTALL_INELIGIBLE)
-            targets[count++] = drive;
+    __asm__ volatile("int $0x10" : : "a"(0x90) : "memory", "cc");
+    rectangle(0, 0, 80, 480, PANEL);
+    for (unsigned i = 0; i < 16; ++i) {
+        /* Standard mode 10h maps color 6 and high-intensity DAC indices. */
+        out(0x3c8, i == 6 ? 20 : i < 8 ? i : i + 48);
+        for (unsigned c = 0; c < 3; ++c)
+            out(0x3c9, *palette++ >> 2);
     }
-    return count;
+    for (unsigned p = 0; p < 4; ++p) {
+        for (unsigned start = 0; start < 50; start += 25) {
+            if (!disk_io(boot, LOGO_LBA + p * 50 + start, 25, data, EDD_READ))
+                return;
+            plane(1u << p);
+            unsigned src = (uintptr_t)data, dest = start * 512, count = 25 * 512;
+            __asm__ volatile("pushw %%es; pushw $0xa000; popw %%es; rep movsb; popw %%es"
+                             : "+D"(dest), "+S"(src), "+c"(count) : : "memory");
+            plane(15);
+        }
+    }
 }
 
 void bios_installer_main(unsigned boot)
 {
     serial_init();
-    show("Bare86 BIOS installer\n");
-    show("Bare86 installer: validating source\n");
+    trace("Bare86 BIOS installer\n");
     DriveParameters params;
     if (!parameters(boot, &params) || params.bytes_per_sector != INSTALL_SECTOR)
         goto bad_image;
-    Drive source512 = {.drive = boot, .sector_bytes = INSTALL_SECTOR, .first = IMAGE_LBA, .sectors = params.sectors};
-    if (!disk_io(&source512, HEADER_LBA, 1, data, EDD_READ))
+    Drive source = {.drive = boot, .sector_bytes = INSTALL_SECTOR, .sectors = params.sectors};
+    if (!disk_io(&source, HEADER_LBA, 1, data, EDD_READ))
         goto bad_image;
     BiosInstallHeader hdr = *(const BiosInstallHeader *)data;
-    InstallImage image512 = hdr.image512;
-    InstallImage image4k = hdr.image4k;
-    InstallIo io512 = {.context = &source512, .read = disk_read};
-    if (install_sector_size(&image512) != INSTALL_SECTOR ||
-        params.sectors < (uint64_t)IMAGE_LBA + image512.sectors)
+    if (install_sector_size(&hdr.image512) != INSTALL_SECTOR ||
+        params.sectors < (uint64_t)IMAGE_LBA + hdr.image512.sectors)
         goto bad_image;
-
-    bool have_4k = false;
-    Drive source4k = {
-        .drive = boot,
-        .sector_bytes = INSTALL_SECTOR,
-        .first = hdr.image4k_lba,
-        .sectors = params.sectors,
-        .read_as_4k = true,
-    };
-    InstallIo io4k = {.context = &source4k, .read = disk_read};
-    if (install_sector_size(&image4k) == INSTALL_SECTOR_4K) {
-        if (hdr.image4k_lba < (uint64_t)IMAGE_LBA + image512.sectors ||
-            hdr.image4k_lba > params.sectors ||
-            (uint64_t)image4k.sectors * 8u > params.sectors - hdr.image4k_lba)
-            goto bad_image;
-        have_4k = true;
-    }
-
-    /* Inspect attached target sector sizes so we only CRC-validate bundles needed for present disks
-     * (always validating image512 if no 4Kn target is present so bad-source checks stay strict). */
-    bool need_512 = false, need_4k = false;
-    for (unsigned number = HARD_DISK; number < HARD_DISK + 16; ++number) {
-        DriveParameters tp;
-        if (number == boot || !parameters(number, &tp) || (tp.flags & EDD_REMOVABLE))
-            continue;
-        if (tp.bytes_per_sector == INSTALL_SECTOR)
-            need_512 = true;
-        else if (tp.bytes_per_sector == INSTALL_SECTOR_4K && have_4k)
-            need_4k = true;
-    }
-    if (!need_512 && !need_4k)
-        need_512 = true;
-    if (need_512 && !install_validate(&io512, &image512, mbr, data, CHUNK))
+    bool four = install_sector_size(&hdr.image4k) == INSTALL_SECTOR_4K;
+    if (four && (hdr.image4k_lba < (uint64_t)IMAGE_LBA + hdr.image512.sectors ||
+                 hdr.image4k_lba > params.sectors ||
+                 (uint64_t)hdr.image4k.sectors * 8 > params.sectors - hdr.image4k_lba))
         goto bad_image;
-    if (need_4k && !install_validate(&io4k, &image4k, mbr, data, CHUNK_4K))
-        goto bad_image;
-
+    splash(&source, hdr.palette);
+    message("Bare86    /    BIOS setup", "Finding disks...", 0);
     Drive targets[MAX_TARGETS];
-    unsigned count = find_targets(boot, &image512, &image4k, have_4k, targets);
-    if (!count) {
-        show("Bare86 installer: no eligible target\n");
+    Choice items[MAX_TARGETS];
+    unsigned count = 0;
+    bool installed = false;
+    if (!disk_io(&source, 0, 1, mbr, EDD_READ))
+        goto failed;
+    uint32_t boot_crc = install_crc_update(UINT32_MAX, mbr, INSTALL_SECTOR);
+    for (unsigned id = HARD_DISK; id < HARD_DISK + 16 && count < MAX_TARGETS; ++id) {
+        if (id == boot || !parameters(id, &params) || (params.flags & EDD_REMOVABLE))
+            continue;
+        bool big = params.bytes_per_sector == INSTALL_SECTOR_4K;
+        const InstallImage *image = big ? &hdr.image4k : &hdr.image512;
+        if ((big && !four) || !params.sectors)
+            continue;
+        Drive *d = &targets[count];
+        *d = (Drive){.drive = id, .sector_bytes = params.bytes_per_sector, .sectors = params.sectors};
+        InstallIo io = {.context = d, .read = disk_read};
+        /* Some firmwares alias the boot USB under a second drive number. */
+        if (!disk_read(d, 0, 1, verify) || install_crc_update(UINT32_MAX, verify, INSTALL_SECTOR) == boot_crc)
+            continue;
+        /* Match the embedded BIOS boot code or updater slot template,
+         * and require a Bare86 runtime manifest on the target itself. */
+        if (!big && !installed && params.sectors <= UINT32_MAX &&
+            verify[450] == 0xef && verify[510] == 85 && verify[511] == 170 &&
+            disk_read(d, 1 + BIOS_STAGE2_SECTORS, 1, data) && volume_word(data) == BIOS_MAGIC) {
+            for (unsigned i = 0; i < 3; ++i) {
+                unsigned size = i == 2 ? BIOS_SLOT_OFFSET + 4 : 440;
+                if (!disk_read(&source, BIOS_UPDATER_SECTORS + 2 + i, 1, data)) continue;
+                unsigned j = 0;
+                while (j < size && data[j] == verify[j]) ++j;
+                if (j == size) installed = true;
+            }
+        }
+        if (params.sectors < image->sectors) continue;
+        char name[] = "BIOS disk 0x80";
+        name[13] = "0123456789ABCDEF"[id & 15];
+        if (describe(&items[count], &io, image, d->sectors - 1, verify, name))
+            ++count;
+    }
+    unsigned selected;
+    for (;;) {
+        selected = choose(items, count, installed);
+        if (selected != DIAGNOSTICS && selected != FTP_SETUP) break;
+        setup_ftp = selected == FTP_SETUP;
+        if (setup_ftp || host_tests((void *)data, items, count)) {
+            if (setup_ftp) {
+                trace("Bare86 installer: FTP selected\n");
+                message("FTP server", "Starting network services...", 0);
+            } else message("HARDWARE TEST", "Starting the diagnostic PC...", 0);
+            if (!disk_io(&source, 65537, 16, data, EDD_READ) ||
+                ~install_crc_update(UINT32_MAX, data, 8192) != hdr.diag_crc)
+                goto failed;
+            *(volatile uint32_t *)0x7c00 = setup_ftp ? 0x46543842u : 0;
+            bios_stage_enter(boot, 65536 + 17);
+        }
+        splash(&source, hdr.palette);
+    }
+    if (selected == RESTART) {
+restart:
+        out(0x64, 0xfe);
+        out(0xcf9, 6);
         return;
     }
-    static const char hex[] = "0123456789ABCDEF";
-    show("Choose a blank disk or resume an interrupted installation. Escape cancels.\n");
-    for (unsigned i = 0; i < count; ++i) {
-        show_char((char)('1' + i));
-        show(". BIOS disk 0x");
-        show_char(hex[(targets[i].drive >> 4) & 15]);
-        show_char(hex[targets[i].drive & 15]);
-        show("  ");
-        uint64_t mib = targets[i].sector_bytes == INSTALL_SECTOR_4K
-                           ? (targets[i].sectors >> 8)
-                           : (targets[i].sectors >> 11);
-        if (mib <= UINT32_MAX)
-            decimal((uint32_t)mib);
-        else
-            show(">4294967295");
-        show(targets[i].sector_bytes == INSTALL_SECTOR_4K ? " MiB [4Kn]" : " MiB [512B]");
-        show(targets[i].kind == INSTALL_RESUME ? " (resume)\n" : " (blank)\n");
-        if (targets[i].kind == INSTALL_RESUME)
-            show("Bare86 installer: resumable target\n");
+    if (selected == CANCEL) {
+        message("Installation canceled", "No changes made. Remove the USB drive and restart.", 0);
+        trace("Bare86 installer: canceled\n");
+        return;
     }
-    show("Bare86 installer: select target\n");
-    unsigned selected = bios_install_key();
-    if (selected < '1' || selected - '1' >= count)
-        goto canceled;
-    Drive *drive = &targets[selected - '1'];
-    const bool is_4k = drive->sector_bytes == INSTALL_SECTOR_4K;
-    const InstallImage *chosen_image = is_4k ? &image4k : &image512;
-    const InstallIo *chosen_source = is_4k ? &io4k : &io512;
-    const unsigned chosen_chunk = is_4k ? CHUNK_4K : CHUNK;
-    show(is_4k ? "Bare86 installer: selected 4Kn target\n" : "Bare86 installer: selected 512B target\n");
-    show(drive->kind == INSTALL_RESUME ?
-         "Resume writing the interrupted installation. Press Y to confirm.\n" :
-         "The installer will overwrite the target region. Press Y to confirm.\n");
-    show("Bare86 installer: confirm target\n");
-    unsigned confirmation = bios_install_key();
-    if (confirmation != 'y' && confirmation != 'Y')
-        goto canceled;
-    show("Checking the target and verifying the installation.\n");
+    if (selected == UPDATE) {
+        message("Bare86    /    BIOS update", "Loading the update tool...", 0);
+        if (!disk_io(&source, UPDATE_LBA, 32, data, EDD_READ) ||
+            ~install_crc_update(UINT32_MAX, data, 16384) != hdr.updater_crc)
+            goto failed;
+        bios_stage_enter(boot, 0);
+    }
+    Drive *drive = &targets[selected];
+    const Choice *choice = &items[selected];
+    source.first = choice->is4k ? hdr.image4k_lba : IMAGE_LBA;
+    source.read_as_4k = choice->is4k;
+    const InstallImage *image = choice->is4k ? &hdr.image4k : &hdr.image512;
+    InstallIo input = {.context = &source, .read = disk_read};
     InstallIo target = {.context = drive, .read = disk_read, .write = disk_write};
     if (!parameters(drive->drive, &params) || params.sectors != drive->sectors ||
         params.bytes_per_sector != drive->sector_bytes || (params.flags & EDD_REMOVABLE) ||
-        !chosen_source->read(chosen_source->context, 0, 1, mbr) ||
-        !install_copy(chosen_source, &target, chosen_image, drive->sectors - 1, drive->kind,
-                      mbr, data, verify, chosen_chunk)) {
-        show("Bare86 installer: installation failed\n");
-        return;
-    }
-    show("Bare86 installer: target installed and verified\n");
-    show("Restart without the installer image.\n");
+        !install_probe(&input, image, mbr, data) ||
+        !install_run(&input, &target, image, drive->sectors - 1, choice->kind,
+                     mbr, data, verify, choice->is4k ? CHUNK_4K : CHUNK,
+                     choice->kind == INSTALL_OCCUPIED, choice->identity, progress_ui))
+        goto failed;
+    installed_screen();
+    goto restart;
+failed:
+    message("Installation stopped", "Disk or verification error. Check both drives before retrying.", 0);
+    trace("Bare86 installer: installation failed\n");
     return;
-
 bad_image:
-    show("Bare86 installer: source validation failed\n");
-    return;
-canceled:
-    show("Bare86 installer: canceled\n");
+    bios_line(0, "Invalid Bare86 installer header", 31, 7);
+    trace("Bare86 installer: source validation failed\n");
 }

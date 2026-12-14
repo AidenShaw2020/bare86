@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "laptop/suspend.h"
 #include "hda.h"
+#include "config_save.h"
 #include "display.h"
 #include "hda_display.h"
 #include "host_audio.h"
@@ -47,7 +48,7 @@ typedef struct {
     Widget path[ROUTE_DEPTH];
     unsigned codec, group, length, pin_caps;
     HdaDisplay link;
-    bool amd;
+    bool amd, headphones;
 } HdaRoute;
 
 typedef struct HdaController {
@@ -565,6 +566,9 @@ static bool codec_output(bool digital, bool live, HdaRoute *amd_candidate,
             }
             HdaRoute route = {.codec = command->codec, .group = group, .pin_caps = pin_caps,
                               .link = link, .amd = amd_candidate != NULL};
+            uint32_t pin_config;
+            route.headphones = !digital && verb(node, 0xf1c, 0, &pin_config) &&
+                               ((pin_config >> 20) & 15) == 2;
             route.length = find_converter(group, node, route.path, 0, digital);
             if (!route.length)
                 continue;
@@ -1261,6 +1265,12 @@ static void pump_hda(BareAudioFill fill, bool worker)
             }
         }
         fill(controller->pcm[controller->played], FRAMES);
+        if (controller->route.headphones) {
+            int gain = __atomic_load_n(&g_mix_level[MIX_HEADPHONES], __ATOMIC_RELAXED);
+            int16_t *samples = (int16_t *)controller->pcm[controller->played];
+            if (gain >= 0 && gain < 16)
+                for (unsigned i = 0; i < FRAMES * 2; ++i) samples[i] = (samples[i] * gain) >> 4;
+        }
         if (__atomic_load_n(&display_muted, __ATOMIC_ACQUIRE) ||
             __atomic_load_n(&analog_muted, __ATOMIC_ACQUIRE))
             memset(controller->pcm[controller->played], 0, PERIOD_BYTES);

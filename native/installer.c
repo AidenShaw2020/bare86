@@ -25,7 +25,6 @@ typedef struct {
     uint32_t media_id, sector_bytes;
     uint64_t last;
     unsigned bundle_index;
-    InstallTarget kind;
 } Target;
 
 typedef struct {
@@ -40,10 +39,157 @@ typedef struct {
     uint8_t *mbr;
 } InstallBundle;
 
-void install_show(EFI_SYSTEM_TABLE *system, const CHAR16 *text)
+static void install_show(EFI_SYSTEM_TABLE *system, const CHAR16 *text)
 {
     if (system->ConOut)
         system->ConOut->OutputString(system->ConOut, text);
+}
+
+#include "font8x16.h"
+#include "install-ui.h"
+extern const uint8_t bare_logo_pixels[];
+
+static EFI_SYSTEM_TABLE *console;
+static volatile uint32_t *pixels;
+static unsigned stride, scale, left, top;
+static bool rgb;
+
+static uint32_t device_color(uint32_t c)
+{
+    return rgb ? (c >> 16) | (c & 0xff00) | ((c & 255) << 16) : c;
+}
+
+static void fill(unsigned x, unsigned y, unsigned w, unsigned h, uint32_t color)
+{
+    volatile uint32_t *row = pixels + (top + y * scale) * stride + left + x * scale;
+    for (unsigned j = 0; j < h * scale; ++j) {
+        for (unsigned i = 0; i < w * scale; ++i)
+            row[i] = color;
+        row += stride;
+    }
+}
+
+static const uint32_t palette[] = {0x00071d, 0x39435a, 0xc9d4e3, 0x8fd3e8, 0xffffff, 0xf2c66d};
+
+static void rectangle(unsigned x, unsigned y, unsigned w, unsigned h, unsigned color)
+{
+    if (pixels)
+        fill(x * 8, y, w * 8, h, device_color(palette[color]));
+}
+
+static void caption(unsigned row, unsigned center, const char *text, unsigned color)
+{
+    unsigned len = 0;
+    while (text[len] && len < 78)
+        ++len;
+    if (!pixels) {
+        if (row == 27 && text[0] >= '0' && text[0] <= '9')
+            return;
+        CHAR16 str[81];
+        for (unsigned i = 0; i < len; ++i)
+            str[i] = (uint8_t)text[i];
+        str[len] = '\r';
+        str[len+1] = '\n';
+        str[len+2] = 0;
+        install_show(console, str);
+        return;
+    }
+    unsigned x = (center * 2 - len) / 2 * 8;
+    for (unsigned k = 0; k < len; ++k)
+        for (unsigned j = 0; j < 16; ++j)
+            for (unsigned i = 0; i < 8; ++i)
+                if (font_8x16[(uint8_t)text[k] * 16 + j] & (1u << i))
+                    fill(x + k * 8 + i, row * 16 + j, 1, 1, device_color(palette[color]));
+}
+
+static void setup_screen(EFI_SYSTEM_TABLE *system)
+{
+    static const EFI_GUID guid = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
+    EFI_GRAPHICS_OUTPUT_PROTOCOL *gop;
+    console = system;
+    if (EFI_ERROR(system->BootServices->LocateProtocol(&guid, NULL, (void **)&gop)) ||
+        !gop || !gop->Mode || !gop->Mode->Info)
+        return;
+    EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE *m = gop->Mode;
+    EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *i = m->Info;
+    unsigned w = i->HorizontalResolution, h = i->VerticalResolution;
+    stride = i->PixelsPerScanLine;
+    if (w < 640 || h < 480 || stride < w || i->PixelFormat > 1 || !m->FrameBufferBase ||
+        m->FrameBufferBase > UINTPTR_MAX || m->FrameBufferSize > UINTPTR_MAX - m->FrameBufferBase ||
+        (uint64_t)stride * h > m->FrameBufferSize / 4)
+        return;
+    pixels = (void *)(uintptr_t)m->FrameBufferBase;
+    rgb = !i->PixelFormat;
+    scale = w >= 1280 && h >= 960 ? 2 : 1;
+    left = (w - 640 * scale) / 2;
+    top = (h - 480 * scale) / 2;
+    for (unsigned y = 0; y < h; ++y)
+        for (unsigned x = 0; x < w; ++x)
+            pixels[y * stride + x] = device_color(0x00071d);
+    for (unsigned y = 0; y < 318; ++y)
+        for (unsigned x = 0; x < 480; ++x) {
+            const uint8_t *p = bare_logo_pixels + (y * 424 / 318 * 640 + x * 640 / 480) * 3;
+            fill(80 + x, y + 1, 1, 1, device_color(p[0] << 16 | p[1] << 8 | p[2]));
+        }
+}
+
+static unsigned key(void) { return install_key(console); }
+static void trace(const char *text) { bare_serial(text); }
+
+static bool update_done;
+
+static void finish_update(EFI_SYSTEM_TABLE *system)
+{
+    if (!update_done) {
+        key();
+        return;
+    }
+    while (key() != 13) { }
+    system->RuntimeServices->ResetSystem(0, EFI_SUCCESS, 0, NULL);
+}
+
+void update_screen(const char *title, const char *detail, unsigned percent)
+{
+    if (percent == 100) {
+        popup(title);
+        line(24, "Remove the USB drive before restarting.", WHITE);
+        button(40, "Restart computer", true);
+        update_done = true;
+    } else if (detail) {
+        message(title, detail, percent);
+    } else {
+        clear_panel();
+        line(20, title, WHITE);
+    }
+}
+
+static char update_names[9][78];
+
+void update_target(unsigned index, const CHAR16 *name, bool pending, bool restore)
+{
+    char *label = update_names[index-1];
+    char *p = append(number_text(label, index), ". ");
+    unsigned len = 0;
+    if (name)
+        while (name[len])
+            ++len;
+    if (len) {
+        for (unsigned i = len > 48 ? len - 48 : 0; i < len; ++i)
+            *p++ = name[i] < 128 ? (char)name[i] : '?';
+    } else {
+        p = append(p, "Bare86 EFI partition");
+    }
+    append(p, pending ? "   Resume" : restore ? "   Restore available" : "");
+}
+
+unsigned update_select(unsigned count)
+{
+    return select_update(update_names[0], sizeof(update_names[0]), count);
+}
+
+unsigned update_confirm(unsigned index, bool update, bool restore)
+{
+    return update_action(update_names[index], update, restore);
 }
 
 static bool exact(EfiInstallFile *file, void *output, size_t length)
@@ -105,13 +251,15 @@ static bool flush_target(void *context)
 
 static unsigned find_targets(EFI_BOOT_SERVICES *bs, const EFI_DEVICE_PATH *source,
                              const InstallBundle *bundles, unsigned bundle_count,
-                             uint8_t *scratch, Target targets[MAX_TARGETS])
+                             uint8_t *scratch, Target targets[MAX_TARGETS], Choice items[MAX_TARGETS])
 {
     size_t handles_count;
     EFI_HANDLE *handles;
     if (EFI_ERROR(bs->LocateHandleBuffer(ByProtocol, &block_guid, NULL, &handles_count, &handles)))
         return 0;
     unsigned count = 0;
+    PathToText *text = NULL;
+    bs->LocateProtocol(&path_text_guid, NULL, (void **)&text);
     for (size_t i = 0; i < handles_count && count < MAX_TARGETS; ++i) {
         Target candidate;
         if (EFI_ERROR(bs->HandleProtocol(handles[i], &block_guid, (void **)&candidate.block)) ||
@@ -135,9 +283,31 @@ static unsigned find_targets(EFI_BOOT_SERVICES *bs, const EFI_DEVICE_PATH *sourc
         candidate.last = m->LastBlock;
         candidate.bundle_index = matched;
         InstallIo target = {.context = &candidate, .read = read_target};
-        candidate.kind = install_target_kind(&target, &bundles[matched].header, candidate.last, scratch);
-        if (candidate.kind != INSTALL_INELIGIBLE)
-            targets[count++] = candidate;
+        char name[29] = "Firmware disk";
+        CHAR16 *path = text ? text->path_text(candidate.path, true, true) : NULL;
+        if (path) {
+            unsigned len = 0;
+            while (path[len])
+                ++len;
+            unsigned begin = len > 28 ? len - 28 : 0;
+            if (begin) {
+                unsigned split = begin;
+                while (split < len && path[split] != '/')
+                    ++split;
+                if (split + 5 < len)
+                    begin = split + 1;
+            }
+            for (unsigned j = begin; j < len; ++j)
+                name[j - begin] = path[j] < 128 ? (char)path[j] : '?';
+            name[len - begin] = 0;
+            bs->FreePool(path);
+        }
+        if (describe(&items[count], &target, &bundles[matched].header, candidate.last, scratch, name))
+        {
+            targets[count] = candidate;
+            items[count].disk.context = &targets[count];
+            ++count;
+        }
     }
     bs->FreePool(handles);
     return count;
@@ -157,9 +327,16 @@ uint16_t install_key(EFI_SYSTEM_TABLE *system)
         EFI_STATUS status = input->ReadKeyStroke(input, &pressed);
         if (status == EFI_NOT_READY)
             continue;
-        return EFI_ERROR(status) || pressed.ScanCode == 0x17 ? 0 : pressed.UnicodeChar;
+        if (EFI_ERROR(status)) return 0;
+        if (pressed.ScanCode == 0x17) return 27;
+        if (pressed.ScanCode == 1 || pressed.ScanCode == 4) return KEY_UP;
+        if (pressed.ScanCode == 2 || pressed.ScanCode == 3) return KEY_DOWN;
+        if (pressed.UnicodeChar) return pressed.UnicodeChar;
     }
 }
+
+bool bare_setup_ftp;
+extern EFI_STATUS setup_diagnostics(EFI_HANDLE image, EFI_SYSTEM_TABLE *system);
 
 EFI_STATUS bare_install_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
 {
@@ -184,8 +361,13 @@ EFI_STATUS bare_install_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
                                file->read(file, &extra, marker) == EFI_SUCCESS && !extra;
             file->close(file);
             status = valid ? bs->SetWatchdogTimer(0, 0, 0, NULL) : EFI_LOAD_ERROR;
-            if (status == EFI_SUCCESS)
-                status = bare_upgrade(system, root, source, &fs_guid);
+            if (status == EFI_SUCCESS) {
+                setup_screen(system);
+                status = bare_upgrade(system, root, source, &fs_guid, false);
+                root->close(root);
+                finish_update(system);
+                return status;
+            }
         }
         root->close(root);
         return status;
@@ -226,73 +408,87 @@ EFI_STATUS bare_install_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
     bundles[0].mbr = (void *)(uintptr_t)allocation;
     bundles[1].mbr = bundles[0].mbr + PAGE;
     uint8_t *data = bundles[1].mbr + PAGE, *verify = data + CHUNK;
-    for (unsigned b = 0; b < bundle_count; ++b) {
-        InstallSource image_source = {.file = bundles[b].file, .sector_bytes = bundles[b].sector_bytes};
-        InstallIo input = {.context = &image_source, .read = read_image};
-        size_t extra = 1;
-        if (!install_validate(&input, &bundles[b].header, bundles[b].mbr, data, CHUNK / bundles[b].sector_bytes) ||
-            EFI_ERROR(bundles[b].file->read(bundles[b].file, &extra, data)) || extra) {
-            install_show(system, L"Installation image validation failed.\r\n");
-            goto release;
-        }
-    }
     status = bs->SetWatchdogTimer(0, 0, 0, NULL);
     if (EFI_ERROR(status))
         goto release;
+    setup_screen(system);
+    message("Bare86    /    UEFI setup", "Finding disks...", 0);
     Target targets[MAX_TARGETS];
-    unsigned count = find_targets(bs, source, bundles, bundle_count, verify, targets);
-    status = EFI_NOT_FOUND;
-    if (!count) {
-        install_show(system, L"No blank disk or matching interrupted installation was found.\r\n");
-        bare_serial("Bare86 installer: no eligible target\n");
+    Choice items[MAX_TARGETS];
+    unsigned count = find_targets(bs, source, bundles, bundle_count, verify, targets, items);
+    status = EFI_SUCCESS;
+    unsigned selected;
+    bool installed = false;
+    if (fs->open_volume(fs, &root) == EFI_SUCCESS) {
+        installed = bare_upgrade(system, root, source, &fs_guid, true) == EFI_SUCCESS;
+        root->close(root);
+    }
+    for (;;) {
+        selected = choose(items, count, installed);
+        if (selected != DIAGNOSTICS && selected != FTP_SETUP) break;
+        setup_ftp = selected == FTP_SETUP;
+        if (setup_ftp || host_tests((void *)data, items, count)) {
+            if (setup_ftp) {
+                trace("Bare86 installer: FTP selected\n");
+                message("FTP server", "Starting network services...", 0);
+            } else message("HARDWARE TEST", "Starting the diagnostic PC...", 0);
+            for (unsigned i = 0; i < bundle_count; ++i)
+                bundles[i].file->close(bundles[i].file);
+            bs->FreePages(allocation, pages);
+            bare_setup_ftp = setup_ftp;
+            EFI_STATUS ret = setup_diagnostics(image, system);
+            message("Diagnostic PC could not start", "Press a key to exit.", 0);
+            key();
+            return ret;
+        }
+        setup_screen(system);
+    }
+    if (selected == RESTART) {
+        system->RuntimeServices->ResetSystem(0, EFI_SUCCESS, 0, NULL);
         goto release;
     }
-    install_show(system, L"Bare86 installer\r\nChoose a blank disk or resume an interrupted installation. Escape cancels.\r\n");
-    PathToText *text = NULL;
-    bs->LocateProtocol(&path_text_guid, NULL, (void **)&text);
-    for (unsigned i = 0; i < count; ++i) {
-        CHAR16 label[4] = {(CHAR16)(L'1' + i), L'.', L' ', 0};
-        install_show(system, label);
-        CHAR16 *name = text ? text->path_text(targets[i].path, false, false) : NULL;
-        install_show(system, name ? name : L"Firmware disk");
-        if (name)
-            bs->FreePool(name);
-        install_show(system, targets[i].sector_bytes == INSTALL_SECTOR_4K ? L" [4Kn]" : L" [512B]");
-        install_show(system, targets[i].kind == INSTALL_RESUME ? L" (resume)\r\n" : L" (blank)\r\n");
-        if (targets[i].kind == INSTALL_RESUME)
-            bare_serial("Bare86 installer: resumable target\n");
+    if (selected == CANCEL)
+        goto canceled;
+    if (selected == UPDATE) {
+        status = fs->open_volume(fs, &root);
+        if (!EFI_ERROR(status)) {
+            status = bare_upgrade(system, root, source, &fs_guid, false);
+            root->close(root);
+            finish_update(system);
+        }
+        goto release;
     }
-    bare_serial("Bare86 installer: select target\n");
-    uint16_t selected = install_key(system);
-    status = EFI_SUCCESS;
-    if (selected < L'1' || selected >= L'1' + count)
-        goto canceled;
-    Target *disk = &targets[selected - L'1'];
+    Target *disk = &targets[selected];
+    const Choice *choice = &items[selected];
     InstallBundle *bundle = &bundles[disk->bundle_index];
-    bare_serial(bundle->sector_bytes == INSTALL_SECTOR_4K
-                    ? "Bare86 installer: selected 4Kn target\n"
-                    : "Bare86 installer: selected 512B target\n");
-    install_show(system, disk->kind == INSTALL_RESUME ?
-         L"Resume writing the interrupted installation. Press Y to confirm.\r\n" :
-         L"Installation overwrites disk data. Press Y to confirm.\r\n");
-    bare_serial("Bare86 installer: confirm target\n");
-    uint16_t confirm = install_key(system);
-    if (confirm != L'Y' && confirm != L'y')
-        goto canceled;
     InstallSource chosen_source = {.file = bundle->file, .sector_bytes = bundle->sector_bytes};
     InstallIo chosen_input = {.context = &chosen_source, .read = read_image};
     InstallIo target = {.context = disk, .read = read_target, .write = write_target, .flush = flush_target};
-    if (install_copy(&chosen_input, &target, &bundle->header, disk->last, disk->kind,
-                     bundle->mbr, data, verify, CHUNK / bundle->sector_bytes)) {
-        install_show(system, L"Installation verified. Restart using the installed disk.\r\n");
-        bare_serial("Bare86 installer: target installed and verified\n");
+    EFI_BLOCK_IO_MEDIA *m = disk->block->Media;
+    if (m && m->MediaPresent && !m->LogicalPartition && !m->ReadOnly &&
+        m->MediaId == disk->media_id && m->BlockSize == disk->sector_bytes &&
+        m->LastBlock == disk->last && m->IoAlign <= PAGE && !source_disk(disk->path, source) &&
+        read_image(&chosen_source, bundle->header.sectors - 1, 1, data) &&
+        install_probe(&chosen_input, &bundle->header, bundle->mbr, data) &&
+        install_run(&chosen_input, &target, &bundle->header, disk->last, choice->kind,
+                    bundle->mbr, data, verify, CHUNK / bundle->sector_bytes,
+                    choice->kind == INSTALL_OCCUPIED, choice->identity, progress_ui)) {
+        /* Release every handle before inviting removal of the install USB. */
+        for (unsigned i = 0; i < bundle_count; ++i)
+            bundles[i].file->close(bundles[i].file);
+        bs->FreePages(allocation, pages);
+        installed_screen();
+        system->RuntimeServices->ResetSystem(0, EFI_SUCCESS, 0, NULL);
+        return EFI_DEVICE_ERROR;
     } else {
         status = EFI_DEVICE_ERROR;
-        install_show(system, L"Installation stopped after a disk or verification error.\r\n");
+        message("Installation stopped", "Disk or verification error. Press any key to exit.", 0);
         bare_serial("Bare86 installer: installation failed\n");
     }
+    key();
     goto release;
 canceled:
+    message("Installation canceled", "No changes made.", 0);
     bare_serial("Bare86 installer: canceled\n");
 release:
     bs->FreePages(allocation, pages);

@@ -40,6 +40,8 @@ checks the pinned uACPI revision before compiling both firmware targets.
 
 ```sh
 git clone --branch 7.0.0 --depth 1 https://github.com/uACPI/uACPI.git work/uacpi-7.0.0
+git clone --branch STABLE-2_2_1_RELEASE --depth 1 https://github.com/lwip-tcpip/lwip.git work/lwip-2.2.1
+git clone --branch 2022.10.3 --depth 1 https://github.com/tuxera/ntfs-3g.git work/ntfs-3g
 sh native/build.sh all
 ```
 
@@ -95,7 +97,10 @@ running wyseDOS apply to that project and machine.
 
 Bare86 builds on [wyseDOS](https://github.com/AidenShaw2020/wysedos).
 The original project has its own repository and release history.
-The native build also uses [uACPI](LICENSES/uacpi.txt).
+The native build uses [uACPI](LICENSES/uacpi.txt),
+[lwIP](LICENSES/lwip.txt) and [NTFS-3G](LICENSES/ntfs-3g.txt).
+See the [native guide](native/README.md#ftp-before-guest-boot) for the
+optional local FTP service, access controls and build prerequisites.
 See the [Realtek firmware notice](native/firmware/REALTEK-NOTICE) and
 [firmware licence](native/firmware/LICENCE.rtlwifi_firmware.txt).
 

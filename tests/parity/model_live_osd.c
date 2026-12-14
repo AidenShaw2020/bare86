@@ -32,7 +32,7 @@ typedef struct {
     Widget path[ROUTE_DEPTH];
     unsigned codec, group, length, pin_caps;
     HdaDisplay link;
-    bool amd;
+    bool amd, headphones;
 } HdaRoute;
 
 typedef struct HdaController {

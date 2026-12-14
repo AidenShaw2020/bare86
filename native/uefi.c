@@ -114,7 +114,11 @@ static EFI_STATUS load_payload(EFI_BOOT_SERVICES *services, EFI_HANDLE device, B
 {
     static const EFI_GUID filesystem_guid =
         {0x964e5b22, 0x6459, 0x11d2, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
+#ifdef BARE86_DIAGNOSTICS
+    static const CHAR16 filename[] = L"\\DIAG.PAK";
+#else
     static const CHAR16 filename[] = L"\\BARE86.PAK";
+#endif
     EfiFilesystem *fs;
     if (!device || EFI_ERROR(services->HandleProtocol(device, &filesystem_guid, (void **)&fs)))
         return EFI_SUCCESS;
@@ -417,6 +421,29 @@ static void finish_display(void *context)
         bare_display_firmware_tables(&boot, context);
 }
 
+/* The firmware identifies the ESP's parent by the MBR disk signature. */
+static uint32_t boot_signature(EFI_BOOT_SERVICES *bs, EFI_HANDLE device)
+{
+    static const EFI_GUID path_guid = EFI_DEVICE_PATH_PROTOCOL_GUID;
+    EFI_DEVICE_PATH *node = NULL;
+    if (EFI_ERROR(bs->HandleProtocol(device, &path_guid, (void **)&node)) || !node)
+        return 0;
+    for (unsigned left = 4096; left >= sizeof(*node) && !dp_end(node);) {
+        const uint8_t *p = (const void *)node;
+        if (node->Length < sizeof(*node) || node->Length > left)
+            return 0;
+        if (node->Type == 4 && node->SubType == 1 && node->Length == 42 &&
+            p[40] == 1 && p[41] == 1) {
+            uint32_t id;
+            memcpy(&id, p + 24, sizeof(id));
+            return id;
+        }
+        left -= node->Length;
+        node = (void *)(p + node->Length);
+    }
+    return 0;
+}
+
 EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
 {
     EFI_BOOT_SERVICES *services = system->BootServices;
@@ -447,8 +474,17 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
     BareSpan payload = {0}, gpu_fw = {0};
     size_t gpu_fw_bytes = 0;
     status = load_payload(services, loaded->DeviceHandle, &payload);
+#ifdef BARE86_DIAGNOSTICS
+    extern bool bare_setup_ftp;
+    boot.setup_ftp = bare_setup_ftp;
+    if (!payload.size || !boot.setup_test || boot.flags != (BARE_INLINE_FDD | BARE_ETHERNET | BARE_HDA_AUDIO | BARE_USB_AUDIO |
+                                       BARE_USB_KEYBOARD | BARE_USB_MOUSE | BARE_VOODOO2))
+        status = EFI_LOAD_ERROR;
+#endif
     if (EFI_ERROR(status))
         goto release;
+    if (boot.local_disk)
+        boot.volume_id = boot_signature(services, loaded->DeviceHandle);
     (void)load_gpu_firmware(services, loaded->DeviceHandle, &gpu_fw, &gpu_fw_bytes);
     if (gpu_fw.base && gpu_fw_bytes)
         bare_gpu_driver_set_fw_bundle((BareSpan){gpu_fw.base, gpu_fw_bytes});
@@ -513,6 +549,18 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
                 base = bare_rtl8168_base(device, true);
                 bytes = BARE_RTL8168_MMIO_BYTES;
             }
+            if (!base) {
+                base = bare_igc_base(device, true);
+                bytes = BARE_IGC_MMIO_BYTES;
+            }
+            if (!base) {
+                base = bare_rtl8125_base(device, true);
+                bytes = BARE_RTL8125_MMIO_BYTES;
+            }
+            if (!base) {
+                base = bare_tg3_base(device, true);
+                bytes = BARE_TG3_MMIO_BYTES;
+            }
             if (base && !map_span((BareSpan){base, bytes}, CACHE_DISABLE)) {
                 status = EFI_UNSUPPORTED;
                 goto release;
@@ -522,13 +570,13 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
 
     for (unsigned transport = 0; transport < 2; ++transport) {
         bool ahci = transport == 0;
-        if (!(boot.flags & ((ahci ? BARE_EXTERNAL_AHCI : BARE_EXTERNAL_NVME) | BARE_SETTINGS_DISK)))
+        if (!boot.local_disk && !boot.setup_ftp && !(boot.flags & ((ahci ? BARE_EXTERNAL_AHCI : BARE_EXTERNAL_NVME) | BARE_SETTINGS_DISK)))
             continue;
         BarePci device;
         unsigned cursor = 0;
         while (bare_pci_next(ahci ? 0x0106 : 0x0108, &cursor, &device)) {
             uintptr_t base = ahci ? bare_ahci_base(device) : bare_nvme_base(device, true);
-            if (base && !map_span((BareSpan){base, ahci ? BARE_AHCI_BYTES : BARE_NVME_BYTES},
+            if (base && !map_span((BareSpan){base, ahci ? bare_ahci_window(device, base) : BARE_NVME_BYTES},
                                   CACHE_DISABLE)) {
                 status = EFI_UNSUPPORTED;
                 goto release;
@@ -536,7 +584,9 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
         }
     }
 
-    const bool usb_removable = boot.usb_optical || boot.usb_floppy;
+    /* The installed OSD can open USB media after ExitBootServices even
+     * when no removable drive was configured at boot. */
+    const bool usb_removable = boot.local_disk || boot.usb_optical || boot.usb_floppy;
     if ((boot.flags & (BARE_USE_XHCI | BARE_ETHERNET)) || usb_removable) {
         BarePci device;
         unsigned cursor = 0;
@@ -545,7 +595,7 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
             unsigned bytes = BARE_XHCI_MMIO_BYTES;
             if (!base && ((boot.flags & BARE_EXTERNAL_USB) || usb_removable)) {
                 base = bare_ehci_base(device, true);
-                bytes = BARE_EHCI_BYTES;
+                bytes = bare_ehci_window(base);
             }
             if (!base && ((boot.flags & (BARE_USB_KEYBOARD | BARE_USB_MOUSE)) || usb_removable)) {
                 base = bare_ohci_base(device, true);
