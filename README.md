@@ -30,7 +30,7 @@ drivers and boot paths for a wider range of IA-32 and x86-64 machines.
 | [Documentation index](docs/index.md) | Bare86 guides and original wyseDOS references |
 | [Installation](native/README.md#installation-from-bios-or-uefi) | Boot media, installation and firmware updates |
 | [Guest drivers](native/README.md#bare86-driver-cd) | DOS mouse, USB and Windows display drivers |
-| [Tested devices](docs/tested-devices.md) | Gameplay videos and measurements on physical PCs |
+| [Tested devices](docs/tested-devices/) | Gameplay videos and measurements on physical PCs |
 | [Hardware](native/hardware.md) | Native storage, sound, networking and graphics |
 | [Testing](docs/testing.md) | QEMU, hosted tests and firmware requirements |
 
