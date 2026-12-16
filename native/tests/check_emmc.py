@@ -162,6 +162,10 @@ void start(void)
     CHECK(!bare_payload_bind(&boot,s));
     boot.firmware=BARE_UEFI;
     CHECK(bare_payload_bind(&boot,s)&&boot.emmc_guest&&!boot.persistent_disk&&boot.disk_overlay_mib==64);
+    CHECK(!boot.local_disk && !boot.disk.size && bare_default_host_timing(&boot));
+    boot.setup_ftp=true;
+    CHECK(!bare_default_host_timing(&boot));
+    boot.setup_ftp=false;
     p->flags|=BARE_EXTERNAL_USB;
     CHECK(!bare_payload_bytes(p));
     p->flags=BARE_LARGE_DISK_OVERLAY;
@@ -169,6 +173,11 @@ void start(void)
     CHECK(!bare_payload_bytes(p));
     p->flags=0;p->memory_mib=128|BARE_PAYLOAD_PERSISTENT_DISK;
     CHECK(bare_payload_bind(&boot,s) && boot.emmc_guest && boot.persistent_disk && !boot.disk_overlay_mib);
+    CHECK(bare_default_host_timing(&boot));
+    boot.emmc_guest=false;
+    CHECK(!bare_default_host_timing(&boot));
+    boot.local_disk=true;
+    CHECK(bare_default_host_timing(&boot));
     ExitProcess(0);
 }
 '''

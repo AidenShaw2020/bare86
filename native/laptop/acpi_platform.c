@@ -2,8 +2,12 @@
 /* Bootstrap-CPU callbacks for the laptop ACPI service. */
 #include "acpi_platform.h"
 #include "pci_host.h"
+#include "../computer_info.h"
 #include "x86.h"
 #include <stdlib.h>
+#include <string.h>
+#include <uacpi/acpi.h>
+#include <uacpi/tables.h>
 #include <uacpi/kernel_api.h>
 #include <uacpi/uacpi.h>
 
@@ -15,6 +19,37 @@ typedef struct {
 /* Accessed only by the bootstrap CPU. The SCI stub never calls AML. */
 static const BareBoot *platform_boot;
 
+/* Some Cherryview firmware reads a hidden LPSS function at table
+ * load time. Reject unknown layouts. Never hand AML a pointer into this
+ * PCI configuration page: it only needs the two declared DWORDs. */
+static bool loading_lps2;
+static uint32_t lps2_snapshot[64];
+
+static bool known_lps2_layout(const BareBoot *boot)
+{
+    if (boot->firmware != BARE_UEFI || !bare_board_ssp_ready())
+        return false;
+    uacpi_table table;
+    if (uacpi_table_find_by_signature("DSDT", &table) != UACPI_STATUS_OK)
+        return false;
+    static const unsigned char layout[] = {
+        0x5b,0x80,'L','P','S','2',0,'P','1','1','A',0x0b,0,1,
+        0x5b,0x81,0x16,'L','P','S','2',0x43,0,0x40,8,'B','R','0','P',32,
+        0,0x40,0x38,'P','S','A','T',32
+    };
+    const uint8_t *bytes = table.ptr;
+    const size_t size = table.hdr->length;
+    bool found = false;
+    if (size >= sizeof(*table.hdr) + sizeof(layout))
+        for (size_t i = sizeof(*table.hdr); i <= size - sizeof(layout); ++i)
+            if (bytes[i] == 0x5b && !memcmp(bytes + i, layout, sizeof(layout))) {
+                found = true;
+                break;
+            }
+    uacpi_table_unref(&table);
+    return found;
+}
+
 bool bare_laptop_acpi_load(const BareBoot *boot)
 {
     if (!boot->rsdp || platform_boot)
@@ -22,7 +57,10 @@ bool bare_laptop_acpi_load(const BareBoot *boot)
     platform_boot = boot;
     if (uacpi_initialize(UACPI_FLAG_NO_ACPI_MODE | UACPI_FLAG_BAD_CSUM_FATAL) == UACPI_STATUS_OK) {
         bare_laptop_acpi_prepare_global_lock(boot);
-        if (uacpi_namespace_load() == UACPI_STATUS_OK)
+        loading_lps2 = known_lps2_layout(boot);
+        const uacpi_status loaded = uacpi_namespace_load();
+        loading_lps2 = false;
+        if (loaded == UACPI_STATUS_OK)
             return true;
     }
     uacpi_state_reset();
@@ -44,6 +82,13 @@ void *uacpi_kernel_map(uacpi_phys_addr address, uacpi_size size)
         return UACPI_MAP_FAILED;
     if (platform_boot->firmware == BARE_BIOS && address == platform_boot->rsdp && size <= 36)
         return (void *)(uintptr_t)address;
+    if (loading_lps2 && address == 0x9151a000u && size == sizeof(lps2_snapshot)) {
+        const volatile uint32_t *config = (const volatile uint32_t *)(uintptr_t)address;
+        memset(lps2_snapshot, 0, sizeof(lps2_snapshot));
+        lps2_snapshot[0x10 / 4] = config[0x10 / 4];
+        lps2_snapshot[0x84 / 4] = config[0x84 / 4];
+        return lps2_snapshot;
+    }
     for (unsigned i = 0; i < platform_boot->range_count; ++i) {
         const BareSpan span = platform_boot->ranges[i].span;
         if (address >= span.base && address - span.base < span.size && size <= span.size - (address - span.base))

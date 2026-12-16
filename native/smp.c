@@ -572,15 +572,32 @@ static void qualify_worker_clock(Ap *const *workers, unsigned count)
 }
 
 unsigned bare_smp_workers(void (*audio_worker)(void), void (*display_worker)(void),
-                          bool allow_smt_display)
+                          bool allow_smt_display, void (*render_worker)(void))
 {
     Ap *audio = audio_worker ? find_worker_core(NULL) : NULL;
     Ap *display = display_worker ? find_worker_core(audio) : NULL;
     if (display_worker && !display && allow_smt_display)
         display = find_display_sibling();
     late_audio_core = audio_worker ? NULL : find_worker_core(display);
+    /* Leave audio, including a possible late USB handoff, and scanout
+     * on their preferred cores. Never borrow an SMT sibling for draws. */
+    Ap *render = NULL;
+    if (render_worker && display && bsp.known) {
+        for (unsigned i = 0; i < helper_count; ++i) {
+            Ap *ap = &helpers[i];
+            if (__atomic_load_n(&ap->state, __ATOMIC_ACQUIRE) != AP_ONLINE || !ap->cpu.known)
+                continue;
+            unsigned key = ap->cpu.core_key;
+            if (key == bsp.core_key || key == display->cpu.core_key ||
+                (audio && key == audio->cpu.core_key) ||
+                (late_audio_core && key == late_audio_core->cpu.core_key))
+                continue;
+            render = ap;
+            break;
+        }
+    }
     if (audio || display) {
-        Ap *const clock_workers[] = {audio, display};
+        Ap *const clock_workers[] = {audio, display, render};
         qualify_worker_clock(clock_workers, sizeof(clock_workers) / sizeof(*clock_workers));
     }
     unsigned assigned = 0;
@@ -601,6 +618,10 @@ unsigned bare_smp_workers(void (*audio_worker)(void), void (*display_worker)(voi
             }
             __atomic_store_n(&ap->worker, display_worker, __ATOMIC_RELEASE);
             assigned |= BARE_WORKER_DISPLAY;
+        } else if (ap == render && bare_timer_fast()) {
+            printf("Bare86: render worker on APIC %u\n", ap->cpu.apic);
+            __atomic_store_n(&ap->worker, render_worker, __ATOMIC_RELEASE);
+            assigned |= BARE_WORKER_RENDER;
         } else {
             printf("Bare86: APIC %u parked\n", ap->cpu.apic);
             __atomic_store_n(&ap->worker, bare_halt, __ATOMIC_RELEASE);

@@ -22,8 +22,16 @@ remain trapped. The host display aperture stays private.
 Aligned 32-bit MOV accesses to WGPU registers can use a short VT-x
 instruction handler. Register access still goes through the PCI device
 callbacks and the same descriptor validation for every graphics backend.
+Byte accesses to the PIC and PIT and reads of VGA status still use the
+device model. They skip redundant checks for changes to video mappings.
 Run `python native/tests/check_video_windows.py` to check mapping and teardown
 with simulated page tables on IA-32 and x64.
+
+The Intel backend can group up to 64 iterations of a 16-bit real-mode
+VGA checksum loop. The interpreter still executes each load, addition,
+decrement and branch. Grouping stops before the counter or segment wraps,
+the read leaves the VGA plane, or another instruction would be reached.
+The monitor checks interrupts and deadlines between groups.
 
 For planar VGA the Intel backend recognizes short 32-bit transfer loops.
 It writes a single unbanked plane directly for simple mode-zero transfers
@@ -53,7 +61,7 @@ available. For a system with one core and SMT, pass `--smt-display` to
 `payload.py` to allow the display worker on the guest CPU's sibling thread.
 Use this option to compare performance on shared-core systems.
 
-Local installations, inline disk images and hardware diagnostics enable
+Local installations, eMMC guests, inline disk images and hardware diagnostics enable
 guarded host timing by default outside the FTP setup path. Other profiles can request it through
 `payload.py --fast-host-timing`. The ACPI PM timer provides the calibration
 interval. PS/2 polling is limited to once every 4 ms with the fast clock. Bare86 re-anchors the TSC after a long sampling interval
@@ -355,8 +363,12 @@ On a full machine profile, **Host audio output** offers **digital + analog**
 when separate endpoints can consume the same stereo PCM. This includes
 a working display endpoint with a USB DAC, and Cherryview display audio
 with the Wyse 3040 RT5672 headphone codec. These pairs can switch live.
-Automatic mode on that board feeds both outputs. **Volume** applies to
-both, while **Headphones** adjusts the codec after the split. Other HDA
+Automatic mode on that board feeds both outputs. The headphone copy
+tracks the codec clock with continuous stereo interpolation and a target
+queue of 1,536 frames at 48 kHz. The display samples stay unchanged.
+The RT5672 starts at 12/16 unless a headphone level has been saved.
+**Volume** applies to both outputs. **Headphones** adjusts the codec
+after the split. Other HDA
 systems retain automatic digital priority and analog fallback. Sharing a
 single HDA stream descriptor between unrelated pins is not supported.
 Use Enter to persist choices when a settings area is present.
@@ -461,7 +473,15 @@ Automatic mode tries enabled HDMI/DisplayPort audio first. The analog route also
 rasterizer. It reserves another 112 MiB of host memory. The virtual card
 takes over the same framebuffer when a guest enables its video output.
 When the display has a separate physical core, it can render alternating
-Voodoo2 scanlines between display refreshes.
+Voodoo2 scanlines between display refreshes. With a qualified fast host
+clock and another physical core available after audio and display, the
+software renderer also consumes queued writes on that core. It skips
+scanout until the guest selects a valid video mode. With fewer cores,
+the guest thread continues to execute the writes directly.
+
+The translator only prepares triangle snapshots for an available
+submission path (VirGL, isolated Gen8 or an armed 3D ring). Detecting
+a compatible PCI device alone does not enable translation.
 
 A live Cherryview display keeps the low GGTT region reserved. The
 generic Gen8 ring would reuse that region for the guest framebuffer.
@@ -655,9 +675,57 @@ rectangle. The GPU applies the alpha comparison and blend in order.
 For alpha textures the sampler can read ARGB1555 and ARGB4444 directly.
 Each format first has to pass point and bilinear readback. A mismatch
 retains the expanded BGRA texture path.
-A failed submission publishes no pixels. Four optional texture slots
-reuse private images after comparing every source row against its saved
-bytes. A change at the same address forces an upload. Row padding is
+For an eligible offscreen RGB565 buffer the renderer can retain a private
+copy between BEGIN and END. Compatible affine draws and untextured
+triangles share this surface. Each draw must target the same complete
+buffer. A Z16 surface may accompany that buffer after the backend passes
+both constant and interpolated depth checks. The first depth draw imports
+the linear guest rows into a private Y-tiled surface. Further draws must
+keep its offset and pitch. The host rejects overlapping texture sources.
+A disjoint fill while depth is active requires a drain and retry.
+After the RGB565 fill self-test passes,
+the GPU can also clear a rectangle inside the retained surface. Fills on
+disjoint surfaces complete separately. Velocity9x excludes the displayed
+and retiring buffers, even when the flip chain reuses offset zero.
+The Cherryview renderer combines up to 96 private lists per submission.
+A 768 KiB host allocation holds the commands, state and vertices. Each
+pixel shader binding table uses a 64 KiB window into the surface heap.
+For the recognized firmware idle configuration the renderer selects a
+roughly 50 microsecond render idle timeout. It releases forcewake after
+posting the ring tail and waits for completion through a memory fence.
+Closing the engine restores the original idle settings. This does not
+change processor frequency requests or power limits.
+The renderer waits before reusing its batch, replacing a sampled texture
+or publishing pixels at END. Draws using shared scratch textures remain
+synchronous. END copies back dirty color and depth surfaces, preserving
+guest row padding. Failure
+or a render engine reset discards the private result. The command aperture and guest framebuffer stay in
+CPU-owned memory.
+
+The renderer keeps a validated row for each of four recent solid fills
+in private memory after successful GPU readback. Matching fills with the same dimensions,
+pixel format and color can repeat that row without changing row padding.
+
+With `--wgpu-smp` a spare physical core can prepare and submit private
+Gen8 draws when the fast host clock is available. The main core validates
+each group and copies its packets into an eight-slot queue. The worker
+uses only the private copies and renderer resources. The GPU still has
+at most one private submission in flight. Synchronous draws and texture replacement
+wait for queued work. A worker timeout or failed draw disables the renderer
+and prevents publication. Without a worker the main core submits directly.
+
+Four optional texture pools hold 128 tiny, 64 small, 16 medium and 8 large images.
+The renderer allocates up to 4.5 MiB for source snapshots and the same
+amount for sampler data. Normally each reuse requires an exact match
+of every source row. A driver that explicitly selects
+`WGPU_FLAG_BEGIN_STABLE_SAMPLERS` keeps those rows immutable until END.
+The first use in that window still compares the source or uploads a copy.
+Later matching draws can use the private copy directly. A changed source
+pitch, cache eviction, disjoint fill or new window requires revalidation.
+On SSE2 hosts the renderer compares 64 bytes at a time and checks remaining
+bytes separately. The Gen8 backend flushes the commands and state separately
+to avoid flushing the unused gap in each batch.
+A detected change at the same address forces an upload. Row padding is
 ignored and sampler state is set on each draw. If the optional allocations
 fail, the renderer uses the ordinary upload path. Hardware filtering and
 interpolation may differ from the portable renderer near rounding boundaries.
@@ -753,7 +821,7 @@ It publishes the boot sector only after the checksum matches. UEFI also flushes
 the marker, staged image and final boot sector. Disconnect the installer and boot
 the installed disk with **Restart computer**. A companion payload still requires its separate guest drive.
 
-### Hardware test
+### Debug
 
 Choose **Debug** in the BIOS or UEFI installer for a separate diagnostic
 menu. **Computer Info** shows host firmware, CPU and memory, the selected
@@ -779,6 +847,8 @@ one matching USB device with 512-byte sectors. An image copied to another
 stick carries the same marker. Keep only the intended copy attached.
 No internal disk is used as an export destination. Results in memory are
 lost on restart.
+
+### Hardware test
 
 Choose **Hardware test** even if there is no eligible installation target.
 On the host screen, use the arrows and Enter to run a CPU CRC32 check, a
@@ -1203,6 +1273,29 @@ interpreter. AML runs after interrupt return. EC queries release the firmware
 lock before invoking query methods. A failed GPE is masked. Platforms without
 a supported route retain the initial snapshot and cannot track changes
 automatically.
+
+When a guest requests S5 through its emulated PM1 control register,
+Bare86 synchronizes the disks and requests host power-off. This also covers
+SeaBIOS APM power-off through PM1. It works independently of laptop devices
+and the host SCI interrupt route. The host needs a supported ACPI S5
+package and a single PM1a control bank in I/O space. The POWER setting
+for automatic guest restart takes priority over an ordinary guest shutdown.
+Installer diagnostics and the legacy shutdown string never request automatic
+host power-off. If a disk is busy or firmware returns, the power menu shows
+the error so the user can retry.
+
+Bare86 runs the firmware preparation method before releasing the USB
+keyboard. It stops a managed PCI network controller before USB and checks
+a USB network adapter after its controller stops. An unclaimed Ethernet
+controller with bus mastering enabled blocks shutdown.
+
+Run the `acpi_s5` fixture for guest-initiated shutdown on a desktop and
+`acpi_events` for the separate physical power-button flow. On hosts using
+LPE display audio or an SSP headphone output, shutdown parks the audio
+workers and verifies each active stream has stopped. If firmware returns,
+Bare86 restarts the streams. This does not enable S3 sleep on these devices.
+The host test `python native/tests/check_s5_audio.py` simulates both outputs,
+including a busy controller and a failed stop. Set `CC` to a C11 compiler.
 
 With a supported SCI route, an ACPI guest receives the physical power
 button through its virtual PM1 registers. If it shuts down within two

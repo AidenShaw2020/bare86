@@ -446,6 +446,33 @@ static bool vbe_enabled(VGAState *s)
 }
 
 
+#ifdef BARE86_BUILD
+/* Single writer (guest register I/O), independent display core. A flip
+ * releases the old front page for immediate reuse, even if the display
+ * core is still converting its rows. Detect A -> B -> A as well. */
+static void vbe_set_page(VGAState *s, uint32_t start, uint32_t pitch)
+{
+    if (__atomic_load_n(&s->vbe_start_addr, __ATOMIC_RELAXED) == start &&
+        __atomic_load_n(&s->vbe_line_offset, __ATOMIC_RELAXED) == pitch)
+        return;
+    __atomic_add_fetch(&s->vbe_page_seq, 1, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&s->vbe_start_addr, start, __ATOMIC_RELEASE);
+    __atomic_store_n(&s->vbe_line_offset, pitch, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&s->vbe_page_seq, 1, __ATOMIC_SEQ_CST);
+}
+
+static bool vbe_page_stable(VGAState *s, uint32_t seq)
+{
+    __atomic_thread_fence(__ATOMIC_ACQ_REL);
+    if (!(seq & 1) && seq == __atomic_load_n(&s->vbe_page_seq, __ATOMIC_ACQUIRE))
+        return true;
+    /* The private surface and row cache may now contain a mixture of
+     * pages. Keep the last published frame and rebuild all rows next time. */
+    memset(s->vbe_shadow_key, 0, sizeof(s->vbe_shadow_key));
+    return false;
+}
+#endif
+
 /*
  * Sanity check vbe register writes.
  *
@@ -529,8 +556,12 @@ static void vbe_fixup_regs(VGAState *s)
 
     /* update vga state */
 //    r[VBE_DISPI_INDEX_VIRT_HEIGHT] = maxy;
+#ifdef BARE86_BUILD
+    vbe_set_page(s, offset / 4, linelength);
+#else
     s->vbe_line_offset = linelength;
     s->vbe_start_addr  = offset / 4;
+#endif
 }
 
 static void vbe_update_vgaregs(VGAState *s)
@@ -1054,9 +1085,17 @@ static void vga_graphic_refresh(VGAState *s,
     uint32_t line_compare = s->cr[0x18] |
         ((s->cr[0x07] & 0x10) << 4) |
         ((s->cr[0x09] & 0x40) << 3);
+#ifdef BARE86_BUILD
+    const uint32_t page_seq = __atomic_load_n(&s->vbe_page_seq, __ATOMIC_ACQUIRE);
+#endif
     if (vbe_enabled(s)) {
+#ifdef BARE86_BUILD
+        line_offset = __atomic_load_n(&s->vbe_line_offset, __ATOMIC_ACQUIRE);
+        start_addr = __atomic_load_n(&s->vbe_start_addr, __ATOMIC_ACQUIRE);
+#else
         line_offset = s->vbe_line_offset;
         start_addr = s->vbe_start_addr;
+#endif
         line_compare = 0xffffffffu;
     }
     {
@@ -1222,6 +1261,7 @@ static void vga_graphic_refresh(VGAState *s,
     const size_t vbe_row_bytes = (size_t)w * (size_t)vbe_bytes;
     int dirty_first = h, dirty_last = -1;
 #ifdef BARE86_BUILD
+    bool captured = false;
     const bool planar_rows = !vbe_enabled(s) && shift_control == 0 &&
         ((pan & 15) == 0 || (pan & 15) >= 8) && s->vga_ram_size >= 0x40000;
     const size_t planar_row_bytes = (size_t)((w / xdiv + 7) / 8) * 4;
@@ -1265,6 +1305,17 @@ static void vga_graphic_refresh(VGAState *s,
         s->vbe_shadow_writes = g_vram_writes;
         memcpy(s->vbe_shadow_key, key, sizeof key);
 #ifdef BARE86_BUILD
+        /* For a linear page flip, take a single copy before the costlier
+         * conversion. The old page can safely be reused once copied. */
+        if (full_update && s->vbe_shadow && !multi_scan &&
+            (s->cr[0x17] & 3) == 3 && shift_control == 2 &&
+            line_offset == vbe_row_bytes && addr1 <= s->vga_ram_size &&
+            need <= s->vga_ram_size - addr1) {
+            memcpy(s->vbe_shadow, vram + addr1, need);
+            if (!vbe_page_stable(s, page_seq))
+                return;
+            captured = true;
+        }
     } else if (planar_rows) {
         /* Group bytes from all four planes, before unpacking any pixels. */
         const size_t need = planar_row_bytes * (size_t)h;
@@ -1428,7 +1479,10 @@ static void vga_graphic_refresh(VGAState *s,
             const uint8_t *src = vram + addr;
             if (!full_update && vbe_row_same(src, shadow, vbe_row_bytes))
                 goto row_done;
-            memcpy(shadow, src, vbe_row_bytes);
+#ifdef BARE86_BUILD
+            if (!captured)
+#endif
+                memcpy(shadow, src, vbe_row_bytes);
             /* The guest can write on another core during conversion. Draw
              * the exact bytes recorded by the change detector; rereading
              * live VRAM could display a transient erase while the shadow
@@ -1774,6 +1828,8 @@ static void vga_graphic_refresh(VGAState *s,
 #if !defined(SCALE_3_2) && !defined(SWAPXY) && BPP == 32
     bool cached_rows = vbe_rows;
 #ifdef BARE86_BUILD
+    if (vbe_rows && !captured && !vbe_page_stable(s, page_seq))
+        return;
     cached_rows |= planar_rows;
 #endif
     if (cached_rows && s->vbe_shadow && !full_update) {
@@ -2028,6 +2084,16 @@ void vga_refresh(VGAState *s,
 #endif
 
     if (graphic_mode != s->graphic_mode) {
+#if defined(BARE86_BUILD)
+        /* A 16-colour client may fill the planes before replacing the
+         * text DAC. Keep the normal mode-change clear until the first
+         * palette arrives. A client using the default palette must
+         * also become visible, even when the timer wraps. */
+        s->planar_pending = graphic_mode == 2 && !vbe_enabled(s) &&
+                            !(s->sr[4] & 8) && !(s->gr[5] & 0x60);
+        s->planar_start = vga_refresh_t0;
+        s->planar_palette = s->palette_gen;
+#endif
         s->graphic_mode = graphic_mode;
         /* A released region stays released until something says the mode has
          * changed; this is that something.  It only sets a flag. */
@@ -2043,6 +2109,18 @@ void vga_refresh(VGAState *s,
         hwvga_fetch(s);
 #endif
     if (s->graphic_mode == 2) {
+#if defined(BARE86_BUILD)
+        if (s->planar_pending) {
+            if (!vbe_enabled(s) && !(s->sr[4] & 8) && !(s->gr[5] & 0x60) &&
+                vga_refresh_t0 - s->planar_start < 100000u &&
+                s->palette_gen - s->planar_palette < 16u) {
+                g_vga_refresh_skips++;
+                return;
+            }
+            s->planar_pending = false;
+            full_update = 1;
+        }
+#endif
         vga_graphic_refresh(s, redraw_func, opaque, full_update);
     } else if (s->graphic_mode == 1) {
         vga_text_refresh(s, redraw_func, opaque, full_update);
@@ -2509,10 +2587,22 @@ void vbe_write(VGAState *s, uint32_t offset, uint32_t val)
         case VBE_DISPI_INDEX_VIRT_HEIGHT:
         case VBE_DISPI_INDEX_X_OFFSET:
         case VBE_DISPI_INDEX_Y_OFFSET:
+        {
+#ifdef BARE86_BUILD
+            const uint32_t previous = __atomic_load_n(&s->vbe_page_seq, __ATOMIC_RELAXED);
+#endif
             s->vbe_regs[s->vbe_index] = val;
             vbe_fixup_regs(s);
             vbe_update_vgaregs(s);
+#ifdef BARE86_BUILD
+            extern bool g_bare_vga_worker;
+            extern void pc_vga_request(int);
+            if (g_bare_vga_worker && s->vbe_index == VBE_DISPI_INDEX_Y_OFFSET &&
+                previous != __atomic_load_n(&s->vbe_page_seq, __ATOMIC_RELAXED))
+                pc_vga_request(0);
+#endif
             break;
+        }
         case VBE_DISPI_INDEX_BANK:
             val &= (s->vga_ram_size >> 16) - 1;
             s->vbe_regs[s->vbe_index] = val;

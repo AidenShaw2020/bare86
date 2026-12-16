@@ -38,7 +38,15 @@
      }
 --- a/src/display32/d3d/d3d_core.c
 +++ b/src/display32/d3d/d3d_core.c
-@@ -567,6 +567,17 @@
+@@ -22,6 +22,7 @@
+  * for one this file has no implementation for.
+  */
+ #include "d3d_internal.h"
++#include "wgpu_triangle.h"
+ /* offsetof only: a header of macros, nothing the nodefaultlibs link must
+  * find, for the layout assertions against the neutral core's vertex. */
+ #include <stddef.h>
+@@ -567,6 +568,17 @@
   * below declines, which is a second gate behind the 16-bit capability clamp
   * rather than a replacement for it.
   */
@@ -56,7 +64,7 @@
  const V9X_D3D_ENGINE_OPS *v9x_d3d_engine(void)
  {
      if (v9x_hal == 0 || (v9x_hal->engine.flags & V9X_DD_ENGINE_VALID) == 0ul) {
-@@ -579,7 +590,7 @@
+@@ -579,7 +591,7 @@
       */
      return v9x_d3d_selected_ops(
          v9x_d3d_select_engine(1, v9x_hal->engine.engine_type,
@@ -65,7 +73,7 @@
  }
  
  /*
-@@ -801,6 +812,14 @@
+@@ -801,6 +813,14 @@
      raw.alpha_force = context->alpha_force;
      raw.color_key_enable = context->color_key_enable;
      v9x_d3d_state_fill(&raw, draw);
@@ -80,7 +88,67 @@
  }
  
  /* A byte of the census's packed state; a value past 255 reads as 255. */
-@@ -2522,6 +2541,7 @@
+@@ -1770,6 +1790,39 @@
+  * A triangle list from one of the DX5 entry points, clipped where the engine
+  * needs it, then drawn; r3d_clip.c says how the runs and fans are formed.
+  */
++/* Shift on-target TL vertices straight into the driver's existing scratch
++ * list. Reject the entire attempt before dispatch if even one triangle
++ * needs clipping or culling. The general path still owns those cases. */
++static int v9x_d3d_stage_visible(const V9X_R3D_LIST *list, const V9X_R3D_VERTEX *input,
++                                 v9x_u32 triangles, v9x_u32 cull)
++{
++    v9x_u32 i, j;
++    union { float f; v9x_u32 bits; } w, h, x, y;
++    if (!triangles || triangles > list->staging_triangles || !list->staging ||
++        !list->clip_in_core || list->pixel_offset == 0.0f)
++        return 0;
++    w.f = list->width;
++    h.f = list->height;
++    if (w.bits >= 0x7f800000ul || h.bits >= 0x7f800000ul)
++        return 0;
++    for (i = 0ul; i < triangles; ++i, input += 3) {
++        V9X_R3D_VERTEX *dest = list->staging + i * 3ul;
++        if (cull != V9X_R3D_CULL_NONE && list->culled(list->user, input))
++            return 0;
++        for (j = 0ul; j < 3ul; ++j) {
++            /* Unsigned IEEE-754 order matches nonnegative finite values.
++             * Negative zero goes through the general path too. */
++            x.f = input[j].sx + list->pixel_offset;
++            y.f = input[j].sy + list->pixel_offset;
++            if (x.bits > w.bits || y.bits > h.bits)
++                return 0;
++            dest[j] = input[j];
++            dest[j].sx = x.f;
++            dest[j].sy = y.f;
++        }
++    }
++    return 1;
++}
+ static int v9x_d3d_draw_list(const V9X_D3D_ENGINE_OPS *ops,
+                              V9X_D3D_CONTEXT *context,
+                              const V9X_D3DTLVERTEX *vertices,
+@@ -1797,8 +1850,17 @@
+     list.stats = &stats;
+     /* Onto the engine's pixel centres, in the staging (v9x_d3d_centre). */
+     list.pixel_offset = v9x_d3d_centre_offset(ops);
+-    ok = v9x_r3d_draw_list(&list, (const V9X_R3D_VERTEX *)vertices,
+-                           triangle_count);
++    if (v9x_wgpu_portable_adapter() &&
++        v9x_d3d_stage_visible(&list, (const V9X_R3D_VERTEX *)vertices,
++                              triangle_count, sink.cull_mode)) {
++        stats.triangles_in = triangle_count;
++        stats.triangles_clipped = stats.triangles_culled = 0ul;
++        stats.sink_batches = 1ul;
++        ok = list.batch(list.user, list.staging, triangle_count);
++    } else {
++        ok = v9x_r3d_draw_list(&list, (const V9X_R3D_VERTEX *)vertices,
++                               triangle_count);
++    }
+     if (v9x_hal != 0) {
+         ++v9x_hal->d3d_diagnostics.r3d_list_calls;
+         v9x_hal->d3d_diagnostics.r3d_list_triangles_in +=
+@@ -2522,6 +2584,7 @@
              /* Direct3D's own default for D3DRENDERSTATE_TEXTUREADDRESS, so an
               * application that never sets it tiles rather than stretching. */
              context->texture_address = V9X_D3DTADDRESS_WRAP;
@@ -88,7 +156,7 @@
              context->texture_border = 0ul;
              context->wrap_u = 0ul;
              context->wrap_v = 0ul;
-@@ -2682,6 +2702,7 @@
+@@ -2682,6 +2745,7 @@
      context->texture_alpha_diffuse = 0ul;
      context->texture_wrap = 0ul;
      context->texture_address = V9X_D3DTADDRESS_WRAP;
@@ -96,7 +164,7 @@
      context->texture_border = 0ul;
      context->wrap_u = 0ul;
      context->wrap_v = 0ul;
-@@ -2767,6 +2788,8 @@
+@@ -2767,6 +2831,8 @@
              v9x_d3d_contexts[index].texture_alpha_diffuse = 0ul;
              v9x_d3d_contexts[index].texture_wrap = 0ul;
              v9x_d3d_contexts[index].texture_address = V9X_D3DTADDRESS_WRAP;
@@ -105,7 +173,7 @@
              v9x_d3d_contexts[index].texture_border = 0ul;
              v9x_d3d_contexts[index].wrap_u = 0ul;
              v9x_d3d_contexts[index].wrap_v = 0ul;
-@@ -3012,6 +3035,10 @@
+@@ -3012,6 +3078,10 @@
      case V9X_D3DRENDERSTATE_TEXTUREADDRESSU:
      case V9X_D3DRENDERSTATE_TEXTUREADDRESSV:
          context->texture_address = argument;
@@ -116,7 +184,7 @@
          if (v9x_hal != 0) {
              v9x_hal->d3d_diagnostics.address_seen[
                  type == V9X_D3DRENDERSTATE_TEXTUREADDRESS ? 0 :
-@@ -8576,7 +8603,7 @@
+@@ -8576,7 +8646,7 @@
      return v9x_d3d_selected_ops(
          v9x_d3d_select_engine(
              (v9x_hal->engine.flags & V9X_DD_ENGINE_VALID) != 0ul,
@@ -125,7 +193,7 @@
  }
  
  /*
-@@ -9525,6 +9552,8 @@
+@@ -9525,6 +9595,8 @@
      }
      /* The CPU writes both surfaces; anything the engine still owes them has
       * to land first, or it would land on top of the clear. */
@@ -134,7 +202,7 @@
      result = v9x_r3d_drain();
      if (result != V9X_R3D_RESULT_OK) {
          return result;
-@@ -9612,6 +9641,10 @@
+@@ -9612,6 +9684,10 @@
      V9X_DP2_RING_EVENT(V9X_DP2R_CLEAR2, data->dwFlags, data->dwNumRects);
      /* Pending triangles land before the clear, not on top of it. */
      v9x_d3d_dp2_flush_pending();
@@ -145,6 +213,24 @@
      v9x_fpu_save(&fpu);
      context = v9x_d3d_context_from_handle(data->dwhContext);
      if (context == 0 || v9x_hal == 0 ||
+@@ -9967,7 +10043,16 @@
+     out->hw_texture_size_max = 0ul;
+     out->hw_texture_shape = 0ul;
+     out->hw_texture_size_min = 1ul;
+-    if (ops == &v9x_d3d_engine_i9xx) {
++    /* WGPU can sample validated, linear video-memory surfaces.
++     * Advertise only formats the adapter accepts. CPU levels remain
++     * available when a surface cannot be allocated. */
++    if (ops == &v9x_d3d_engine_soft && v9x_wgpu_portable_adapter() &&
++        (v9x_wgpu_portable_features() & (WGPU_FEATURE_TEXTURE | WGPU_FEATURE_TEXTURE_PACKED16)) ==
++            (WGPU_FEATURE_TEXTURE | WGPU_FEATURE_TEXTURE_PACKED16)) {
++        out->hw_texture_size_max = ops->limits->texture_size_max;
++        if (out->hw_texture_size_max > 1024ul) out->hw_texture_size_max = 1024ul;
++        out->hw_texture_shape = V9X_R3D_ABI_HWTEX_POW2;
++    } else if (ops == &v9x_d3d_engine_i9xx) {
+         out->hw_texture_size_max = ops->limits->texture_size_max;
+         out->hw_texture_shape = V9X_R3D_ABI_HWTEX_POW2;
+     } else if (ops == &v9x_d3d_engine_virge) {
 --- a/src/display32/d3d/d3d_internal.h
 +++ b/src/display32/d3d/d3d_internal.h
 @@ -141,11 +141,8 @@
@@ -364,7 +450,7 @@
      if (src != V9X_D3D_RASTER_BLEND_SRC_ONE &&
          src != V9X_D3D_RASTER_BLEND_SRC_SRCALPHA &&
          src != V9X_D3D_RASTER_BLEND_SRC_DESTCOLOR) {
-@@ -1148,6 +1156,153 @@
+@@ -1148,6 +1156,224 @@
   * v9x_d3d_soft_vertex has already clamped every coordinate into range, so a
   * zero here means the render target itself is not one this engine can write.
   */
@@ -384,7 +470,17 @@
 +
 +    if ((features & (WGPU_FEATURE_TRIANGLE | WGPU_FEATURE_GOURAUD)) !=
 +        (WGPU_FEATURE_TRIANGLE | WGPU_FEATURE_GOURAUD) ||
-+        draw->explicit_state || draw->color_key_enable || draw->alpha_force ||
++        draw->color_key_enable || draw->alpha_force ||
++        (draw->explicit_state &&
++         ((draw->fog_enable && (!texture || !(features & WGPU_FEATURE_RESIDENT_FOG))) ||
++          draw->texcoords1 || draw->texture.levels ||
++          (draw->texture.object && !texture) ||
++          draw->scissor_left || draw->scissor_top ||
++          draw->scissor_right != draw->target.width ||
++          draw->scissor_bottom != draw->target.height ||
++          (draw->write_mask & (V9X_R3D_ABI_WRITE_RED | V9X_R3D_ABI_WRITE_GREEN |
++                               V9X_R3D_ABI_WRITE_BLUE)) !=
++              (V9X_R3D_ABI_WRITE_RED | V9X_R3D_ABI_WRITE_GREEN | V9X_R3D_ABI_WRITE_BLUE))) ||
 +        (draw->target.format != V9X_R3D_FORMAT_RGB565 &&
 +         draw->target.format != V9X_R3D_FORMAT_XRGB8888)) return 0;
 +    *packet = empty_packet;
@@ -461,7 +557,7 @@
 +    if (texture->blend == V9X_D3D_RASTER_BLEND_MODULATE) texture_flags |= WGPU_TEXTURE_MODULATE;
 +    /* Only a mapped video surface has a WGPU address. In particular a
 +     * system-memory texture must never be interpreted as a video offset. */
-+    if (((const V9X_DD_SURFACE_LCL *)draw->texture.object)->ddsCaps & V9X_DDSCAPS_SYSTEMMEMORY)
++    if (!draw->texture.object || (((const V9X_DD_SURFACE_LCL *)draw->texture.object)->ddsCaps & V9X_DDSCAPS_SYSTEMMEMORY))
 +        return 0;
 +    offset = (DWORD)texture->pixels - v9x_hal->fb.linear_base;
 +    if (offset >= v9x_hal->fb.vram_bytes) return 0;
@@ -498,7 +594,12 @@
 +                ((packet->texture.flags & WGPU_TEXTURE_REPEAT_V) ? V9X_D3D_RASTER_MIXED_BIAS : 0l);
 +            packet->texture.vertices[i].v = source->v -
 +                ((packet->texture.flags & WGPU_TEXTURE_REPEAT_U) ? V9X_D3D_RASTER_MIXED_BIAS : 0l);
-+            packet->texture.vertices[i].q = 1ul;  /* legacy Direct3D is affine here */
++            /* Equal reciprocal W keeps the original affine packet. The
++             * explicit rasterizer normalizes the largest q to 65536,
++             * while the WGPU wire format tops out at 65535. */
++            packet->texture.vertices[i].q =
++                vertices[0].q == vertices[1].q && vertices[0].q == vertices[2].q ?
++                1ul : source->q >= 65536l ? 65535ul : (DWORD)source->q;
 +        }
 +    }
 +    packet->triangle.color = colors[0];
@@ -506,6 +607,62 @@
 +    packet->triangle.color2 = colors[2];
 +    return 1;
 +}
++
++/* Assemble the ordinary affine list directly. Keep the CPU raster
++ * vertex path for mixed addressing, single draws and refused packets.
++ * The converters, wrap origin and 8-bit channel values are identical. */
++static int v9x_d3d_soft_pack_list(WgpuTextureTriangleCommand *out,
++                                  const WgpuTextureTriangleCommand *state,
++                                  const V9X_R3D_VERTEX *vertices,
++                                  DWORD count, int wrapping)
++{
++    DWORD n, i;
++    const int textured = state->texture.pixel_bytes != 0ul;
++    const int diffuse = (state->triangle.flags &
++        (WGPU_TRIANGLE_BLEND_DIFFUSE_ALPHA | WGPU_TRIANGLE_BLEND_ADDITIVE |
++         WGPU_TRIANGLE_ALPHA_TEST)) != 0ul;
++    const DWORD mask = diffuse ? 0xfffffffful : 0xfffffful;
++    const int opaque = !diffuse && (state->texture.flags & WGPU_TEXTURE_BLEND_ALPHA);
++    for (n = 0ul; n < count; ++n, vertices += 3, ++out) {
++        v9x_s32 u[3], v[3];
++        *out = *state;
++        out->triangle.color = vertices[0].color & mask;
++        out->triangle.color1 = vertices[1].color & mask;
++        out->triangle.color2 = vertices[2].color & mask;
++        for (i = 0ul; i < 3ul; ++i) {
++            const V9X_R3D_VERTEX *src = &vertices[i];
++            WgpuTriangleVertex *dst = &out->triangle.vertices[i];
++            if (opaque && (src->color >> 24) != 255ul)
++                return 0;
++            dst->x = v9x_d3d_soft_coordinate(src->sx, state->triangle.width);
++            dst->y = v9x_d3d_soft_coordinate(src->sy, state->triangle.height);
++            dst->z = v9x_d3d_soft_depth(src->sz);
++            if (textured) {
++                u[i] = v9x_d3d_soft_texcoord(src->tu, wrapping);
++                v[i] = v9x_d3d_soft_texcoord(src->tv, wrapping);
++            }
++        }
++        if (textured) {
++            if (wrapping) {
++                v9x_d3d_soft_normalise_axis(&u[0], &u[1], &u[2]);
++                v9x_d3d_soft_normalise_axis(&v[0], &v[1], &v[2]);
++            }
++            for (i = 0ul; i < 3ul; ++i) {
++                out->texture.vertices[i].u = u[i];
++                out->texture.vertices[i].v = v[i];
++                out->texture.vertices[i].q = 1ul;
++            }
++        }
++    }
++    return 1;
++}
++
++/* A Win9x callback can reenter this shared DLL. Reserve one bounded
++ * scratch list atomically and retain the original heap path on contention. */
++static WgpuTextureTriangleCommand v9x_d3d_packets[WGPU_TEXTURE_BATCH_LARGE_MAX];
++static volatile DWORD v9x_d3d_packets_busy;
++static DWORD v9x_d3d_exchange(volatile DWORD *slot, DWORD value);
++#pragma aux v9x_d3d_exchange = "xchg eax,[edx]" parm [edx] [eax] value [eax] modify exact [eax];
 +
 +static int v9x_d3d_soft_portable_send(const WgpuTextureTriangleCommand *packet)
 +{
@@ -518,7 +675,7 @@
  static int v9x_d3d_soft_draw(const V9X_R3D_DRAW *draw,
                               const V9X_R3D_VERTEX *vertices,
                               DWORD triangle_count)
-@@ -1169,8 +1324,14 @@
+@@ -1169,8 +1395,14 @@
      V9X_D3D_RASTER_LEVEL mips1[V9X_D3D_RASTER_MIPS_MAX];
      int explicit_draw;
      int wrapping;
@@ -533,7 +690,7 @@
  
      if (draw == 0 || vertices == 0 || v9x_hal == 0) {
          return 0;
-@@ -1299,7 +1460,7 @@
+@@ -1299,7 +1531,7 @@
      } else if (draw->blend_enable != 0ul) {
          alpha.src = draw->src_blend;
          alpha.dst = draw->dst_blend;
@@ -542,7 +699,7 @@
              if (v9x_hal != 0) {
                  ++v9x_hal->d3d_diagnostics.blend_skipped;
                  v9x_hal->d3d_diagnostics.blend_last_pair =
-@@ -1317,11 +1478,13 @@
+@@ -1317,11 +1549,13 @@
       * clamping conversion, which is the cheaper one and samples nothing. */
      wrapping = texture_arg != 0 &&
                 texture.address == V9X_D3D_RASTER_ADDRESS_WRAP;
@@ -561,17 +718,19 @@
          alpha_test.compare = draw->alpha_func;
          alpha_test.reference = (v9x_s32)(draw->alpha_ref & 0xfful);
          alpha_test_arg = &alpha_test;
-@@ -1333,14 +1496,40 @@
+@@ -1333,14 +1567,59 @@
          fog_arg = &fog;
      }
  
 -    for (index = 0ul; index < triangle_count; ++index) {
 +    features = v9x_wgpu_portable_features();
-+    offscreen = (features & WGPU_FEATURE_RESIDENT_COLOR) && !explicit_draw &&
++    offscreen = (features & WGPU_FEATURE_RESIDENT_COLOR) && draw->target.object &&
 +        v9x_present_resident_allowed((const V9X_DD_SURFACE_LCL *)draw->target.object, draw->target.offset);
 +    portable_draw = v9x_d3d_soft_portable(&portable, features, draw, depth_arg,
 +                                          texture_arg, alpha_arg, alpha_test_arg);
-+    batch_enabled = portable_draw && triangle_count > 1ul &&
++    batch_enabled = portable_draw &&
++        (triangle_count > 1ul || (offscreen && triangle_count && (depth_arg || explicit_draw) &&
++            portable.triangle.pixel_bytes == 2ul && (features & WGPU_FEATURE_RESIDENT_Z16))) &&
 +        (features & (portable.texture.pixel_bytes ? WGPU_FEATURE_TEXTURE_BATCH : WGPU_FEATURE_FLAT_BATCH));
 +    batch_limit = (features & WGPU_FEATURE_TEXTURE_BATCH_LARGE) ?
 +                  WGPU_TEXTURE_BATCH_LARGE_MAX : WGPU_TEXTURE_BATCH_MAX;
@@ -580,6 +739,8 @@
 +            batch_limit = triangle_count;
 +        if (batch_limit == 2ul) {
 +            batch = pair;
++        } else if (!v9x_d3d_exchange(&v9x_d3d_packets_busy, 1ul)) {
++            batch = v9x_d3d_packets;
 +        } else {
 +            heap = GetProcessHeap();
 +            if (heap != 0)
@@ -587,7 +748,22 @@
 +        }
 +        batch_enabled = batch != 0;
 +    }
-+    for (index = 0ul; index < triangle_count;) {
++    index = 0ul;
++    if (batch_enabled && !mixed && !texture1_arg && !explicit_draw) {
++        while (index < triangle_count) {
++            DWORD count = triangle_count - index;
++            if (count > batch_limit) count = batch_limit;
++            if (!v9x_d3d_soft_pack_list(batch, &portable, vertices + index * 3ul, count, wrapping) ||
++                !v9x_wgpu_portable_texture_batch(batch, count * sizeof(*batch), offscreen)) {
++                /* The rejected list made no writes. Retry from its first
++                 * vertex without replaying any earlier accepted list. */
++                batch_enabled = 0;
++                break;
++            }
++            index += count;
++        }
++    }
++    for (; index < triangle_count;) {
          V9X_D3D_RASTER_VERTEX triangle[3];
          DWORD corner;
 +        int packet_ready;
@@ -604,7 +780,7 @@
              /* An explicit draw's fog factor is specular's alpha. */
              if (explicit_draw) {
                  triangle[corner].fog = (v9x_s32)(source->specular >> 24);
-@@ -1361,19 +1550,52 @@
+@@ -1361,19 +1640,64 @@
          if (wrapping) {
              v9x_d3d_soft_normalise(triangle);
          }
@@ -626,7 +802,17 @@
 -    }
 -    return 1;
 +        packet_ready = portable_draw && v9x_d3d_soft_portable_packet(&portable, triangle);
-+        if (batch_enabled && packet_ready) {
++        if (batch_enabled && packet_ready && (!fog_arg || offscreen)) {
++            /* Fog is only negotiated for resident batches. A declined
++             * list must retry through the full software rasterizer. */
++            if (fog_arg) {
++                portable.texture.flags |= WGPU_TEXTURE_FOG;
++                for (corner = 0ul; corner < 3ul; ++corner) {
++                    DWORD channel = (draw->fog_color >> (16ul - corner * 8ul)) & 255ul;
++                    portable.texture.vertices[corner].q |=
++                        (channel << 24) | ((DWORD)triangle[corner].fog << 16);
++                }
++            }
 +            batch[pending++] = portable;
 +            ++index;
 +            if (pending == batch_limit || index == triangle_count) {
@@ -649,7 +835,7 @@
 +            }
 +            pending = 0ul;
 +        }
-+        if (!packet_ready || !v9x_d3d_soft_portable_send(&portable)) {
++        if (fog_arg || !packet_ready || !v9x_d3d_soft_portable_send(&portable)) {
 +            if (!v9x_wgpu_resident_flush(DRAIN_CpuRaster) ||
 +                !v9x_d3d_raster_triangle2(&target, depth_arg, texture_arg,
 +                                         texture1_arg, alpha_arg,
@@ -658,13 +844,15 @@
 +        }
 +        ++index;
 +    }
-+    if (batch != 0 && batch != pair)
++    if (batch == v9x_d3d_packets)
++        v9x_d3d_exchange(&v9x_d3d_packets_busy, 0ul);
++    else if (batch != 0 && batch != pair)
 +        HeapFree(heap, 0ul, batch);
 +    return index == triangle_count;
  }
  
  /* Passive capability half of the software draw path. Descriptor validity is
-@@ -1402,7 +1624,7 @@
+@@ -1402,7 +1726,7 @@
          return 1;
      }
      if (draw->blend_enable != 0ul &&
@@ -673,7 +861,7 @@
          return 0;
      }
      /* D3D's execute-buffer front end may already have folded fog into the
-@@ -1411,8 +1633,9 @@
+@@ -1411,8 +1735,9 @@
      if (draw->fog_enable != 0ul) {
          return 0;
      }
@@ -685,7 +873,7 @@
          return 0;
      }
      if (draw->texture.object != 0) {
-@@ -1422,7 +1645,9 @@
+@@ -1422,7 +1747,9 @@
              return 0;
          }
          if (draw->texture.address != V9X_R3D_ADDRESS_WRAP &&
@@ -1183,7 +1371,7 @@
          return;
      }
      if (end > v9x_hal->fb.vram_bytes) {
-@@ -241,6 +254,292 @@
+@@ -241,6 +254,296 @@
      record[2] = *v9x_wgpu_ap(V9X_WGPU_AP_SENT);
      record[3] = extra;
      v9x_trace_flush_fault(V9X_WGPU_FAULT_TAG, kind << 24 | (extra & 0xfffffful));
@@ -1267,7 +1455,7 @@
 +        if (v9x_wgpu_read32(V9X_WGPU_REG_SUBMIT) != V9X_WGPU_SUBMIT_OK) return 0;
 +    }
 +    *sent = fence;
-+    if (flag != WGPU_FLAG_RESIDENT_BEGIN && flag != WGPU_FLAG_RESIDENT_END &&
++    if (flag != WGPU_FLAG_RESIDENT_BEGIN && flag != WGPU_FLAG_BEGIN_STABLE_SAMPLERS && flag != WGPU_FLAG_RESIDENT_END &&
 +        flag != WGPU_FLAG_RESIDENT_PRESENT && flag != WGPU_FLAG_RESIDENT_RELEASE &&
 +        flag != WGPU_FLAG_RESIDENT_FILL && flag != WGPU_FLAG_RESIDENT_SWITCH)
 +        v9x_present_note_submission();
@@ -1379,7 +1567,8 @@
 +                 cmd->color_pitch != v9x_wgpu_resident.color_pitch ||
 +                 cmd->width != v9x_wgpu_resident.width || cmd->height != v9x_wgpu_resident.height)
 +            result = SINGLE_SURFACE;
-+        else if (!(texture->texture.flags & WGPU_TEXTURE_BLEND_ALPHA))
++        else if (!(texture->texture.flags & WGPU_TEXTURE_BLEND_ALPHA) &&
++                 !(v9x_wgpu_portable_features() & WGPU_FEATURE_RESIDENT_Z16))
 +            result = SINGLE_NO_BLEND;
 +        else if (!(v9x_wgpu_portable_features() & WGPU_FEATURE_RESIDENT_COLOR))
 +            result = SINGLE_FEATURE;
@@ -1439,13 +1628,15 @@
 +    const WgpuTextureTriangleCommand *first = (const WgpuTextureTriangleCommand *)packets;
 +    const WgpuTriangleCommand *cmd = &first->triangle;
 +    V9XResidentDrain why = DRAIN_TextureBatchIneligible;
-+    if (!first->texture.pixel_bytes)
-+        return (v9x_wgpu_portable_features() & WGPU_FEATURE_FLAT_BATCH) &&
-+               v9x_wgpu_resident_flush(why) &&
-+               v9x_wgpu_portable_submit(packets, bytes, WGPU_FLAG_FLAT_BATCH);
++    DWORD features = v9x_wgpu_portable_features();
++    int flat = first->texture.pixel_bytes == 0ul;
++    if (flat && !(features & WGPU_FEATURE_FLAT_BATCH))
++        return 0;
 +    if (offscreen && !v9x_wgpu_resident_disabled && cmd->pixel_bytes == 2ul &&
-+        (first->texture.flags & WGPU_TEXTURE_BLEND_ALPHA) &&
-+        (v9x_wgpu_portable_features() & WGPU_FEATURE_RESIDENT_COLOR)) {
++        (features & WGPU_FEATURE_RESIDENT_COLOR) &&
++        (flat ? (features & WGPU_FEATURE_RESIDENT_FLAT_BATCH) :
++                ((first->texture.flags & WGPU_TEXTURE_BLEND_ALPHA) ||
++                 (features & WGPU_FEATURE_RESIDENT_Z16)))) {
 +        if (v9x_wgpu_resident_active &&
 +            (cmd->color_offset != v9x_wgpu_resident.color_offset ||
 +             cmd->color_pitch != v9x_wgpu_resident.color_pitch ||
@@ -1461,10 +1652,11 @@
 +            v9x_wgpu_resident.width = cmd->width;
 +            v9x_wgpu_resident.height = cmd->height;
 +            v9x_wgpu_resident_active = v9x_wgpu_portable_submit(&v9x_wgpu_resident,
-+                sizeof(v9x_wgpu_resident), WGPU_FLAG_RESIDENT_BEGIN);
++                sizeof(v9x_wgpu_resident), (features & WGPU_FEATURE_STABLE_SAMPLERS) ? WGPU_FLAG_BEGIN_STABLE_SAMPLERS : WGPU_FLAG_RESIDENT_BEGIN);
 +        }
 +        if (v9x_wgpu_resident_active) {
-+            if (v9x_wgpu_portable_submit(packets, bytes, WGPU_FLAG_RESIDENT_DRAW)) {
++            if (v9x_wgpu_portable_submit(packets, bytes,
++                    flat ? WGPU_FLAG_RESIDENT_FLAT_BATCH : WGPU_FLAG_RESIDENT_DRAW)) {
 +                resident_has_draws = 1;
 +                return 1;
 +            }
@@ -1472,11 +1664,11 @@
 +        }
 +    }
 +    return v9x_wgpu_resident_flush(why) &&
-+           v9x_wgpu_portable_submit(packets, bytes, WGPU_FLAG_TEXTURE_BATCH);
++           v9x_wgpu_portable_submit(packets, bytes, flat ? WGPU_FLAG_FLAT_BATCH : WGPU_FLAG_TEXTURE_BATCH);
  }
  
  static int v9x_wgpu_idle_now(void)
-@@ -416,6 +715,10 @@
+@@ -416,6 +719,10 @@
          return 0;
      }
      if ((v9x_hal->engine.flags & V9X_DD_ENGINE_STATUS_VALIDATED) != 0ul) {
@@ -1487,7 +1679,7 @@
          return 1;
      }
      if (v9x_hal->engine.reserve_offset == 0ul ||
-@@ -490,6 +793,7 @@
+@@ -490,6 +797,7 @@
      if (!v9x_wgpu_validate()) {
          return 0;
      }
@@ -1495,7 +1687,7 @@
      if (!v9x_wgpu_flush_draws()) return 0;
      if (!(wait && v9x_fault_injected())) {
          if (v9x_wgpu_idle_now()) {
-@@ -519,12 +823,168 @@
+@@ -519,12 +827,168 @@
      return v9x_wgpu_wait_idle(0);
  }
  
@@ -1667,7 +1859,7 @@
      if (data != 0 && data->lpDDDestSurface != 0 &&
          (data->lpDDDestSurface->ddsCaps & V9X_DDSCAPS_ZBUFFER) != 0ul) {
          if (bytes_per_pixel != 2ul) {
-@@ -545,12 +1005,31 @@
+@@ -545,12 +1009,31 @@
                           DWORD destination_offset, DWORD bytes_per_pixel,
                           int wait)
  {
@@ -1717,3 +1909,39 @@
  
  /* How the texel combines with the fragment colour: D3DTBLEND_*'s numbers.
   * The split into a colour op and an alpha op that the plan describes comes
+--- a/src/display32/r3d/r3d_clip.c
++++ b/src/display32/r3d/r3d_clip.c
+@@ -51,5 +51,6 @@
+ static v9x_u32 v9x_r3d_lerp_color(v9x_u32 first, v9x_u32 second, float amount)
+ {
++    if (first == second) return first;
+     return ((v9x_u32)v9x_r3d_lerp_byte((v9x_u8)(first >> 24),
+                                        (v9x_u8)(second >> 24), amount) << 24) |
+            ((v9x_u32)v9x_r3d_lerp_byte((v9x_u8)(first >> 16),
+@@ -156,7 +157,7 @@
+         input[index] = triangle[index];
+     }
+     for (edge = 0ul; edge < 4ul && count != 0ul; ++edge) {
+-        V9X_R3D_VERTEX previous = input[count - 1ul];
++        V9X_R3D_VERTEX previous;
+         int previous_inside;
+         v9x_u32 output_count = 0ul;
+         /*
+@@ -173,6 +174,16 @@
+         float boundary = (edge == 0ul || edge == 2ul) ? 0.0f :
+             (edge == 1ul ? width : height);
+-
++
++        /* Leave an already-inside polygon in its current buffer. Test
++         * each remaining plane on the actual interpolated vertices. */
++        for (index = 0ul; index < count; ++index) {
++            float axis = edge < 2ul ? input[index].sx : input[index].sy;
++            if (!((edge & 1ul) ? axis <= boundary : axis >= boundary))
++                break;
++        }
++        if (index == count)
++            continue;
++        previous = input[count - 1ul];
+         if (edge < 2ul) {
+             previous_inside = edge == 0ul ? previous.sx >= boundary
+                                           : previous.sx <= boundary;

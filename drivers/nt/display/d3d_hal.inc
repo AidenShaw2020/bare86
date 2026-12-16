@@ -71,6 +71,11 @@ static HSEMAPHORE d3d_lock;
 static WgpuD3dContext d3d_contexts[WGPU_D3D_CONTEXTS];
 static WgpuD3dTarget d3d_targets[WGPU_D3D_TARGETS];
 static ULONG_PTR d3d_next_id;
+#ifdef WGPU_NT_ENABLE_GROUPS
+static BOOL d3d_portable_groups;
+#else
+#define d3d_portable_groups FALSE
+#endif
 static BOOL d3d_mode_supported, d3d_portable_mode, d3d_portable_depth, d3d_portable_gouraud;
 #ifdef WGPU_NT_ENABLE_MATERIAL
 static BOOL d3d_portable_texture, d3d_portable_repeat, d3d_portable_address_uv, d3d_portable_mirror;
@@ -313,7 +318,7 @@ static void wgpu_d3d_flush_material_texture(PDEV *pd, const WgpuNtFill *texture)
  * video-port allocations even for long draws. */
 static struct {
     WgpuNtMaterialGroup packet;
-    DWORD entries[32768 / sizeof(DWORD)];
+    DWORD entries[WGPU_NT_SYNC_BYTES / sizeof(DWORD)];
 } d3d_group;
 static WgpuNtFill d3d_group_damage;
 static BOOL d3d_group_has_damage;
@@ -378,6 +383,13 @@ static HRESULT wgpu_d3d_group_send(PDEV *pd, BOOL queue)
     const WgpuNtFill *damage = d3d_group_has_damage ? &d3d_group_damage : NULL;
 #endif
     if (!d3d_group.packet.count) return DD_OK;
+    /* Coherent groups complete in the WDM callback. They never enter
+     * the asynchronous display pipeline or need a cache flush. */
+    if (d3d_portable_groups) {
+        result = wgpu_d3d_submit(pd, WGPU_DISPLAY_MATERIAL_GROUP_IOCTL, NULL,
+                                 &d3d_group, d3d_group.packet.size);
+        goto sent;
+    }
     D3D_TIMING_COUNT(material_groups);
     D3D_TIMING_ADD(material_records, d3d_group.packet.count);
     D3D_TIMING_ADD(chained_groups, d3d_group.packet.count > 1);
@@ -423,6 +435,7 @@ static HRESULT wgpu_d3d_group_send(PDEV *pd, BOOL queue)
 #ifdef WGPU_NT_PIPELINE
     }
 #endif
+sent:
     d3d_group.packet.count = 0;
     d3d_group.packet.size = sizeof(d3d_group.packet);
     d3d_group_has_damage = FALSE;
@@ -607,6 +620,8 @@ static HRESULT wgpu_d3d_group_draw(PDEV *pd, const WgpuD3dContext *context,
     const WgpuNtFill *damage,
     const WgpuNtMaterialDraw *draw)
 {
+    const ULONG capacity = sizeof(d3d_group.packet) + (d3d_portable_groups ? WGPU_NT_SYNC_BYTES : 32768u);
+    const ULONG records = d3d_portable_groups ? WGPU_NT_SYNC_RECORDS : WGPU_NT_MATERIAL_GROUP_MAX;
     const ULONG vertex_bytes = draw->vertex_count * sizeof(draw->vertices[0]);
     ULONG bytes = wgpu_nt_material_bytes(draw->vertex_count);
     WgpuNtMaterialDraw *last = NULL;
@@ -617,12 +632,12 @@ static HRESULT wgpu_d3d_group_draw(PDEV *pd, const WgpuD3dContext *context,
     if (d3d_group.packet.count) {
         last = (void *)((BYTE *)&d3d_group + d3d_group_last);
         if (last->vertex_count + draw->vertex_count > WGPU_NT_MATERIAL_MAX_VERTICES ||
-            vertex_bytes > sizeof(d3d_group) - d3d_group.packet.size ||
+            vertex_bytes > capacity - d3d_group.packet.size ||
             !wgpu_d3d_same_material(last, draw))
             last = NULL;
     }
-    if (!last && (d3d_group.packet.count == WGPU_NT_MATERIAL_GROUP_MAX ||
-        bytes > sizeof(d3d_group) - d3d_group.packet.size)) {
+    if (!last && (d3d_group.packet.count >= records ||
+        bytes > capacity - d3d_group.packet.size)) {
 #ifdef WGPU_NT_PIPELINE
         result = wgpu_d3d_group_send(pd, context->scene_open &&
                                      wgpu_d3d_hidden_target(pd, context, &draw->target));
@@ -644,7 +659,7 @@ static HRESULT wgpu_d3d_group_draw(PDEV *pd, const WgpuD3dContext *context,
         last->vertex_count += draw->vertex_count;
         d3d_group.packet.size += vertex_bytes;
     } else {
-        if (draw->combine != WGPU_NT_TEXTURE_DISABLED) {
+        if (!context->portable && draw->combine != WGPU_NT_TEXTURE_DISABLED) {
             D3D_TIMER(start);
 #ifdef WGPU_NT_CLEAN_TEXTURES
             wgpu_d3d_flush_texture(pd, context, draw);
@@ -1418,7 +1433,7 @@ static HRESULT wgpu_d3d_draw_material(PDEV *pd, const WgpuD3dContext *context,
                 kept += 3;
         }
         draw->vertex_count = kept;
-        if (draw->vertex_count && context->portable) {
+        if (draw->vertex_count && context->portable && !d3d_portable_groups) {
             result = wgpu_d3d_submit(pd, WGPU_DISPLAY_PORTABLE_MATERIAL_IOCTL, NULL, draw,
                                      wgpu_nt_material_bytes(draw->vertex_count));
         } else if (draw->vertex_count) {
@@ -1716,6 +1731,76 @@ static HRESULT wgpu_d3d_clear(PDEV *pd, const WgpuD3dContext *context,
     return DD_OK;
 }
 
+/* Expand a one-pixel aliased line along its minor axis. Keep the original
+ * TL attributes at each end. No floating-point instructions in the DDI. */
+static DWORD wgpu_d3d_line_coord(LONG fixed)
+{
+    if (!fixed) return 0;
+    DWORD x = (DWORD)fixed;
+    DWORD top = 31u - __builtin_clz(x);
+    DWORD significand = top <= 23 ? x << (23 - top) : x >> (top - 23);
+    return ((111u + top) << 23) | (significand & 0x7fffffu);
+}
+
+static HRESULT wgpu_d3d_lines(PDEV *pd, WgpuD3dContext *context,
+    const WgpuNtFill *target, const WgpuD3dVertices *v, DWORD fvf,
+    DWORD first, DWORD count, BOOL strip)
+{
+    if (!count) return DD_OK;
+    const DWORD step = strip ? 1 : 2;
+    if (!v->buffer || first >= v->count || v->stride < 20 || v->stride > 32 ||
+        v->count - first < 2 || count - 1 > (v->count - first - 2) / step ||
+        target->width > 4096 || target->height > 4096)
+        return DDERR_INVALIDPARAMS;
+    const BYTE *base = v->buffer + first * v->stride;
+    const LONG limit[2] = {(LONG)(target->width << 16), (LONG)(target->height << 16)};
+    for (DWORD i = 0; i < (count - 1) * step + 2; ++i) {
+        DWORD xy[2];
+        memcpy(xy, base + i * v->stride, sizeof(xy));
+        for (unsigned j = 0; j < 2; ++j)
+            if ((xy[j] & 0x7fffffffu) > 0x45800000u)
+                return DDERR_INVALIDPARAMS;
+    }
+    const DWORD cull = context->cull;
+    context->cull = D3DCULL_NONE;
+    HRESULT result = DD_OK;
+    for (DWORD i = 0; i < count; ++i) {
+        const BYTE *src = base + i * step * v->stride;
+        LONG p[2][2];
+        for (unsigned n = 0; n < 2; ++n) {
+            DWORD xy[2];
+            memcpy(xy, src + n * v->stride, sizeof(xy));
+            for (unsigned j = 0; j < 2; ++j) {
+                LONG x = wgpu_d3d_fixed_coordinate(xy[j]);
+                p[n][j] = x < 0 ? 0 : x > limit[j] ? limit[j] : x;
+            }
+        }
+        LONG dx = p[1][0] - p[0][0], dy = p[1][1] - p[0][1];
+        if (!dx && !dy) continue;
+        const unsigned minor = (dx < 0 ? -dx : dx) >= (dy < 0 ? -dy : dy);
+        static const BYTE corners[6] = {0, 1, 2, 2, 1, 3};
+        BYTE quad[6 * 32];
+        for (unsigned k = 0; k < 6; ++k) {
+            const unsigned end = corners[k] & 1;
+            BYTE *dst = quad + k * v->stride;
+            memcpy(dst, src + end * v->stride, v->stride);
+            DWORD xy[2];
+            for (unsigned j = 0; j < 2; ++j) {
+                LONG x = p[end][j];
+                if (j == minor) x += (corners[k] & 2) ? 32768 : -32768;
+                xy[j] = wgpu_d3d_line_coord(x < 0 ? 0 : x > limit[j] ? limit[j] : x);
+            }
+            memcpy(dst, xy, sizeof(xy));
+            if (context->shade == D3DSHADE_FLAT) memcpy(dst + 16, src + 16, 4);
+        }
+        result = wgpu_d3d_draw_triangles(pd, context, target, quad, v->stride,
+            fvf, 0, 6, 2, NULL, 0, D3DPT_TRIANGLELIST);
+        if (result != DD_OK) break;
+    }
+    context->cull = cull;
+    return result;
+}
+
 static HRESULT wgpu_d3d_commands(PDEV *pd, WgpuD3dContext *context,
     WgpuNtFill *target, const BYTE *commands, WgpuD3dVertices *vertices,
     LPD3DHAL_DRAWPRIMITIVES2DATA data)
@@ -1755,6 +1840,11 @@ static HRESULT wgpu_d3d_commands(PDEV *pd, WgpuD3dContext *context,
             bytes = count * sizeof(D3DHAL_DP2TEXBLT);
             break;
 #endif
+        case D3DDP2OP_LINELIST:
+        case D3DDP2OP_LINESTRIP:
+            bytes = sizeof(WORD);
+            geometry = TRUE;
+            break;
         case D3DDP2OP_TRIANGLELIST:
             bytes = sizeof(D3DHAL_DP2TRIANGLELIST);
             geometry = TRUE;
@@ -1924,6 +2014,14 @@ static HRESULT wgpu_d3d_commands(PDEV *pd, WgpuD3dContext *context,
             }
             break;
 #endif
+        case D3DDP2OP_LINELIST:
+        case D3DDP2OP_LINESTRIP: {
+            WORD first;
+            memcpy(&first, payload, sizeof(first));
+            result = wgpu_d3d_lines(pd, context, target, vertices, data->dwVertexType,
+                                    first, count, command.bCommand == D3DDP2OP_LINESTRIP);
+            break;
+        }
         case D3DDP2OP_TRIANGLELIST:
         case D3DDP2OP_TRIANGLESTRIP:
         case D3DDP2OP_TRIANGLEFAN: {
@@ -2070,7 +2168,11 @@ done:
     /* Start enough work to keep the GPU busy while the next DP2 call
      * builds. Short runs continue to merge without a transport request. */
 #ifdef WGPU_NT_ADAPTIVE_GROUPS
-    submit_threshold = d3d_pipeline_device ?
+    /* A synchronous request cannot overlap the next callback. Accumulate
+     * only hidden scene draws until the existing record or byte limit.
+     * CPU access, target switches and scene end still drain the group. */
+    submit_threshold = d3d_portable_groups ? WGPU_NT_SYNC_RECORDS :
+        d3d_pipeline_device ?
         WGPU_NT_MATERIAL_GROUP_MAX * 3 / 4 : WGPU_NT_MATERIAL_GROUP_MAX / 4;
 #endif
     if (result == DD_OK && pd && context->scene_open &&
@@ -2342,7 +2444,10 @@ void d3dnt_halinfo(DD_HALINFO *info)
                 caps->hwCaps.dpcTriCaps.dwTextureCaps |= D3DPTEXTURECAPS_ALPHA;
             else
                 caps->hwCaps.dpcTriCaps.dwTextureCaps &= ~D3DPTEXTURECAPS_ALPHA;
-            info->ddCaps.ddsCaps.dwCaps |= DDSCAPS_TEXTURE;
+            /* Direct3D 5 checks this surface flag before it asks the driver
+             * for a single-level COMPLEX | MIPMAP texture. Keep mip filters
+             * disabled. CanCreateSurface and CreateSurface reject chains. */
+            info->ddCaps.ddsCaps.dwCaps |= DDSCAPS_TEXTURE | DDSCAPS_MIPMAP;
             info->vmiData.dwTextureAlign = 64;
             info->vmiData.dwOffscreenAlign = 64;
         }

@@ -2114,6 +2114,7 @@ PC *pc_new(SimpleFBDrawFunc *redraw, void (*poll)(void *), void *redraw_data,
 	pc->mouse_enabled = 1;
 
 	pc->port92 = 0x2;
+	pc->poweroff_s5 = 0;
 	pc->shutdown_state = 0;
 	pc->reset_request = 0;
 	pci_bus_save_reset_state(pc->pcibus);

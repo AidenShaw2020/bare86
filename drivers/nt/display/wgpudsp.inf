@@ -1,11 +1,12 @@
 ; SPDX-License-Identifier: GPL-3.0-or-later
+; Based on WINVBE.
 ; NT5 x86 XDDM framebuffer/2D baseline. WGPU co-processor has a separate INF.
 [Version]
 Signature="$Windows NT$"
 Class=Display
 ClassGUID={4D36E968-E325-11CE-BFC1-08002BE10318}
 Provider=%Provider%
-DriverVer=11/22/2026,0.0.11.73
+DriverVer=12/15/2026,0.0.11.74
 
 [Manufacturer]
 %Provider%=Models
@@ -59,6 +60,6 @@ wgpuvbe.sys=1
 wgpuvbe.dll=1
 wgglnt.dll=1
 [Strings]
-Provider="wyseDOS project (WINVBE source baseline)"
-Description="wyseDOS NT framebuffer and 2D display"
-Disk="wyseDOS NT display test package"
+Provider="Bare86 project"
+Description="Bare86 WGPU display adapter"
+Disk="Bare86 display driver CD"

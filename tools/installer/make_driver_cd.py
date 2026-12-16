@@ -93,7 +93,7 @@ def main():
                         for parts, data in payload)
     payload.append((('SHA256.TXT',), checksums.encode('ascii')))
     image = pycdlib.PyCdlib()
-    image.new(interchange_level=3, joliet=3, vol_ident='WYSEDOS_DRIVERS')
+    image.new(interchange_level=3, joliet=3, vol_ident='BARE86_DRIVERS')
     manifest = list(add_payload(image, payload))
     image.write(str(args.output))
     image.close()

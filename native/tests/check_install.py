@@ -188,7 +188,8 @@ def check_installed_boot(command, work, qemu_share, args, sector_size):
         raise AssertionError("installed target changed during boot verification")
 
 
-def run_installer(command, work, name, outcome, resume=False, cancel=False, formatting=False):
+def run_installer(command, work, name, outcome, resume=False, cancel=False, formatting=False,
+                  copy_timeout=480):
     prefix = "" if name == "initial" else f"{name}-"
     serial = work / f"{prefix}serial.log"
     command = [f"file:{serial.name}" if part == "file:serial.log" else part for part in command]
@@ -216,7 +217,7 @@ def run_installer(command, work, name, outcome, resume=False, cancel=False, form
                         monitor.call("human-monitor-command", **{"command-line": "sendkey right"})
                     time.sleep(.25)
                     monitor.call("human-monitor-command", **{"command-line": "sendkey ret"})
-                wait_serial(vm, serial, "Bare86 installer: " + outcome, 480)
+                wait_serial(vm, serial, "Bare86 installer: " + outcome, copy_timeout)
             if outcome == "target installed and verified":
                 time.sleep(.4)
                 monitor.call("human-monitor-command", **{"command-line": "sendkey ret"})
@@ -245,7 +246,11 @@ def main():
     parser.add_argument("--ahci-guest-disk", type=Path, help="Simulated AHCI companion guest disk for target-only boot verification")
     parser.add_argument("--usb-source", choices=("ehci", "xhci"), help="Boot installer as USB storage with IDE targets")
     parser.add_argument("--qemu", type=Path, default=Path("C:/Program Files/qemu"))
+    parser.add_argument("--copy-timeout", type=int, default=480,
+                        help="Seconds to wait for the copy and readback of a large image (default 480)")
     args = parser.parse_args()
+    if args.copy_timeout <= 0:
+        parser.error("--copy-timeout must be positive")
     if args.usb_source and args.controller != "ide":
         parser.error("--usb-source requires IDE targets")
     if args.case == "bad-source" and args.firmware != "bios":
@@ -388,7 +393,7 @@ def main():
                "wrong-geometry": "no eligible target", "bad-source": "installation failed"}.get(
                    args.case, "installation failed")
     run_installer(command, work, "initial", outcome, cancel=args.case.endswith("cancel"),
-                  formatting=args.case.startswith("format"))
+                  formatting=args.case.startswith("format"), copy_timeout=args.copy_timeout)
     if interrupted:
         with target.open("rb") as disk:
             marker = disk.read(device_sector)
@@ -426,7 +431,8 @@ def main():
         retry_outcome = {"resume": "target installed and verified", "resume-publish": "target installed and verified",
                          "resume-foreign": "installation failed",
                          "resume-mismatch": "format option"}[args.case]
-        run_installer(retry, work, "retry", retry_outcome, resume=args.case != "resume-mismatch")
+        run_installer(retry, work, "retry", retry_outcome, resume=args.case != "resume-mismatch",
+                      copy_timeout=args.copy_timeout)
         if args.case in ("resume-foreign", "resume-mismatch") and digest(target) != before_retry:
             raise AssertionError("invalid resumed target was modified")
         if different and digest(different) != different_hash:

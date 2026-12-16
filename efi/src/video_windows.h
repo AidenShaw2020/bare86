@@ -2,6 +2,21 @@
 #ifndef BARE86_VIDEO_WINDOWS_H
 #define BARE86_VIDEO_WINDOWS_H
 
+/* A scalar byte cycle on these ports cannot change a video BAR, plane
+ * layout or chain-4 mode. Reads still go through the full device model,
+ * including the VGA status flip-flop. Keep the general path for strings,
+ * wider accesses, PCI configuration and unknown devices. */
+static bool vmx_video_unchanged_io(uint64_t qualification)
+{
+    if (qualification & 0x37u) /* width, string, REP */
+        return false;
+    const unsigned port = (uint16_t)(qualification >> 16);
+    if ((port >= 0x40 && port <= 0x43) || port == 0x20 || port == 0x21 ||
+        port == 0xa0 || port == 0xa1)
+        return true;
+    return (qualification & 8) && (port == 0x3da || port == 0x3ba);
+}
+
 /* The two guest PCI RAM windows have independent lifetimes. Resolve
  * conflicts before mapping even one page. All register accesses, DMA
  * backends and incompatible mappings stay on the normal PC bus. */
@@ -91,8 +106,13 @@ static int map_video_fault(vm_t *vm, const PC *pc)
         }
         if (!i)
             __atomic_store_n(&pc->vga->direct_vram, true, __ATOMIC_RELEASE);
+        /* Only the private WGPU command buffer is ordinary CPU RAM with
+         * a write-back host alias. Keep both mappings coherent even when
+         * the guest treats the emulated PCI BAR as uncached. VGA keeps
+         * guest PAT semantics. Device registers and DMA are never here. */
+        const uint64_t type = EPT_WB | (i == 1 ? EPT_IGNORE_PAT : 0);
         for (unsigned off = 0; off < view.size; off += 4096)
-            *ept_pte(view.base + off) = ((uintptr_t)view.memory + off) | EPT_R | EPT_W | EPT_WB;
+            *ept_pte(view.base + off) = ((uintptr_t)view.memory + off) | EPT_R | EPT_W | type;
         vm->video[i] = view;
         return ept_flush() ? 1 : -1;
     }

@@ -201,6 +201,11 @@ static unsigned edge_x[SURFACE_WIDTH+1], edge_y[SURFACE_HEIGHT+1];
 static int cached_w, cached_h, cached_mode;
 static void clear_framebuffer(const BareFramebuffer *fb);
 
+/* Single display owner. Mirrored outputs use the same geometry. */
+enum { SCALE_ROW_PIXELS = 4096 };
+static uint16_t scale_column[SCALE_ROW_PIXELS];
+static uint32_t scale_row[SCALE_ROW_PIXELS];
+
 static void present_scaled(const BareFramebuffer *fb, const uint32_t *pixels,
                            int x, int y, int width, int height)
 {
@@ -230,6 +235,10 @@ static void present_scaled(const BareFramebuffer *fb, const uint32_t *pixels,
             edge_x[i] = (fb->width-w)/2 + (i*w + sw-1)/sw;
         for (int i = 0; i <= sh; ++i)
             edge_y[i] = (fb->height-h)/2 + (i*h + sh-1)/sh;
+        if (edge_x[sw] <= SCALE_ROW_PIXELS)
+            for (int i = 0; i < sw; ++i)
+                for (unsigned col = edge_x[i]; col < edge_x[i+1]; ++col)
+                    scale_column[col] = (uint16_t)i;
         cached_w = sw; cached_h = sh; cached_mode = mode;
         x = sx; y = sy; width = sw; height = sh;
     } else {
@@ -244,6 +253,28 @@ static void present_scaled(const BareFramebuffer *fb, const uint32_t *pixels,
     if (shadow && shadow->framebuffer != fb)
         shadow = NULL;
     if (changed && shadow) memset(shadow->valid, 0, sizeof(shadow->valid));
+    /* With a dedicated display worker the destination is write-combined.
+     * Expand to a packed scanline once, then stream complete runs of pixels.
+     * The mapping uses the same rounded edges as the scalar path. */
+    if (!shadow && fb->format == BARE_PIXELS_BGRX && edge_x[sw] <= SCALE_ROW_PIXELS) {
+        const unsigned begin = edge_x[x-sx], end = edge_x[x+width-sx];
+        if (begin >= end) return;
+        for (int j = y; j < y + height; ++j) {
+            unsigned top = edge_y[j-sy], bottom = edge_y[j-sy+1];
+            if (top == bottom) continue;
+            const uint32_t *src = pixels + j * surface_width + sx;
+            for (unsigned col = begin; col < end; ++col)
+                scale_row[col] = src[scale_column[col]];
+            for (; top < bottom; ++top) {
+                uint32_t *dst = (void *)(uintptr_t)
+                    (fb->span.base + (uint64_t)top * fb->stride_bytes + begin * 4u);
+                const uint32_t *line = scale_row + begin;
+                size_t count = end - begin;
+                __asm__ volatile("rep movsl" : "+D"(dst), "+S"(line), "+c"(count) :: "memory");
+            }
+        }
+        return;
+    }
     const unsigned bytes = bare_pixel_bytes(fb->format);
     for (int j = y; j < y + height; ++j) {
         unsigned pos = j * surface_width + x;
@@ -454,6 +485,19 @@ bool bare_voodoo_scanout(PC *pc, int *full_update)
     else
         pc->redraw(pc->redraw_data, (int)x, (int)y, (int)output_width, (int)output_height);
     return true;
+}
+
+/* Only publish the board to the dedicated worker after split rendering
+ * and the write queue have both been configured. Return to the AP loop
+ * regularly so it can observe clock and suspend requests. */
+static Voodoo2State *voodoo_queue;
+
+static void voodoo_worker(void)
+{
+    Voodoo2State *board = __atomic_load_n(&voodoo_queue, __ATOMIC_ACQUIRE);
+    if (!board || !voodoo2_worker_poll(board))
+        for (unsigned i = 0; i < 32; ++i)
+            cpu_pause();
 }
 
 static void display_idle(void)
@@ -1838,15 +1882,21 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
     load_bios_and_reset(pc);
     if (pc->voodoo2 && isolated_gen8) {
         const bool attached = gpu3d_v2_attach_isolated(pc->voodoo2);
+        /* Qualification may have opened the render ring even on failure.
+         * Let it sleep until a guest actually submits work. */
+        gpu3d_idle_release();
         bare_serial(attached ? "Bare86: isolated Gen8 Voodoo2 enabled after first swap\n" :
                                "Bare86: Gen8 unavailable for Voodoo2, using CPU renderer\n");
     }
+    bool translate_voodoo = false;
     if (pc->voodoo2) {
         if (!bare_gpu_driver_caps()->is_probed) {
             (void)bare_virgl_prepare_direct_scanout();
             (void)bare_gpu_driver_probe(NULL, 0u);
         }
-        voodoo2_set_virgl_submit(pc->voodoo2, (Voodoo2VirglSubmitFn)bare_gpu_driver_triangle);
+        translate_voodoo = bare_gpu_voodoo_route(bare_gpu_driver_caps(), isolated_gen8);
+        if (translate_voodoo)
+            voodoo2_set_virgl_submit(pc->voodoo2, (Voodoo2VirglSubmitFn)bare_gpu_driver_triangle);
     }
     /* CPU choice is automatic, including for previously packaged guests. */
     const bool hardware_cpu = bare_auto_cpu(pc);
@@ -1882,9 +1932,14 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
     extern bool (*g_vga_core_pause)(void);
     g_vga_core_pause = bare_s3_park_requested;
     bare_start_step("Starting display and audio workers");
+    /* The isolated GPU and VirGL stay on their original submission paths.
+     * Reserve audio and display cores before looking for a spare core. */
+    const bool queue_voodoo = voodoo_helper && !translate_voodoo && !isolated_gen8;
     unsigned workers = bare_smp_workers(audio && bare_audio_has_worker() ? bare_audio_worker : NULL,
                                         have_fb ? pc_vga_core_run : NULL,
-                                        (boot->flags & BARE_SMT_DISPLAY) != 0);
+                                        (boot->flags & BARE_SMT_DISPLAY) != 0,
+                                        wgpu_smp && isolated_gen8 ? bare_gen8_worker :
+                                        queue_voodoo ? voodoo_worker : NULL);
     if (wgpu_smp)
         bare_render_enable_helper((workers & BARE_WORKER_DISPLAY_PHYSICAL) != 0);
     const bool pace_at_wall_rate = bare_timer_fast();
@@ -1896,6 +1951,11 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
     }
     if (voodoo_helper && g_bare_vga_worker) {
         voodoo2_set_split(voodoo_helper, true, true);
+        if (queue_voodoo && (workers & BARE_WORKER_RENDER) &&
+            voodoo2_set_async(voodoo_helper, true)) {
+            __atomic_store_n(&voodoo_queue, voodoo_helper, __ATOMIC_RELEASE);
+            bare_serial("Bare86: dedicated Voodoo2 render worker\n");
+        }
         bare_serial("Bare86: Voodoo2 shares display core\n");
     }
     bare_start_step("Starting keyboard and mouse");
@@ -2067,6 +2127,8 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
         if (bare_debug_measuring) debug_pc_us += bare_time_us() - debug_tick;
         if (testing_pc && !guest_paused && boot->setup_debug) service_debug(pc, image_high_mmio);
         if (pc->shutdown_state == 8) {
+            const bool guest_s5 = pc->poweroff_s5 != 0;
+            pc->poweroff_s5 = 0;
             pc->shutdown_state = 0;
             ide_sync_idle(1);
             bool physical = physical_shutdown_deadline && bare_time_us() < physical_shutdown_deadline;
@@ -2079,7 +2141,21 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
             __atomic_store_n(&g_audio_pause, 1, __ATOMIC_RELEASE);
             bare_serial("Bare86: Guest powered off\n");
             menu_open(MENU_RESET);
-            if (physical) shutdown_open();
+            if (physical) {
+                shutdown_open();
+            } else if (guest_s5 && !testing_pc && !boot->setup_test) {
+                /* A guest PM1 S5 is already an OS shutdown. Use the same
+                 * disk checks and reversible host shutdown as the dialog.
+                 * If firmware returns, keep the error and retry UI alive. */
+                bare_serial("Bare86: guest S5 requested host shutdown\n");
+                if (guest_paused) {
+                    shutdown_from_menu = true;
+                    shutdown_prompt = true;
+                    shutdown_apply(pc, boot);
+                } else {
+                    bare_serial("Bare86: host shutdown requires a usable power menu\n");
+                }
+            }
             continue;
         }
         if (!reported_ide_dma && g_ide_dma_completed) {

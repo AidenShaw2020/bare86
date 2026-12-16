@@ -178,13 +178,17 @@ static __inline int wgpu_nt_material_packet_valid(const WgpuNtMaterialDraw *draw
         (bytes == sizeof(*draw) || bytes == wgpu_nt_material_bytes(draw->vertex_count));
 }
 
-static __inline int wgpu_nt_material_group_valid(const WgpuNtMaterialGroup *group,
-                                                WgpuNtU32 bytes)
+/* CPU-only buffered requests do not allocate GPU command arenas.
+ * Never use their larger count when indexing the hardware queue. */
+#define WGPU_NT_SYNC_RECORDS 128u
+#define WGPU_NT_SYNC_BYTES 131072u
+static __inline int wgpu_nt_group_records_valid(const WgpuNtMaterialGroup *group,
+                                                WgpuNtU32 bytes, WgpuNtU32 max_records)
 {
     const unsigned char *entry;
     WgpuNtU32 i;
     if (!group || bytes < sizeof(*group) || group->size != bytes ||
-        !group->count || group->count > WGPU_NT_MATERIAL_GROUP_MAX) return 0;
+        !group->count || group->count > max_records) return 0;
     entry = (const unsigned char *)(group + 1);
     bytes -= sizeof(*group);
     for (i = 0; i < group->count; ++i) {
@@ -199,6 +203,19 @@ static __inline int wgpu_nt_material_group_valid(const WgpuNtMaterialGroup *grou
         entry += entry_bytes;
     }
     return bytes == 0;
+}
+
+static __inline int wgpu_nt_material_group_valid(const WgpuNtMaterialGroup *group,
+                                                WgpuNtU32 bytes)
+{
+    return wgpu_nt_group_records_valid(group, bytes, WGPU_NT_MATERIAL_GROUP_MAX);
+}
+
+static __inline int wgpu_nt_sync_group_valid(const WgpuNtMaterialGroup *group,
+                                            WgpuNtU32 bytes)
+{
+    return bytes <= WGPU_NT_SYNC_BYTES + sizeof(*group) &&
+           wgpu_nt_group_records_valid(group, bytes, WGPU_NT_SYNC_RECORDS);
 }
 
 /* Word index in a Y-tiled Z16 buffer with a validated 128-byte pitch. */

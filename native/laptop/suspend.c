@@ -96,7 +96,7 @@ const char *bare_host_power_off(const BareBoot *boot)
      * reversible device paths before asking firmware to cut power. */
     unsigned audio_port = boot->display_kind == BARE_DISPLAY_INTEL_DDI ?
                           bare_display_ddi_s3_port() : 0;
-    if (!bare_s3_audio_suspend(audio_port)) {
+    if (!bare_s5_audio_stop(audio_port)) {
         error = "Audio controller busy.";
         goto done;
     }
@@ -108,43 +108,63 @@ const char *bare_host_power_off(const BareBoot *boot)
         error = "NVMe controller busy.";
         goto sata;
     }
-    if (!bare_s3_usb_suspend(boot->persistent_disk)) {
-        error = "USB controller busy.";
+    /* Keep input and network available until firmware accepts _PTS.
+     * If preparation fails, the user must still be able to retry. */
+    bool usb_stopped = false, usb_network = false;
+    enum { SLEEP_ENABLE = 1u << 13, SLEEP_TYPE = 7u << 10 };
+    uint16_t initial = in16(port);
+    if (initial == UINT16_MAX || (initial & SLEEP_ENABLE)) goto nvme;
+    const bool change_mode = !(initial & 1);
+    if (change_mode && !bare_events_off_mode(port, true)) {
+        error = "Cannot enter ACPI mode for shutdown.";
         goto nvme;
     }
-    if ((boot->flags & BARE_ETHERNET) && !bare_s3_ethernet_suspend()) {
+    if (!firmware_method("\\_PTS", 5)) {
+        error = "ACPI _PTS failed during shutdown.";
+        goto restore_mode;
+    }
+    /* Leave the keyboard available on a failed PCI NIC drain. */
+    if ((boot->flags & BARE_ETHERNET) && !bare_s5_ethernet_suspend(&usb_network)) {
         error = "Network controller busy.";
-        goto usb;
+        goto cancel;
     }
-    enum { SLEEP_ENABLE = 1u << 13, SLEEP_TYPE = 7u << 10 };
-    if (firmware_method("\\_PTS", 5)) {
-        if (bare_events_prepare_off()) {
-            uint16_t control = in16(port);
-            if (control != UINT16_MAX && (control & 1) && !(control & SLEEP_ENABLE)) {
-                uint16_t off = (control & ~(SLEEP_TYPE | (1u << 2))) | (uint16_t)(type << 10);
-                bare_serial("Bare86: entering host S5\n");
-                out16(port, off);
-                __asm__ volatile ("wbinvd" ::: "memory");
-                out16(port, off | SLEEP_ENABLE);
-                uint64_t start = bare_time_us();
-                while (bare_time_us() - start < 2000000)
-                    cpu_pause();
-                out16(port, control);
-                error = "Firmware did not turn off this computer.";
-            }
-            bare_events_cancel_off();
-        }
-        firmware_method("\\_WAK", 5);
+    if (!bare_s3_usb_suspend(boot->persistent_disk)) {
+        error = "USB controller busy.";
+        goto cancel;
     }
-usb:
-    if (!bare_s3_usb_resume()) bare_halt();
+    usb_stopped = true;
+    if (usb_network && !bare_s3_xhci_network_suspended()) {
+        error = "Network controller busy.";
+        goto cancel;
+    }
+    bare_events_prepare_off();
+    uint16_t control = in16(port);
+    if (control != UINT16_MAX && (control & 1) && !(control & SLEEP_ENABLE)) {
+        uint16_t off = (control & ~(SLEEP_TYPE | (1u << 2))) | (uint16_t)(type << 10);
+        bare_serial("Bare86: entering host S5\n");
+        out16(port, off);
+        __asm__ volatile ("wbinvd" ::: "memory");
+        out16(port, off | SLEEP_ENABLE);
+        uint64_t start = bare_time_us();
+        while (bare_time_us() - start < 2000000)
+            cpu_pause();
+        out16(port, control);
+        error = "Firmware did not turn off this computer.";
+    }
+    bare_events_cancel_off();
+cancel:
+    firmware_method("\\_WAK", 5);
+restore_mode:
+    if (change_mode && !bare_events_off_mode(port, false))
+        error = "Could not restore firmware power mode.";
+    if (usb_stopped && !bare_s3_usb_resume()) bare_halt();
     if (boot->flags & BARE_ETHERNET) bare_s3_ethernet_resume();
 nvme:
     if (!bare_s3_nvme_resume()) bare_halt();
 sata:
     if (!bare_s3_ahci_resume()) bare_halt();
 audio:
-    if (!bare_s3_audio_resume()) bare_halt();
+    if (!bare_s5_audio_restart()) bare_halt();
 done:
     bare_s3_unpark_workers();
     return error;

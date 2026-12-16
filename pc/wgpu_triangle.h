@@ -29,6 +29,18 @@
 #define WGPU_FEATURE_RESIDENT_COLOR 65536u
 #define WGPU_FEATURE_RESIDENT_FLAT 131072u
 #define WGPU_FLAG_RESIDENT_BEGIN 32u
+/* Optional BEGIN variant. Until END the driver keeps all sampled texture
+ * spans immutable. A disjoint fill starts a fresh set. The device may
+ * reuse private snapshots within that set. No GPU mapping is implied. */
+#define WGPU_FEATURE_STABLE_SAMPLERS 33554432u
+/* Private RGB565 color and tiled Z16 may share a validated draw window. */
+#define WGPU_FEATURE_RESIDENT_Z16 67108864u
+/* Negotiated resident texture batches only. Bits 15:0 retain the
+ * nonzero q. Bits 23:16 carry each vertex's visibility. Bits 31:24
+ * carry constant fog R, G, B in vertices 0, 1, 2 respectively. */
+#define WGPU_FEATURE_RESIDENT_FOG 134217728u
+#define WGPU_TEXTURE_FOG 2048u
+#define WGPU_FLAG_BEGIN_STABLE_SAMPLERS 32768u
 #define WGPU_FLAG_RESIDENT_DRAW 64u
 #define WGPU_FLAG_RESIDENT_END 128u
 #define WGPU_FLAG_RESIDENT_FLAT 256u
@@ -71,6 +83,9 @@ typedef struct {
  * Each triangle may still use independent vertex colors and alpha. */
 #define WGPU_FEATURE_FLAT_BATCH 8388608u
 #define WGPU_FLAG_FLAT_BATCH 8192u
+/* Same zero-texture list under BEGIN/END. Only END publishes its pixels. */
+#define WGPU_FEATURE_RESIDENT_FLAT_BATCH 16777216u
+#define WGPU_FLAG_RESIDENT_FLAT_BATCH 16384u
 #define WGPU_TEXTURE_BATCH_MAX 8u
 #define WGPU_TEXTURE_BATCH_LARGE_MAX 24u
 #define WGPU_FLAG_TRIANGLE 4u

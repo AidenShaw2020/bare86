@@ -250,7 +250,8 @@ NTSTATUS NTAPI wgpu_display_pipeline_send(ULONG code, const void *input, ULONG i
 NTSTATUS NTAPI wgpu_display_material_group_send(const WgpuNtMaterialGroup *input,
                                                ULONG input_bytes, PVOID output, ULONG output_bytes)
 {
-    if (!wgpu_nt_material_group_valid(input, input_bytes)) return STATUS_INVALID_PARAMETER;
+    if (!wgpu_nt_material_group_valid(input, input_bytes) &&
+        !wgpu_nt_sync_group_valid(input, input_bytes)) return STATUS_INVALID_PARAMETER;
     return wgpu_display_vertices_send(WGPU_NT_IOCTL_MATERIAL_GROUP, input, input_bytes,
                                       output, output_bytes);
 }

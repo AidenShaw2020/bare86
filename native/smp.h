@@ -7,8 +7,12 @@
 /* The caller owns a reserved 4 KiB page in conventional low memory. */
 bool bare_prepare_trampoline(uintptr_t page, uintptr_t stack, void (*entry)(void *), void *context);
 void bare_smp_init(const BareBoot *boot);
-enum { BARE_WORKER_AUDIO = 1, BARE_WORKER_DISPLAY = 2, BARE_WORKER_DISPLAY_PHYSICAL = 4 };
-unsigned bare_smp_workers(void (*audio)(void), void (*display)(void), bool allow_smt_display);
+enum {
+    BARE_WORKER_AUDIO = 1, BARE_WORKER_DISPLAY = 2,
+    BARE_WORKER_DISPLAY_PHYSICAL = 4, BARE_WORKER_RENDER = 8
+};
+unsigned bare_smp_workers(void (*audio)(void), void (*display)(void), bool allow_smt_display,
+                          void (*render)(void));
 bool bare_smp_start_late_audio(void (*worker)(void));
 unsigned bare_cpu_slot(void);
 

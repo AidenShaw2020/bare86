@@ -28,6 +28,7 @@ const int *bare_settings_wgpu_options(int *count);
 int bare_settings_wgpu_get(void);
 void bare_settings_wgpu_set(int mib);
 enum { BARE_AUDIO_AUTO, BARE_AUDIO_ANALOG, BARE_AUDIO_DIGITAL, BARE_AUDIO_OFF, BARE_AUDIO_BOTH };
+void bare_settings_ssp_start(void);
 void bare_audio_capabilities(bool analog, bool digital, bool simultaneous, bool hda_pins);
 bool bare_audio_pins_available(void);
 bool bare_audio_live(void);

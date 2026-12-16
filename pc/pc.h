@@ -132,6 +132,7 @@ typedef struct PC {
 	const char *vga_bios;
 
 	u8 port92;
+	u8 poweroff_s5;  /* Guest PM1 S5, distinct from the legacy shutdown string. */
 	int shutdown_state;
 	int reset_request;
 	int paused;  // Emulation paused (e.g., for disk UI)

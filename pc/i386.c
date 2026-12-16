@@ -262,11 +262,11 @@ static inline void pstore32_local(CPUI386 *cpu, uword addr, u32 val)
  *
  * A slice of guest physical memory can be served out of the slave
  * RP2350's SRAM, which is measured at 89 core cycles per access against
- * 182 for the master's own PSRAM — twice as fast. See remote_mem.h.
+ * 182 for the master's own PSRAM â€” twice as fast. See remote_mem.h.
  *
  * The check sits here rather than in load8()/store8() on purpose. Those
  * already range-check every access, so hooking there would have cost
- * nothing — but page-table walks and instruction prefetch call pload32()
+ * nothing â€” but page-table walks and instruction prefetch call pload32()
  * directly, and a window that quietly mishandled either would fail in
  * ways that look nothing like a memory fault.
  *
@@ -701,7 +701,7 @@ static void IRAM_ATTR refresh_flags(CPUI386 *cpu)
 	 *
 	 * cc.mask says which flags are still held lazily in cc.op/dst/src.
 	 * For every other flag the getters simply return the bit already in
-	 * cpu->flags, so calling them writes back what is already there —
+	 * cpu->flags, so calling them writes back what is already there â€”
 	 * six out-of-line calls (get_CF and friends are real functions, not
 	 * inlined) and six big switches to compute nothing.
 	 *
@@ -2131,14 +2131,14 @@ prefetch_fill(CPUI386 *cpu, uword laddr, uword paddr)
 
 /*
  * Instruction fetch is 21% of core-0 time, and peek8 was being called
- * out of line from 473 sites — one call, prologue and return per
+ * out of line from 473 sites â€” one call, prologue and return per
  * instruction *byte*. IRAM_ATTR is , an explicit
  * section attribute, and GCC will not inline a function that carries
  * one, so the `static` here was never enough.
  *
  * The split below inlines only the hit path: two compares and a byte
- * load, ~20 bytes per site. Everything else — prefetch refill, page
- * miss, the full TLB walk — stays out of line.
+ * load, ~20 bytes per site. Everything else â€” prefetch refill, page
+ * miss, the full TLB walk â€” stays out of line.
  */
 static bool __attribute__((noinline)) IRAM_ATTR
 peek8_miss(CPUI386 *cpu, u8 *val);
@@ -2199,7 +2199,7 @@ peek8_miss(CPUI386 *cpu, u8 *val)
  * The win is board-independent, but master SRAM is not: C2 sits at 88.9%
  * with it and the emulator stops booting around 91% when pc_new() can no
  * longer allocate. M1/M2/PC/Z2 were at 88.3% before this change and 90.7%
- * after — still building, but close enough to a threshold I have actually
+ * after â€” still building, but close enough to a threshold I have actually
  * hit that enabling it on boards I cannot boot-test would be careless.
  *
  * Leave it off here.  It looks like free RAM on a board with most of a
@@ -5891,6 +5891,21 @@ static bool native_instruction_required(CPUI386 *cpu)
 		}
 		break;
 	}
+#if defined(BARE86_BUILD)
+	/* After the trapped access, keep only the integer operations used by
+	 * short video loops. Return before I/O, system or FP instructions. */
+	if (cpu->burst_quiet_max && cpu->burst) {
+		if (b == 0x0f) {
+			if (!wyse_peek(cpu, ip, &b)) return true;
+			return !((b >= 0x80 && b <= 0x8f) || b == 0xb6 || b == 0xb7 ||
+			         b == 0xbe || b == 0xbf);
+		}
+		return !((b <= 0x3d && (b & 7) <= 5) || (b >= 0x40 && b <= 0x4f) ||
+		         (b >= 0x70 && b <= 0x85) || (b >= 0x88 && b <= 0x8b) ||
+		         b == 0x8d || b == 0x90 || (b >= 0xa0 && b <= 0xbf) ||
+		         b == 0xc6 || b == 0xc7 || b == 0xe9 || b == 0xeb);
+	}
+#endif
 	if (b >= 0xd8 && b <= 0xdf) return true;    /* x87 */
 	if (b == 0x9b || b == 0xf4) return true;    /* FWAIT, HLT */
 	if (b != 0x0f) return false;
@@ -5934,9 +5949,11 @@ unsigned cpui386_step_device(CPUI386 *cpu, bool burst, unsigned repeat_limit)
 	}
 	cpu->burst = 0;
 	cpu->burst_quiet = 0;
+	cpu->device_repeat_limit = repeat_limit;
 	cpu->burst_quiet_max = 12;
 	cpu->burst_mmio_seen = cpu->burst_mmio;
 	cpui386_step(cpu, 64);
+	cpu->device_repeat_limit = 0;
 	unsigned count = cpu->burst;
 	cpu->burst = 0;
 	cpu->burst_quiet_max = 0;

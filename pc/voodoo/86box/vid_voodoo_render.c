@@ -136,6 +136,9 @@ fastlog(uint64_t val)
     if (!val || val & (1ULL << 63))
         return 0x80000000;
 
+#if defined(__clang__) || defined(__GNUC__)
+    exp -= __builtin_clzll(val);
+#else
     if (!(val & 0xffffffff00000000)) {
         exp -= 32;
         val <<= 32;
@@ -161,6 +164,7 @@ fastlog(uint64_t val)
         val <<= 1;
     }
 
+#endif
     if (exp >= 8)
         frac = (oldval >> (exp - 8)) & 0xff;
     else
@@ -172,6 +176,10 @@ fastlog(uint64_t val)
 static inline int
 voodoo_fls(uint16_t val)
 {
+#if defined(__clang__) || defined(__GNUC__)
+    /* Preserve the original value of 15 for zero. */
+    return __builtin_clz((unsigned)val | 1u) - (sizeof(unsigned) * 8 - 16);
+#else
     int num = 0;
 
 #if 0
@@ -197,6 +205,7 @@ voodoo_fls(uint16_t val)
     voodoo_render_log("%i %04x\n", num, val);
 #endif
     return num;
+#endif
 }
 
 /*S/T/W values and their gradients carry 32 fraction bits.*/
@@ -425,10 +434,25 @@ tex_read_4(voodoo_state_t *state, voodoo_texture_state_t *texture_state, int s, 
         dat[3].u = state->tex[tmu][state->lod][s + 1 + ((t + 1) << texture_state->tex_shift)];
     }
 
+#if defined(BARE86_BUILD) && defined(__x86_64__)
+    /* Four independent 16-bit lanes. Weights sum to 256, so even white
+     * sums to 65280 per channel and cannot carry into an adjacent lane. */
+    uint64_t channels = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        uint64_t pixel = dat[i].u;
+        uint64_t lanes = (pixel & 0x00ff00ffu) | ((pixel & 0xff00ff00u) << 24);
+        channels += lanes * (unsigned)d[i];
+    }
+    state->tex_b[tmu] = (uint8_t)(channels >> 8);
+    state->tex_r[tmu] = (uint8_t)(channels >> 24);
+    state->tex_g[tmu] = (uint8_t)(channels >> 40);
+    state->tex_a[tmu] = (uint8_t)(channels >> 56);
+#else
     state->tex_r[tmu] = (dat[0].rgba.r * d[0] + dat[1].rgba.r * d[1] + dat[2].rgba.r * d[2] + dat[3].rgba.r * d[3]) >> 8;
     state->tex_g[tmu] = (dat[0].rgba.g * d[0] + dat[1].rgba.g * d[1] + dat[2].rgba.g * d[2] + dat[3].rgba.g * d[3]) >> 8;
     state->tex_b[tmu] = (dat[0].rgba.b * d[0] + dat[1].rgba.b * d[1] + dat[2].rgba.b * d[2] + dat[3].rgba.b * d[3]) >> 8;
     state->tex_a[tmu] = (dat[0].rgba.a * d[0] + dat[1].rgba.a * d[1] + dat[2].rgba.a * d[2] + dat[3].rgba.a * d[3]) >> 8;
+#endif
 }
 
 static inline void
@@ -891,6 +915,36 @@ int voodoo_recomp = 0;
 int voodoo_recomp = 0;
 #endif
 
+#ifdef BARE86_BUILD
+/* Opaque TMU0 texture modulated by interpolated RGB, with chroma key,
+ * biased W test and 4x4 dithering. Leave all other combinations to the
+ * general pipeline. Clipping and LOD selection are shared by both. */
+static inline bool
+modulated_w_mode(const voodoo_t *voodoo, const voodoo_params_t *params)
+{
+    const uint32_t mode = 1u | FBZ_CHROMAKEY | FBZ_W_BUFFER | FBZ_DEPTH_ENABLE |
+                          (DEPTHOP_LESSTHAN << 5) | FBZ_DITHER | FBZ_RGB_WMASK |
+                          FBZ_DEPTH_WMASK | FBZ_DRAW_BACK | FBZ_DEPTH_BIAS | FBZ_DITHER_SUB;
+    return params->fbzMode == mode && params->fbzColorPath == 0x0d422429u &&
+           (params->textureMode[0] & TEXTUREMODE_LOCAL_MASK) == TEXTUREMODE_LOCAL &&
+           !(params->alphaMode & 0x11) && !(params->fogMode & FOG_ENABLE) &&
+           !params->col_tiled && !params->aux_tiled && !(voodoo->trexInit1[0] & (1 << 18));
+}
+#endif
+
+static inline uint32_t
+voodoo_w_depth(uint64_t w)
+{
+    if (w & 0xffff00000000ull)
+        return 0;
+    if (!(w & 0xffff0000u))
+        return 0xf001;
+    unsigned exp = voodoo_fls((uint16_t)((uint32_t)w >> 16));
+    unsigned mant = (~(uint32_t)w >> (19 - exp)) & 0xfff;
+    unsigned depth = (exp << 12) + mant + 1;
+    return depth > 0xffff ? 0xffff : depth;
+}
+
 static void
 voodoo_half_triangle(voodoo_t *voodoo, voodoo_params_t *params, voodoo_state_t *state, int ystart, int yend, int odd_even
 #ifdef BARE86_BUILD
@@ -901,6 +955,11 @@ voodoo_half_triangle(voodoo_t *voodoo, voodoo_params_t *params, voodoo_state_t *
 #ifdef BARE86_BUILD
     /* Each invocation owns its result until the board joins both halves. */
     VoodooRasterCounters count = {0};
+    const bool modulated = modulated_w_mode(voodoo, params);
+    /* With just one sampled mip and no LOD blending, the per-pixel
+     * reciprocal still matters, but the texture gradients do not. */
+    const bool fixed_mip = modulated && (params->textureMode[0] & TEXTUREMODE_TPERSP_ST) &&
+                           (state->lod_min[0] >> 8) == (state->lod_max[0] >> 8);
 # define RASTER_COUNTER(local, global) count.local
 #else
 # define RASTER_COUNTER(local, global) voodoo->global
@@ -975,6 +1034,11 @@ voodoo_half_triangle(voodoo_t *voodoo, voodoo_params_t *params, voodoo_state_t *
     }
 
     lod_per_span_part = (params->fbzColorPath & FBZCP_TEXTURE_ENABLED) && ((params->textureMode[0] & TEXTUREMODE_TPERSP_ST) || (voodoo->dual_tmus && (params->textureMode[1] & TEXTUREMODE_TPERSP_ST)));
+
+#ifdef BARE86_BUILD
+    if (fixed_mip)
+        lod_per_span_part = 0;
+#endif
 
     if ((params->fbzMode & 1) && (ystart < params->clipLowY)) {
         int dy = params->clipLowY - ystart;
@@ -1211,6 +1275,63 @@ voodoo_half_triangle(voodoo_t *voodoo, voodoo_params_t *params, voodoo_state_t *
             state->x  = x;
             state->x2 = x2;
 
+#ifdef BARE86_BUILD
+            if (modulated) {
+                const int step = state->xdir;
+                int n = (x2 - x) * step + 1;
+                state->pixel_count += n;
+                state->texel_count += n * texels;
+                uint64_t fw = state->w;
+                uint32_t cr = state->ir, cg = state->ig, cb = state->ib;
+                const uint64_t ds = (uint64_t)params->tmu[0].dSdX * step;
+                const uint64_t dt = (uint64_t)params->tmu[0].dTdX * step;
+                const uint64_t dw = (uint64_t)params->tmu[0].dWdX * step;
+                do {
+                    int biased = (int)voodoo_w_depth(fw) + (int16_t)params->zaColor;
+                    uint16_t z = CLAMP16(biased);
+                    if (z >= aux_mem[x]) {
+                        count.depth_fail++;
+                    } else {
+                        if (fixed_mip) {
+                            uint32_t s, t, unused;
+                            perspective_sample(state->tmu0_s, state->tmu0_t, state->tmu0_w, 0, &s, &t, &unused);
+                            state->tex_s = (int32_t)s;
+                            state->tex_t = (int32_t)t;
+                            state->lod = state->lod_min[0] >> 8;
+                            voodoo_get_texture(voodoo, params, state, 0, x);
+                        } else {
+                            voodoo_tmu_fetch(voodoo, params, state, 0, x);
+                        }
+                        unsigned tr = state->tex_r[0], tg = state->tex_g[0], tb = state->tex_b[0];
+                        if (tr == params->chromaKey_r && tg == params->chromaKey_g && tb == params->chromaKey_b) {
+                            count.chroma_fail++;
+                        } else {
+                            unsigned rr = (tr * (CLAMP((int32_t)cr >> 12) + 1)) >> 8;
+                            unsigned gg = (tg * (CLAMP((int32_t)cg >> 12) + 1)) >> 8;
+                            unsigned bb = (tb * (CLAMP((int32_t)cb >> 12) + 1)) >> 8;
+                            fb_mem[x] = (dither_rb[rr][real_y & 3][x & 3] << 11) |
+                                        (dither_g[gg][real_y & 3][x & 3] << 5) |
+                                         dither_rb[bb][real_y & 3][x & 3];
+                            aux_mem[x] = z;
+                            count.pixels_out++;
+                        }
+                    }
+                    cr += (uint32_t)params->dRdX * step;
+                    cg += (uint32_t)params->dGdX * step;
+                    cb += (uint32_t)params->dBdX * step;
+                    fw += (uint64_t)params->dWdX * step;
+                    state->tmu0_s += ds;
+                    state->tmu0_t += dt;
+                    state->tmu0_w += dw;
+                    x += step;
+                } while (--n);
+                state->w = fw;
+                state->ir = cr;
+                state->ig = cg;
+                state->ib = cb;
+                continue;
+            }
+#endif
 #ifndef NO_CODEGEN
             if (voodoo->use_recompiler && voodoo_draw) {
                 voodoo_draw(state, params, x, real_y);
@@ -1221,9 +1342,11 @@ voodoo_half_triangle(voodoo_t *voodoo, voodoo_params_t *params, voodoo_state_t *
                 int x_tiled = (x & 63) | ((x >> 6) * 128 * 32 / 2);
                 start_x     = x;
                 state->x    = x;
-                voodoo->pixel_count[odd_even]++;
-                voodoo->texel_count[odd_even] += texels;
-                RASTER_COUNTER(pixels_in, fbiPixelsIn)++;
+                /* Use the same scanline totals as the compiled spans.
+                 * The two workers otherwise write adjacent board counters
+                 * for every pixel, including rejected fragments. */
+                state->pixel_count++;
+                state->texel_count += texels;
 
                 voodoo_render_log("  X=%03i T=%08x\n", x, state->tmu0_t);
 #if 0
@@ -1259,17 +1382,7 @@ voodoo_half_triangle(voodoo_t *voodoo, voodoo_params_t *params, voodoo_state_t *
                     int32_t  new_depth;
                     int32_t  w_depth;
 
-                    if (state->w & 0xffff00000000)
-                        w_depth = 0;
-                    else if (!(state->w & 0xffff0000))
-                        w_depth = 0xf001;
-                    else {
-                        int exp  = voodoo_fls((uint16_t) ((uint32_t) state->w >> 16));
-                        int mant = (~(uint32_t) state->w >> (19 - exp)) & 0xfff;
-                        w_depth  = (exp << 12) + mant + 1;
-                        if (w_depth > 0xffff)
-                            w_depth = 0xffff;
-                    }
+                    w_depth = voodoo_w_depth(state->w);
 
                     if (params->fbzMode & FBZ_STIPPLE) {
                         if (params->fbzMode & FBZ_STIPPLE_PATT) {

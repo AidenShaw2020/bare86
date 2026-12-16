@@ -31,12 +31,19 @@ uint64_t wyse_ticks_us(void);
 #define GGTT_LIMIT_PAGES 65536u       /* 256 MB of mappings */
 #define RING_PAGES 8u
 #define RING_BYTES (RING_PAGES * 4096u)
+#ifdef BARE86_BUILD
+#define PRIVATE_LIST_LIMIT 96u
+#define BATCH_PAGES 192u
+#define STATE_OFFSET (256u * 1024u)    /* in the batch: commands below, state and vertices above */
+#else
+#define PRIVATE_LIST_LIMIT 8u
 #define BATCH_PAGES 16u
-#define STATE_OFFSET (32u * 1024u)    /* in the batch: commands below, state and vertices above */
+#define STATE_OFFSET (32u * 1024u)
+#endif
 #define RCS 0x2000u
 
 static struct {
-    bool open, broken, awake, suspended;
+    bool open, broken, awake, suspended, idle_configured;
     uint32_t suspended_ctl;
     volatile uint8_t *mmio;
     volatile uint64_t *ggtt;
@@ -48,7 +55,7 @@ static struct {
     uint32_t resets, guest_submits, ring_waits;
     uint32_t watch_done;              /* hang watch of queued work (gpu3d_poll) */
     uint64_t watch_since;
-    uint32_t kernel_gouraud, kernel_textured, kernel_projective; /* offsets from the kernel page */
+    uint32_t kernel_gouraud, kernel_textured, kernel_projective, kernel_fog; /* offsets from the kernel page */
 } g;
 
 /* The ring is shared: the guest's render channel submits from the main core,
@@ -135,6 +142,51 @@ static bool wake_existing(void)
     }
     return true;
 }
+
+#ifdef BARE86_BUILD
+/* Cherryview render C-state control. The firmware may leave the GT in
+ * evaluation-interval mode. Use its timeout mode while we own the engine.
+ * Match the known register pair, preserving any other firmware policy. */
+#define RC_CONTROL 0xa090u
+#define RC6_THRESHOLD 0xa0b8u
+#define RC_FW_EI 0x09000000u
+#define RC_TIMEOUT (1u << 28)
+#define RC_FW_THRESHOLD 50000u
+#define RC_IDLE_TICKS 39u   /* 1.28 us per tick, about 50 us */
+
+static void restore_render_idle(void)
+{
+    if (!g.idle_configured) return;
+    wr(RC_CONTROL, RC_FW_EI);
+    wr(RC6_THRESHOLD, RC_FW_THRESHOLD);
+    (void)rd(RC6_THRESHOLD);
+    g.idle_configured = false;
+}
+
+static void configure_render_idle(void)
+{
+    if (rd(RC_CONTROL) != RC_FW_EI || rd(RC6_THRESHOLD) != RC_FW_THRESHOLD)
+        return;
+    g.idle_configured = true;
+    wr(RC6_THRESHOLD, RC_IDLE_TICKS);
+    wr(RC_CONTROL, RC_TIMEOUT);
+    if (rd(RC_CONTROL) != RC_TIMEOUT || rd(RC6_THRESHOLD) != RC_IDLE_TICKS)
+        restore_render_idle();
+}
+
+/* Forcewake is needed for MMIO access. After the posted write has
+ * arrived, GPU execution and the memory fence are independent of it.
+ * Leave the ring valid. A following submission takes both domains again. */
+static void release_after_tail(void)
+{
+    if (!g.idle_configured || !g.awake) return;
+    (void)rd(RCS + 0x30);
+    bool render = forcewake(0x1300b0, false);
+    bool media = forcewake(0x1300b8, false);
+    g.awake = false;
+    if (!render || !media) (void)wake_existing();
+}
+#endif
 
 /* "gpu coherent 1" sets private PAT entry 0 (the one GGTT entries use) to
  * snoop, as Linux i915 does on Cherryview (the firmware leaves 0x03), and then
@@ -260,6 +312,28 @@ static void build_kernels(void)
     memcpy(textured + sizeof uv / sizeof(Gen8Inst), divide_by_q, sizeof divide_by_q);
     memcpy(textured + (sizeof uv + sizeof divide_by_q) / sizeof(Gen8Inst), sample_color, sizeof sample_color);
     g.kernel_projective = emit_kernel(&at, textured, sizeof textured / sizeof(Gen8Inst));
+    /* Apply fog after sampling and modulation. Keep source alpha intact
+     * for the render target blend. RGB = fog + visibility * (rgb - fog). */
+    const Gen8Inst fog[] = {
+        gen8_pln(100, 11, 16),
+        gen8_pln(102, 10, 0),
+        gen8_alu(GEN8_OP_ADD, 16, 113, 0, GEN8_TYPE_F, gen8_vec(113), gen8_neg(gen8_vec(102)), 0, 0),
+        gen8_alu(GEN8_OP_MUL, 16, 113, 0, GEN8_TYPE_F, gen8_vec(113), gen8_vec(100), 0, 0),
+        gen8_alu(GEN8_OP_ADD, 16, 113, 0, GEN8_TYPE_F, gen8_vec(113), gen8_vec(102), 0, 0),
+        gen8_pln(102, 10, 16),
+        gen8_alu(GEN8_OP_ADD, 16, 115, 0, GEN8_TYPE_F, gen8_vec(115), gen8_neg(gen8_vec(102)), 0, 0),
+        gen8_alu(GEN8_OP_MUL, 16, 115, 0, GEN8_TYPE_F, gen8_vec(115), gen8_vec(100), 0, 0),
+        gen8_alu(GEN8_OP_ADD, 16, 115, 0, GEN8_TYPE_F, gen8_vec(115), gen8_vec(102), 0, 0),
+        gen8_pln(102, 11, 0),
+        gen8_alu(GEN8_OP_ADD, 16, 117, 0, GEN8_TYPE_F, gen8_vec(117), gen8_neg(gen8_vec(102)), 0, 0),
+        gen8_alu(GEN8_OP_MUL, 16, 117, 0, GEN8_TYPE_F, gen8_vec(117), gen8_vec(100), 0, 0),
+        gen8_alu(GEN8_OP_ADD, 16, 117, 0, GEN8_TYPE_F, gen8_vec(117), gen8_vec(102), 0, 0),
+        gen8_send(5, 0, 113, RT_WRITE_SIMD16, 1),
+    };
+    Gen8Inst fogged[(sizeof textured + sizeof fog) / sizeof(Gen8Inst) - 1];
+    memcpy(fogged, textured, sizeof textured - sizeof(Gen8Inst));
+    memcpy(fogged + sizeof textured / sizeof(Gen8Inst) - 1, fog, sizeof fog);
+    g.kernel_fog = emit_kernel(&at, fogged, sizeof fogged / sizeof(Gen8Inst));
     gpu3d_flush_cpu((const void *)g.kernels, 4096);
 }
 
@@ -348,6 +422,9 @@ bool gpu3d_open(void)
         g.broken = true;
         return false;
     }
+#ifdef BARE86_BUILD
+    configure_render_idle();
+#endif
     printf("gpu3d: render engine taken; ring %08x batch %08x kernels %08x\n", g.ring_gpu, g.batch_gpu, g.kernels_gpu);
     return true;
 release_wake:
@@ -362,6 +439,9 @@ void gpu3d_close(void)
     /* Diagnostic close must still work on a broken engine. */
     if (!g.awake && (!forcewake(0x1300b0, true) || !forcewake(0x1300b8, true))) return;
     wr(RCS + 0x3c, 0);
+#ifdef BARE86_BUILD
+    restore_render_idle();
+#endif
     forcewake(0x1300b0, false);
     forcewake(0x1300b8, false);
     g.open = false;                   /* the pages stay: the GPU may have them cached */
@@ -454,13 +534,16 @@ static void depth_state(Cursor *c, const G3dTarget *target)
     out(c, GEN7_3DSTATE_CLEAR_PARAMS | (3 - 2)); out(c, 0); out(c, 1);
 }
 
-static bool build(const G3dTarget *t, const G3dVertex *v, unsigned count, uint32_t seqno, uint32_t *bytes)
+static bool build(const G3dTarget *t, const G3dVertex *v, unsigned count, uint32_t seqno,
+                  Cursor *position)
 {
-    Cursor c = { 0, STATE_OFFSET };
+    Cursor c = *position;
     const bool textured = t->texture != 0;
     const bool depth = t->depth != 0;
     const bool projective = textured && t->projective_texture;
-    const unsigned vertex_bytes = (depth ? DEPTH_VERTEX_BYTES : VERTEX_BYTES) + (projective ? 4u : 0u);
+    const bool fog = projective && t->vertex_fog;
+    const unsigned vertex_bytes = (depth ? DEPTH_VERTEX_BYTES : VERTEX_BYTES) +
+                                  (projective ? 4u : 0u) + (fog ? 16u : 0u);
     const unsigned color_offset = depth ? 12 : 8;
     const unsigned tex_offset = color_offset + 16;
     uint32_t bt = state(&c, 8, 32);
@@ -472,6 +555,11 @@ static bool build(const G3dTarget *t, const G3dVertex *v, unsigned count, uint32
                                 SURFACEFORMAT_B8G8R8A8_UNORM;
     g.batch[bt / 4 + 1] = textured ? surface(&c, t->texture, sampler_format, t->tex_width,
                                              t->tex_height, t->tex_pitch) : 0;
+    /* Gen8 limits the PS binding table pointer to the first 64 KiB
+     * relative to the surface state base. Rebase only the surface heap. */
+    const uint32_t surface_base = bt & ~0xffffu;
+    g.batch[bt / 4] -= surface_base;
+    if (textured) g.batch[bt / 4 + 1] -= surface_base;
     uint32_t sampler = state(&c, sizeof(struct gen8_sampler_state), 64);
     {
         struct gen8_sampler_state *ss = ptr(sampler);
@@ -492,6 +580,10 @@ static bool build(const G3dTarget *t, const G3dVertex *v, unsigned count, uint32
         put_f(&at, v[i].r); put_f(&at, v[i].g); put_f(&at, v[i].b); put_f(&at, v[i].a);
         put_f(&at, v[i].s); put_f(&at, v[i].t);
         if (projective) put_f(&at, v[i].q);
+        if (fog) {
+            for (unsigned shift = 0; shift < 32; shift += 8)
+                put_f(&at, ((v[i].fog_rgba >> shift) & 255u) * (1.0f / 255.0f));
+        }
     }
     uint32_t cc_state = state(&c, sizeof(struct gen6_color_calc_state), 64);
     /* The pixel shader and render target must agree on both factors. */
@@ -552,7 +644,7 @@ static bool build(const G3dTarget *t, const G3dVertex *v, unsigned count, uint32
     out(&c, GEN4_STATE_BASE_ADDRESS | (16 - 2));
     out(&c, 1); out(&c, 0);                          /* general */
     out(&c, 1);                                      /* stateless data port */
-    out(&c, g.batch_gpu | 1); out(&c, 0);            /* surface */
+    out(&c, (g.batch_gpu + surface_base) | 1); out(&c, 0); /* surface */
     out(&c, g.batch_gpu | 1); out(&c, 0);            /* dynamic */
     out(&c, 0); out(&c, 0);                          /* indirect */
     out(&c, g.kernels_gpu | 1); out(&c, 0);          /* instruction */
@@ -589,21 +681,21 @@ static bool build(const G3dTarget *t, const G3dVertex *v, unsigned count, uint32
     out(&c, GEN7_3DSTATE_STREAMOUT | (5 - 2)); zeros(&c, 4);
     out(&c, GEN6_3DSTATE_CLIP | (4 - 2)); out(&c, 1u << 10); zeros(&c, 2);
     out(&c, GEN7_3DSTATE_SBE | (4 - 2));
-    out(&c, 2u << GEN7_SBE_NUM_OUTPUTS_SHIFT | GEN8_SBE_FORCE_URB_ENTRY_READ_LENGTH |
-            GEN8_SBE_FORCE_URB_ENTRY_READ_OFFSET | 1u << GEN7_SBE_URB_ENTRY_READ_LENGTH_SHIFT |
+    out(&c, (fog ? 3u : 2u) << GEN7_SBE_NUM_OUTPUTS_SHIFT | GEN8_SBE_FORCE_URB_ENTRY_READ_LENGTH |
+            GEN8_SBE_FORCE_URB_ENTRY_READ_OFFSET | (fog ? 2u : 1u) << GEN7_SBE_URB_ENTRY_READ_LENGTH_SHIFT |
             1u << GEN8_SBE_URB_ENTRY_READ_OFFSET_SHIFT);
     zeros(&c, 2);
     out(&c, GEN8_3DSTATE_SBE_SWIZ | (11 - 2)); zeros(&c, 10);
     out(&c, GEN8_3DSTATE_RASTER | (5 - 2));
     out(&c, GEN8_RASTER_FRONT_WINDING_CCW | GEN8_RASTER_CULL_NONE); zeros(&c, 3);
     out(&c, GEN6_3DSTATE_SF | (4 - 2)); zeros(&c, 3);
-    out(&c, GEN7_3DSTATE_BINDING_TABLE_POINTERS_PS); out(&c, bt);
+    out(&c, GEN7_3DSTATE_BINDING_TABLE_POINTERS_PS); out(&c, bt - surface_base);
     out(&c, GEN7_3DSTATE_SAMPLER_STATE_POINTERS_PS); out(&c, sampler);
     out(&c, GEN6_3DSTATE_WM | (2 - 2));
     out(&c, GEN8_3DSTATE_PS_PERSPECTIVE_PIXEL_BARYCENTRIC | GEN7_WM_STATISTICS_ENABLE);
     out(&c, GEN6_3DSTATE_CONSTANT_PS | (11 - 2)); zeros(&c, 10);
     out(&c, GEN7_3DSTATE_PS | (12 - 2));
-    const uint32_t kernel = projective ? g.kernel_projective : textured ? g.kernel_textured : g.kernel_gouraud;
+    const uint32_t kernel = fog ? g.kernel_fog : projective ? g.kernel_projective : textured ? g.kernel_textured : g.kernel_gouraud;
     out(&c, kernel); out(&c, 0);
     out(&c, (textured ? 1u : 0u) << GEN6_3DSTATE_WM_SAMPLER_COUNT_SHIFT |
             2u << GEN6_3DSTATE_WM_BINDING_TABLE_ENTRY_COUNT_SHIFT);
@@ -623,7 +715,7 @@ static bool build(const G3dTarget *t, const G3dVertex *v, unsigned count, uint32
     out(&c, g.batch_gpu + vb); out(&c, 0);
     out(&c, count * vertex_bytes);
     /* VUE: header (zeros), position (x, y, optional z, 1), attribute 0 colour, attribute 1 (s, t, optional q, 1) */
-    out(&c, GEN4_3DSTATE_VERTEX_ELEMENTS | (4 * 2 + 1 - 2));
+    out(&c, GEN4_3DSTATE_VERTEX_ELEMENTS | ((fog ? 5 : 4) * 2 + 1 - 2));
     out(&c, GEN6_VE0_VALID | SURFACEFORMAT_R32G32B32A32_FLOAT << VE0_FORMAT_SHIFT | 0u << VE0_OFFSET_SHIFT);
     out(&c, GEN4_VFCOMPONENT_STORE_0 << VE1_VFCOMPONENT_0_SHIFT | GEN4_VFCOMPONENT_STORE_0 << VE1_VFCOMPONENT_1_SHIFT |
             GEN4_VFCOMPONENT_STORE_0 << VE1_VFCOMPONENT_2_SHIFT | GEN4_VFCOMPONENT_STORE_0 << VE1_VFCOMPONENT_3_SHIFT);
@@ -641,6 +733,14 @@ static bool build(const G3dTarget *t, const G3dVertex *v, unsigned count, uint32
     out(&c, GEN6_VE0_VALID | tex_format << VE0_FORMAT_SHIFT | tex_offset << VE0_OFFSET_SHIFT);
     out(&c, GEN4_VFCOMPONENT_STORE_SRC << VE1_VFCOMPONENT_0_SHIFT | GEN4_VFCOMPONENT_STORE_SRC << VE1_VFCOMPONENT_1_SHIFT |
             q_component << VE1_VFCOMPONENT_2_SHIFT | GEN4_VFCOMPONENT_STORE_1_FLT << VE1_VFCOMPONENT_3_SHIFT);
+    if (fog) {
+        out(&c, GEN6_VE0_VALID | SURFACEFORMAT_R32G32B32A32_FLOAT << VE0_FORMAT_SHIFT |
+                (vertex_bytes - 16u) << VE0_OFFSET_SHIFT);
+        out(&c, GEN4_VFCOMPONENT_STORE_SRC << VE1_VFCOMPONENT_0_SHIFT |
+                GEN4_VFCOMPONENT_STORE_SRC << VE1_VFCOMPONENT_1_SHIFT |
+                GEN4_VFCOMPONENT_STORE_SRC << VE1_VFCOMPONENT_2_SHIFT |
+                GEN4_VFCOMPONENT_STORE_SRC << VE1_VFCOMPONENT_3_SHIFT);
+    }
     out(&c, GEN8_3DSTATE_VF_TOPOLOGY); out(&c, _3DPRIM_TRILIST);
     out(&c, GEN8_3DSTATE_VF_INSTANCING | (3 - 2)); zeros(&c, 2);
     out(&c, GEN4_3DPRIMITIVE | (7 - 2)); out(&c, 0); out(&c, count); out(&c, 0); out(&c, 1); out(&c, 0); out(&c, 0);
@@ -656,10 +756,9 @@ static bool build(const G3dTarget *t, const G3dVertex *v, unsigned count, uint32
         out(&c, (0x20u << 23) | (1u << 22) | 2); /* MI_STORE_DATA_IMM, GGTT */
         out(&c, g.status_gpu); out(&c, 0); out(&c, seqno);
     }
-    out(&c, 0x0au << 23);                         /* MI_BATCH_BUFFER_END */
-    if (c.cmd & 7) out(&c, 0);
-    if (c.cmd > STATE_OFFSET) return false;
-    *bytes = c.state;
+    if (c.cmd > STATE_OFFSET - 8 || c.state > BATCH_PAGES * 4096u)
+        return false;
+    *position = c;
     return true;
 }
 
@@ -692,22 +791,84 @@ bool gpu3d_execute(uint32_t batch_gpu, uint32_t seqno, uint32_t timeout_us)
     return run_batch(batch_gpu, seqno, timeout_us);
 }
 
-bool gpu3d_draw(const G3dTarget *target, const G3dVertex *vertices, unsigned count)
+/* Only the private offscreen renderer owns this batch. The next draw must
+ * first drain it, as must any CPU write to its sampled data or readback. */
+static bool draw_pending;
+static uint32_t draw_fence, draw_epoch;
+static bool queue_batch(uint32_t gpu, uint32_t timeout, uint32_t *fence, uint32_t *epoch);
+static bool wait_batch(uint32_t fence, uint32_t epoch, uint32_t timeout);
+
+/* Keep complete, independently validated render state per list. Only
+ * the host builds commands here. Do not reuse the batch until its fence. */
+static Cursor staged = {0, STATE_OFFSET};
+static unsigned lists;
+static bool staged_depth, pending_depth;
+static uint32_t last_marker;
+
+static bool submit_staged(void)
 {
-    if (!gpu3d_is_open() || !count || count % 3) return false;
-    uint32_t seqno = ++g.seqno, used = 0;
-    if (!build(target, vertices, count, seqno, &used)) return false;
-    gpu3d_flush_cpu((const void *)g.batch, used);
-    if (target->depth) {
-        g.status[0] = ~seqno;
+    if (!lists)
+        return true;
+    out(&staged, 0x0au << 23);
+    if (staged.cmd & 7) out(&staged, 0);
+    gpu3d_flush_cpu((const void *)g.batch, staged.cmd);
+    gpu3d_flush_cpu((const void *)(g.batch + STATE_OFFSET / 4), staged.state - STATE_OFFSET);
+    if (staged_depth) {
+        g.status[0] = ~last_marker;
         gpu3d_flush_cpu((const void *)g.status, 8);
     }
-    if (!run_batch(g.batch_gpu, seqno, 200000))
+    pending_depth = staged_depth;
+    staged_depth = false;
+    staged = (Cursor){0, STATE_OFFSET};
+    lists = 0;
+    draw_pending = queue_batch(g.batch_gpu, 200000, &draw_fence, &draw_epoch);
+    return draw_pending;
+}
+
+bool gpu3d_finish_draw(void)
+{
+    if (lists && !submit_staged())
         return false;
-    if (!target->depth)
+    if (!draw_pending)
         return true;
-    gpu3d_flush_cpu((const void *)g.status, 8);
-    return g.status[0] == seqno;
+    if (!gpu3d_is_open() || !wait_batch(draw_fence, draw_epoch, 200000))
+        return false;
+    if (pending_depth) {
+        gpu3d_flush_cpu((const void *)g.status, 8);
+        if (g.status[0] != last_marker)
+            return false;
+    }
+    draw_pending = false;
+    return true;
+}
+
+static bool draw_internal(const G3dTarget *target, const G3dVertex *vertices, unsigned count, bool defer)
+{
+    if (!gpu3d_is_open() || !target || !vertices || !count || count % 3 || count > 72)
+        return false;
+    /* Reserve a full 72-vertex list, including aligned state. */
+    if ((!defer || draw_pending || staged.cmd > STATE_OFFSET - 4096 ||
+         staged.state > BATCH_PAGES * 4096u - 5120) && !gpu3d_finish_draw())
+        return false;
+    uint32_t marker = ++g.seqno;
+    if (!build(target, vertices, count, marker, &staged))
+        return false;
+    staged_depth |= target->depth != 0;
+    last_marker = marker;
+    ++lists;
+    if (!defer)
+        return gpu3d_finish_draw();
+    return lists < PRIVATE_LIST_LIMIT || submit_staged();
+}
+
+bool gpu3d_draw(const G3dTarget *target, const G3dVertex *vertices, unsigned count)
+{
+    return draw_internal(target, vertices, count, false);
+}
+
+bool gpu3d_draw_private(const G3dTarget *target, const G3dVertex *vertices, unsigned count)
+{
+    return draw_internal(target, vertices, count, true);
 }
 
 /* ---- the ring ---- */
@@ -772,11 +933,16 @@ static void recover(const char *why)
     }
 }
 
-/* MI_BATCH_BUFFER_START through the ring, a flush, and the ring's own
- * completion dword; then wait for that dword. */
 static bool run_batch(uint32_t batch_gpu, uint32_t seqno, uint32_t timeout_us)
 {
-    (void)seqno;                                  /* the batch's own store is not waited for any more */
+    (void)seqno;
+    uint32_t fence, epoch;
+    return queue_batch(batch_gpu, timeout_us, &fence, &epoch) &&
+           wait_batch(fence, epoch, timeout_us);
+}
+
+static bool queue_batch(uint32_t batch_gpu, uint32_t timeout_us, uint32_t *fence, uint32_t *epoch)
+{
     lock();
     if (!wake_existing()) { unlock(); return false; }
     uint32_t mine = g.ring_seqno + 1;
@@ -787,16 +953,30 @@ static bool run_batch(uint32_t batch_gpu, uint32_t seqno, uint32_t timeout_us)
         (0x20u << 23) | (1u << 22) | 2, g.status_gpu + RING_SEQNO * 4, 0, mine,   /* MI_STORE_DATA_IMM, GGTT */
     };
     bool queued = ring_emit(dw, 14, timeout_us);
-    if (queued) g.ring_seqno = mine;
-    else recover("the ring did not drain");
+    if (queued) {
+        g.ring_seqno = mine;
+        *epoch = g.resets;
+        *fence = mine;
+#ifdef BARE86_BUILD
+        release_after_tail();
+#endif
+    } else recover("the ring did not drain");
     unlock();
-    if (!queued) return false;
+    return queued;
+}
+
+static bool wait_batch(uint32_t mine, uint32_t epoch, uint32_t timeout_us)
+{
     uint64_t t0 = wyse_ticks_us();
     while (wyse_ticks_us() - t0 < timeout_us)
-        if (reached(ring_done(), mine)) return true;
+        if (reached(ring_done(), mine)) break;
     lock();
-    bool done = reached(ring_done(), mine);
-    if (!done) recover("a batch did not finish");
+    /* A reset also advances the fence. Never publish discarded work. */
+    bool done = g.resets == epoch && reached(ring_done(), mine);
+    if (!done && g.resets == epoch) {
+        if (wake_existing()) recover("a batch did not finish");
+        else g.broken = true;
+    }
     unlock();
     return done;
 }
@@ -848,7 +1028,8 @@ void gpu3d_poll(void)
             g.watch_since = now;
             g.watch_done = done;
         } else if (now - g.watch_since > 3000000) {
-            recover("queued work hung");
+            if (wake_existing()) recover("queued work hung");
+            else g.broken = true;
         }
     }
     unlock();
@@ -878,7 +1059,9 @@ void gpu3d_idle_release(void)
         bool media = forcewake(0x1300b8, false);
         if (render && media) {
             g.awake = false;
+#ifndef BARE86_BUILD
             printf("gpu3d: idle DOS ring suspended, forcewake released\n");
+#endif
         } else {
             g.awake = false;
             (void)wake_existing();
@@ -891,6 +1074,7 @@ void gpu3d_idle_release(void)
 bool gpu3d_close_for_modeset(bool *reopen) {
     *reopen = g.open;
     if (!g.open) return true;
+    if (!g.suspended && !g.awake && !wake_existing()) return false;
     uint64_t deadline = wyse_ticks_us() + 100000;
     while (!g.suspended && (gpu3d_busy() || (rd(RCS + 0x34) & 0x1ffffcu) != g.ring_tail)) {
         if (wyse_ticks_us() >= deadline) return false;

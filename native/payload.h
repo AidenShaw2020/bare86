@@ -187,4 +187,12 @@ static inline size_t bare_payload_heap_bytes(const BareBoot *boot)
     return (size_t)(boot->guest_mib + BARE_HEAP_OVERHEAD_MIB + graphics_mib + render_mib + overlay_mib) << 20;
 }
 
+/* eMMC guests have neither an embedded image nor the local-disk flag.
+ * Try the guarded host clock for both overlay and persistent eMMC boots. */
+static inline bool bare_default_host_timing(const BareBoot *boot)
+{
+    return !boot->setup_ftp &&
+           (boot->local_disk || boot->emmc_guest || boot->setup_test || boot->disk.size);
+}
+
 #endif

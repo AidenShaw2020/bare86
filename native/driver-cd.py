@@ -103,6 +103,15 @@ The Velocity9x sources and license are in SRC.ZIP.
         archive.writestr('BUILD.TXT', instructions)
         for path, data in sources.items():
             archive.writestr('/'.join(path), data)
+    # Keep the upstream archives intact. Label the adapter in the CD copy,
+    # retaining the manufacturer, provider, PCI matches and service names.
+    inf = files[('VELOCITY9X.INF',)]
+    label = b'Velocity9x VBE-generic display'
+    if label not in inf:
+        raise ValueError('Unknown Velocity9x device label')
+    files[('VELOCITY9X.INF',)] = inf.replace(label, b'Bare86 Velocity9x display')
+    files[('BARE86.TXT',)] = text((VELOCITY / 'INSTALL.TXT').read_text(encoding='ascii'))
+    del files[('WYSE.TXT',)]
     files[('V9XHAL.DLL',)] = hal
     files[('HALSRC.ZIP',)] = supplement.getvalue()
     for name in ('MANIFEST.TXT', 'SOURCE.TXT'):
@@ -132,7 +141,7 @@ def make_payload(packages, nt_media):
 ================
 Install the guest operating system first.
 
-Windows 98: Read VELOCITY\\INSTALL.TXT and RECOVER.TXT. Choose
+Windows 98: Read VELOCITY\\BARE86.TXT and RECOVER.TXT. Choose
 VELOCITY\\VELOCITY9X.INF in Windows from the CD. V9XHAL.DLL contains
 the Bare86 WGPU build. Its source is in SRC.ZIP and HALSRC.ZIP.
 This route requires a Bare86 payload with WGPU enabled.

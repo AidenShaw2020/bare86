@@ -20,7 +20,7 @@ try {
         $suffix += '-native'
     }
     $coreSources = Get-ChildItem 'pc/voodoo/86box/*.c' | ForEach-Object { $_.FullName }
-    & 'C:/Program Files/LLVM/bin/clang.exe' -std=gnu11 $Optimization @extra -UNDEBUG -Ipc -Ipc/voodoo/86box -Wno-deprecated-declarations tools/tests/voodoo2.c pc/voodoo2.c pc/voodoo2_gpu.c efi/platform/gen8_asm.c pc/pci.c efi/platform/intel_gpu.c @coreSources -o "$out/test$Optimization$suffix.exe"
+    & 'C:/Program Files/LLVM/bin/clang.exe' -std=gnu11 $Optimization @extra -UNDEBUG -Ipc -Ipc/voodoo/86box -Wno-deprecated-declarations tools/tests/voodoo2.c pc/voodoo2.c pc/voodoo2_virgl.c pc/voodoo2_gpu.c efi/platform/gen8_asm.c pc/pci.c efi/platform/intel_gpu.c @coreSources -o "$out/test$Optimization$suffix.exe"
     if ($LASTEXITCODE -ne 0) { throw 'Voodoo2 host compile failed' }
     & "$out/test$Optimization$suffix.exe"
     if ($LASTEXITCODE -ne 0) { throw 'Voodoo2 regression failed' }

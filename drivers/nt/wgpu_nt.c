@@ -48,7 +48,11 @@ typedef struct WgpuNtDevice {
     WgpuNtMaterialCache material_cache;
 #endif
     BOOLEAN started, cpu_fences, surface_ready;
-    ULONG portable_features;
+    ULONG portable_features, coherent_lfb, coherent_fence;
+    BOOLEAN sync_submit, grouped_window;
+    ULONG stage_features;
+    /* Protected by the device mutex. Avoid large NT kernel stack frames. */
+    WgpuTextureTriangleCommand packets[WGPU_TEXTURE_BATCH_LARGE_MAX];
 #ifdef WGPU_NT_PINNED_FENCE
     BOOLEAN fence_programmed;
 #endif
@@ -189,8 +193,20 @@ static NTSTATUS wgpu_start(WgpuNtDevice *device, PCM_RESOURCE_LIST resources)
         (WGPU_FEATURE_RECTANGLE | WGPU_FEATURE_TRIANGLE | WGPU_FEATURE_DEPTH_CONTROL | WGPU_FEATURE_GOURAUD |
          WGPU_FEATURE_TEXTURE | WGPU_FEATURE_TEXTURE_REPEAT | WGPU_FEATURE_TEXTURE_ALPHA |
          WGPU_FEATURE_TEXTURE_PACKED16 |
+         WGPU_FEATURE_TEXTURE_BATCH | WGPU_FEATURE_FLAT_BATCH | WGPU_FEATURE_TEXTURE_BATCH_LARGE |
          WGPU_FEATURE_FRAGMENT_BLEND | WGPU_FEATURE_ADDITIVE_BLEND | WGPU_FEATURE_ALPHA_TEST |
          WGPU_FEATURE_TEXTURE_ADDRESS_UV | WGPU_FEATURE_TEXTURE_MIRROR);
+    /* Synchronous completion is negotiated separately. Keep the mapping
+     * uncached on NT5, where WC can prevent device startup (Code 10). */
+    device->sync_submit = device->portable_features &&
+        (wgpu_read(device, WGPU_RECT_FEATURE_REGISTER) & WGPU_FEATURE_SYNC_SUBMIT) &&
+        (wgpu_nt_cpu_caps() & WGPU_CPU_FENCE);
+    if (device->sync_submit)
+        device->portable_features |= WGPU_FEATURE_SYNC_SUBMIT;
+    device->coherent_lfb = 0;
+    device->coherent_fence = 0;
+    device->grouped_window = FALSE;
+    device->stage_features = device->sync_submit ? wgpu_read(device, WGPU_RECT_FEATURE_REGISTER) : 0;
     device->aperture = MmMapIoSpace(aperture, aperture_bytes,
         device->portable_features ? MmNonCached : MmWriteCombined);
     if (!device->aperture) {
@@ -528,14 +544,25 @@ static WgpuRectLocation wgpu_rectangle_location(const WgpuNtFill *surface)
     };
 }
 
+static ULONG wgpu_coherent_bytes(WgpuNtDevice *device)
+{
+    if (!device->coherent_lfb) device->coherent_lfb = wgpu_read(device, 0x18);
+    return device->coherent_lfb;
+}
+
 static NTSTATUS wgpu_coherent_submit(WgpuNtDevice *device, const void *command,
                                      ULONG bytes, ULONG flags, WgpuNtFillResult *output)
 {
-    ULONG status = wgpu_read(device, 0x0c);
-    ULONG submitted = wgpu_read(device, 0x28);
-    if (!(status & WGPU_READY) || (status & (WGPU_BUSY | WGPU_ERROR)) ||
-        submitted != wgpu_read(device, 0x2c))
-        return STATUS_DEVICE_NOT_READY;
+    /* The device mutex serializes this stream. A different submission
+     * path or an unsuccessful completion invalidates the cached fence. */
+    ULONG submitted = device->coherent_fence;
+    if (!device->sync_submit || !submitted) {
+        ULONG status = wgpu_read(device, 0x0c);
+        submitted = wgpu_read(device, 0x28);
+        if (!(status & WGPU_READY) || (status & (WGPU_BUSY | WGPU_ERROR)) ||
+            submitted != wgpu_read(device, 0x2c))
+            return STATUS_DEVICE_NOT_READY;
+    }
     ULONG fence = wgpu_next_fence(submitted);
     if (device->aperture_bytes < WGPU_NT_BATCH + bytes)
         return STATUS_DEVICE_CONFIGURATION_ERROR;
@@ -546,10 +573,26 @@ static NTSTATUS wgpu_coherent_submit(WgpuNtDevice *device, const void *command,
         device->aperture[(WGPU_NT_BATCH + offset) / 4] = word;
     }
     volatile ULONG *descriptor = device->aperture + WGPU_NT_DESCRIPTOR / 4;
-    descriptor[0] = WGPU_NT_BATCH;
+    descriptor[0] = bytes ? WGPU_NT_BATCH : 0;
     descriptor[1] = bytes;
     descriptor[2] = fence;
     descriptor[3] = flags;
+    if (device->sync_submit) {
+        __asm__ __volatile__("sfence" ::: "memory");
+        wgpu_write(device, WGPU_REG_SYNC_SUBMIT, WGPU_NT_DESCRIPTOR);
+        /* A private, synchronous backend returns the acceptance code in the
+         * descriptor itself. Never replay a command after ambiguous completion. */
+        const ULONG ack = descriptor[0];
+        const BOOL deferred = flags == WGPU_FLAG_RESIDENT_DRAW || flags == WGPU_FLAG_RESIDENT_FLAT_BATCH;
+        if (deferred && ack == (WGPU_SYNC_RESULT_TAG | 1u)) return STATUS_NOT_SUPPORTED;
+        if (ack != WGPU_SYNC_RESULT_TAG || (!deferred && device->aperture[0] != fence)) {
+            device->coherent_fence = 0;
+            return STATUS_IO_DEVICE_ERROR;
+        }
+        device->coherent_fence = fence;
+        wgpu_surface_result(output, fence);
+        return STATUS_SUCCESS;
+    }
     /* Uncached PCI stores are ordered, and completion covers the pixels. */
     wgpu_write(device, 0x20, 0);
 #ifdef WGPU_NT_PINNED_FENCE
@@ -573,7 +616,7 @@ static NTSTATUS wgpu_coherent_rectangle(WgpuNtDevice *device, ULONG code,
 
     if (!(device->portable_features & WGPU_FEATURE_RECTANGLE))
         return STATUS_NOT_SUPPORTED;
-    ULONG lfb_bytes = wgpu_read(device, 0x18);
+    ULONG lfb_bytes = wgpu_coherent_bytes(device);
     if (copy ? !wgpu_nt_copy_valid(pair, lfb_bytes, 0x1000ul) :
                !wgpu_nt_fill_valid(destination, lfb_bytes, 0x1000ul))
         return STATUS_INVALID_PARAMETER;
@@ -620,10 +663,76 @@ static void wgpu_triangle_colors(WgpuTriangleCommand *command, ULONG a, ULONG b,
     }
 }
 
+/* All vertices and surface ranges have passed validation before staging.
+ * Keep packets local to one request. A successful descriptor completes the
+ * entire run in order, and no failed descriptor is resubmitted. */
+static NTSTATUS wgpu_publish_group(WgpuNtDevice *device, WgpuNtFillResult *result)
+{
+    device->grouped_window = FALSE;
+    return wgpu_coherent_submit(device, NULL, 0, WGPU_FLAG_RESIDENT_END, result);
+}
+
+static BOOL wgpu_packet_projective(const WgpuTextureTriangleCommand *packet)
+{
+    const WgpuTriangleTexture *t = &packet->texture;
+    return t->vertices[0].q != t->vertices[1].q || t->vertices[0].q != t->vertices[2].q;
+}
+
+static NTSTATUS wgpu_send_resident(WgpuNtDevice *device, BOOL textured, ULONG n,
+                                   WgpuNtFillResult *result)
+{
+    const ULONG bytes = n * sizeof(device->packets[0]);
+    NTSTATUS status = wgpu_coherent_submit(device, device->packets, bytes,
+        textured ? WGPU_FLAG_RESIDENT_DRAW : WGPU_FLAG_RESIDENT_FLAT_BATCH, result);
+    if (status != STATUS_NOT_SUPPORTED) return status;
+    /* Only BAD_DESCRIPTOR guarantees rejection before the first pixel.
+     * Publish the preceding work before reprocessing this list. */
+    status = wgpu_publish_group(device, result);
+    if (!NT_SUCCESS(status)) return status;
+    return wgpu_coherent_submit(device, device->packets, bytes,
+        textured ? WGPU_FLAG_TEXTURE_BATCH : WGPU_FLAG_FLAT_BATCH, result);
+}
+
+static NTSTATUS wgpu_coherent_append(WgpuNtDevice *device,
+    const WgpuTextureTriangleCommand *packet, BOOL textured, ULONG *count,
+    BOOL last, WgpuNtFillResult *result)
+{
+    const ULONG feature = textured ? WGPU_FEATURE_TEXTURE_BATCH : WGPU_FEATURE_FLAT_BATCH;
+    const ULONG flags = textured ? WGPU_FLAG_TEXTURE_BATCH : WGPU_FLAG_FLAT_BATCH;
+    const ULONG limit = (device->portable_features & WGPU_FEATURE_TEXTURE_BATCH_LARGE)
+        ? WGPU_TEXTURE_BATCH_LARGE_MAX : WGPU_TEXTURE_BATCH_MAX;
+    /* Gen8 selects one interpolation mode per list. Split consecutive
+     * runs without closing the surface or changing triangle order. */
+    if (device->grouped_window && textured && *count &&
+        wgpu_packet_projective(device->packets) != wgpu_packet_projective(packet)) {
+        ULONG n = *count;
+        *count = 0;
+        NTSTATUS status = wgpu_send_resident(device, textured, n, result);
+        if (!NT_SUCCESS(status)) return status;
+    }
+    if (device->grouped_window) {
+        device->packets[(*count)++] = *packet;
+        if (!last && *count < limit) return STATUS_SUCCESS;
+        ULONG n = *count;
+        *count = 0;
+        return wgpu_send_resident(device, textured, n, result);
+    }
+    if (!(device->portable_features & feature) || (!*count && last))
+        return wgpu_coherent_submit(device, packet,
+            textured ? sizeof(*packet) : sizeof(packet->triangle),
+            textured ? WGPU_FLAG_TEXTURE_TRIANGLE : WGPU_FLAG_TRIANGLE, result);
+
+    device->packets[(*count)++] = *packet;
+    if (!last && *count < limit) return STATUS_SUCCESS;
+    ULONG bytes = *count * sizeof(*packet);
+    *count = 0;
+    return wgpu_coherent_submit(device, device->packets, bytes, flags, result);
+}
+
 static NTSTATUS wgpu_coherent_draw(WgpuNtDevice *device, const WgpuNtDraw *draw,
                                   WgpuNtFillResult *output)
 {
-    if (!wgpu_nt_draw_valid(draw, wgpu_read(device, 0x18), 0x1000ul))
+    if (!wgpu_nt_draw_valid(draw, wgpu_coherent_bytes(device), 0x1000ul))
         return STATUS_INVALID_PARAMETER;
     const WgpuNtFill *target = &draw->target;
     if (target->width > WGPU_TRIANGLE_MAX_DIMENSION || target->height > WGPU_TRIANGLE_MAX_DIMENSION)
@@ -641,21 +750,22 @@ static NTSTATUS wgpu_coherent_draw(WgpuNtDevice *device, const WgpuNtDraw *draw,
             return STATUS_NOT_SUPPORTED;
     }
 
-    WgpuTriangleCommand command = {
+    ULONG count = 0;
+    WgpuTextureTriangleCommand packet = {.triangle = {
         .color_offset = target->offset, .color_pitch = target->pitch,
         .width = target->width, .height = target->height, .pixel_bytes = target->bpp / 8,
-    };
+    }};
     WgpuNtFillResult result;
     for (ULONG i = 0; i < draw->vertex_count; i += 3) {
-        wgpu_triangle_colors(&command, draw->vertices[i].argb,
+        wgpu_triangle_colors(&packet.triangle, draw->vertices[i].argb,
                              draw->vertices[i + 1].argb, draw->vertices[i + 2].argb);
         for (unsigned corner = 0; corner < 3; ++corner) {
             const WgpuNtVertex *v = &draw->vertices[i + corner];
-            command.vertices[corner].x = wgpu_triangle_coordinate(v->x);
-            command.vertices[corner].y = wgpu_triangle_coordinate(v->y);
+            packet.triangle.vertices[corner].x = wgpu_triangle_coordinate(v->x);
+            packet.triangle.vertices[corner].y = wgpu_triangle_coordinate(v->y);
         }
-        NTSTATUS status = wgpu_coherent_submit(device, &command, sizeof(command),
-                                              WGPU_FLAG_TRIANGLE, &result);
+        NTSTATUS status = wgpu_coherent_append(device, &packet, FALSE, &count,
+            i + 3 == draw->vertex_count, &result);
         if (!NT_SUCCESS(status)) return status;
     }
     *output = result;
@@ -818,7 +928,7 @@ static NTSTATUS wgpu_coherent_material_draw(WgpuNtDevice *device,
     }
     if ((device->portable_features & features) != features) return STATUS_NOT_SUPPORTED;
     const WgpuNtFill *target = &draw->target, *texture = &draw->texture;
-    const ULONG lfb_bytes = wgpu_read(device, 0x18);
+    const ULONG lfb_bytes = wgpu_coherent_bytes(device);
     if (draw->size != sizeof(*draw) || !draw->vertex_count ||
         draw->vertex_count > WGPU_NT_MATERIAL_MAX_VERTICES || draw->vertex_count % 3 ||
         (!textured && !depth_test && !blend && !alpha_test) || target->color ||
@@ -877,6 +987,7 @@ static NTSTATUS wgpu_coherent_material_draw(WgpuNtDevice *device,
             return STATUS_NOT_SUPPORTED;
     }
 
+    if (!output) return STATUS_SUCCESS;
     WgpuTextureTriangleCommand packet = {.triangle = {
         .color_offset = target->offset, .color_pitch = target->pitch,
         .depth_offset = depth.offset, .depth_pitch = depth.pitch,
@@ -910,11 +1021,16 @@ static NTSTATUS wgpu_coherent_material_draw(WgpuNtDevice *device,
     /* The rasterizer multiplies vertex alpha by texture alpha. A
      * texture-only operation supplies an identity vertex factor. */
     const ULONG opaque_alpha = (blend || alpha_test) && texture_only_alpha ? 0xff000000ul : 0;
+    ULONG count = 0;
     WgpuNtFillResult result;
     for (ULONG i = 0; i < draw->vertex_count; i += 3) {
         wgpu_triangle_colors(command, draw->vertices[i].diffuse | opaque_alpha,
                              draw->vertices[i + 1].diffuse | opaque_alpha,
                              draw->vertices[i + 2].diffuse | opaque_alpha);
+        if (device->grouped_window && !(command->flags & WGPU_TRIANGLE_GOURAUD)) {
+            command->flags |= WGPU_TRIANGLE_GOURAUD;
+            command->color = command->color1 = command->color2 = draw->vertices[i].diffuse & 0xffffffu;
+        }
         for (unsigned corner = 0; corner < 3; ++corner) {
             const WgpuNtTlVertex *v = &draw->vertices[i + corner];
             command->vertices[corner] = (WgpuTriangleVertex){
@@ -923,14 +1039,91 @@ static NTSTATUS wgpu_coherent_material_draw(WgpuNtDevice *device,
         }
         if (textured && !wgpu_texture_vertices(&draw->vertices[i], address_flags, packet.texture.vertices))
             return STATUS_NOT_SUPPORTED;
-        NTSTATUS status = wgpu_coherent_submit(device, &packet,
-            textured ? sizeof(packet) : sizeof(*command),
-            textured ? WGPU_FLAG_TEXTURE_TRIANGLE : WGPU_FLAG_TRIANGLE, &result);
+        NTSTATUS status = wgpu_coherent_append(device, &packet, textured, &count,
+            i + 3 == draw->vertex_count, &result);
         if (!NT_SUCCESS(status)) return status;
     }
     *output = result;
     return STATUS_SUCCESS;
 }
+
+#ifdef WGPU_NT_ENABLE_GROUPS
+static NTSTATUS wgpu_coherent_group(WgpuNtDevice *device, const WgpuNtMaterialGroup *group,
+                                    ULONG bytes, WgpuNtFillResult *output)
+{
+    WgpuNtFillResult result = {0};
+    if (!wgpu_nt_sync_group_valid(group, bytes)) return STATUS_INVALID_PARAMETER;
+    const ULONG required = WGPU_FEATURE_RESIDENT_COLOR | WGPU_FEATURE_RESIDENT_Z16 |
+        WGPU_FEATURE_STABLE_SAMPLERS | WGPU_FEATURE_RESIDENT_FLAT_BATCH |
+        WGPU_FEATURE_GOURAUD | WGPU_FEATURE_TEXTURE_BATCH | WGPU_FEATURE_FLAT_BATCH;
+    /* Hold one private render target only for this buffered request.
+     * Validate every draw before opening the window. */
+    BOOL pin = (device->stage_features & required) == required && group->count >= 2;
+    WgpuColorWindow window = {0};
+    const UCHAR *entry = (const UCHAR *)(group + 1);
+    const WgpuNtMaterialDraw *depth = NULL;
+    NTSTATUS status = STATUS_SUCCESS;
+    for (ULONG i = 0; i < group->count; ++i) {
+        const WgpuNtMaterialDraw *draw = (const void *)entry;
+        status = wgpu_coherent_material_draw(device, draw, NULL);
+        if (!NT_SUCCESS(status)) return status;
+        const WgpuNtFill *t = &draw->target;
+        if (!i)
+            window = (WgpuColorWindow){t->offset, t->pitch, 0, 0, t->width, t->height};
+        if (t->bpp != 16 || t->offset != window.color_offset || t->pitch != window.color_pitch ||
+            t->width != window.width || t->height != window.height)
+            pin = FALSE;
+        /* A draw with Z disabled leaves the private depth surface intact.
+         * All draws using Z must still agree on its location and stride. */
+        if (draw->depth_flags & WGPU_NT_DEPTH_TEST) {
+            if (depth && (draw->depth_offset != depth->depth_offset ||
+                          draw->depth_pitch != depth->depth_pitch))
+                pin = FALSE;
+            depth = draw;
+        }
+        entry += wgpu_nt_material_bytes(draw->vertex_count);
+    }
+    /* A depth-disabled material can sample what another draw uses for
+     * Z. Preserve the ordinary ordered path for such aliases. */
+    if (pin && depth) {
+        entry = (const UCHAR *)(group + 1);
+        for (ULONG i = 0; i < group->count; ++i) {
+            const WgpuNtMaterialDraw *draw = (const void *)entry;
+            const WgpuNtFill *t = &draw->texture;
+            if (!(draw->depth_flags & WGPU_NT_DEPTH_TEST) &&
+                draw->combine != WGPU_NT_TEXTURE_DISABLED &&
+                !wgpu_triangle_surfaces_disjoint(t->offset, t->pitch,
+                    t->width * (t->bpp / 8), t->height,
+                    depth->depth_offset, depth->depth_pitch,
+                    window.width * 2, window.height)) {
+                pin = FALSE;
+                break;
+            }
+            entry += wgpu_nt_material_bytes(draw->vertex_count);
+        }
+    }
+    if (pin) {
+        status = wgpu_coherent_submit(device, &window, sizeof(window),
+            WGPU_FLAG_BEGIN_STABLE_SAMPLERS, &result);
+        if (!NT_SUCCESS(status)) return status;
+        device->grouped_window = TRUE;
+    }
+    entry = (const UCHAR *)(group + 1);
+    for (ULONG i = 0; i < group->count; ++i) {
+        const WgpuNtMaterialDraw *draw = (const void *)entry;
+        status = wgpu_coherent_material_draw(device, draw, &result);
+        if (!NT_SUCCESS(status)) break;
+        entry += wgpu_nt_material_bytes(draw->vertex_count);
+    }
+    if (device->grouped_window) {
+        NTSTATUS release = wgpu_publish_group(device, &result);
+        if (!NT_SUCCESS(release)) return release;
+    }
+    if (!NT_SUCCESS(status)) return status;
+    *output = result;
+    return STATUS_SUCCESS;
+}
+#endif
 
 #endif
 
@@ -1228,6 +1421,9 @@ static NTSTATUS NTAPI wgpu_dispatch(PDEVICE_OBJECT object, PIRP irp)
             if (!NT_SUCCESS(status) || code == WGPU_NT_IOCTL_DRAIN_MATERIAL) goto done;
         }
 #endif
+        if (code != WGPU_NT_IOCTL_COHERENT_FILL && code != WGPU_NT_IOCTL_COHERENT_COPY &&
+            code != WGPU_NT_IOCTL_DRAW && code != WGPU_NT_IOCTL_PORTABLE_MATERIAL)
+            device->coherent_fence = 0;
         if (expected) {
             BOOLEAN valid_size = input_bytes == expected;
 #ifdef WGPU_NT_ENABLE_GROUPS
@@ -1259,6 +1455,11 @@ static NTSTATUS NTAPI wgpu_dispatch(PDEVICE_OBJECT object, PIRP irp)
                     status=wgpu_coherent_draw(device,irp->AssociatedIrp.SystemBuffer,
                                               irp->AssociatedIrp.SystemBuffer);
 #ifdef WGPU_NT_ENABLE_MATERIAL
+#ifdef WGPU_NT_ENABLE_GROUPS
+                else if (code == WGPU_NT_IOCTL_MATERIAL_GROUP && device->sync_submit)
+                    status = wgpu_coherent_group(device, irp->AssociatedIrp.SystemBuffer,
+                                                 input_bytes, irp->AssociatedIrp.SystemBuffer);
+#endif
                 else if (code == WGPU_NT_IOCTL_PORTABLE_MATERIAL)
                     status=wgpu_coherent_material_draw(device,irp->AssociatedIrp.SystemBuffer,
                                                     irp->AssociatedIrp.SystemBuffer);

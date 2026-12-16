@@ -293,6 +293,18 @@ bool bare_audio_pins_available(void) { return pins_available; }
 
 /* Called after probing, before opening the OSD. A saved preference for a
  * disconnected sink survives unrelated saves. */
+/* Called once after detecting the board codec, before starting audio.
+ * A stored headphone level (including mute or maximum) always wins. */
+void bare_settings_ssp_start(void)
+{
+    if (restored_valid && bare_settings_machine() && restored.ui_version == 1 &&
+        restored.headphones <= 16)
+        return;
+    bool changed = config_has_changes();
+    config_set_mix_headphones(12);
+    if (!changed) config_clear_changes();
+}
+
 void bare_audio_capabilities(bool analog, bool digital, bool simultaneous, bool hda_pins)
 {
     if (!bare_settings_machine()) return;

@@ -99,6 +99,20 @@ typedef struct {
     uint32_t             hw_resets;
 } BareGpuDriverCaps;
 
+/* Voodoo2 translation snapshots colour, depth and textures before
+ * submitting a triangle. Avoid that work when no backend can consume it.
+ * A recognised PCI device alone does not imply a usable render ring. */
+static inline bool bare_gpu_voodoo_route(const BareGpuDriverCaps *caps, bool isolated_gen8)
+{
+    if (!caps || !caps->is_probed || caps->quarantined)
+        return false;
+    if (caps->backend == BARE_GPU_BACKEND_VIRGL)
+        return true;
+    if (caps->backend == BARE_GPU_BACKEND_GEN8_HW && isolated_gen8)
+        return true;
+    return caps->hw_ring_armed && caps->can_3d_triangle;
+}
+
 /* Single public GPU driver entry points for active native/render.c: */
 void bare_gpu_driver_set_boot_info(const BareBoot *boot);
 const BareGpuDriverCaps *bare_gpu_driver_probe(uint8_t *lfb, uint32_t lfb_size);

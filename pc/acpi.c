@@ -363,7 +363,10 @@ bool acpi_io_write(uint16_t port,unsigned size,uint32_t value) {
             /* Match _S5 and the PIIX4 fixed-hardware interface used by
              * SeaBIOS APM. Both ACPI and legacy APM reach the same S5. */
             printf("acpi: SLP_EN, type %u%s\n",type,type==0?" (S5 shutdown)":" unsupported");
-            if (type==0) pc_request_poweroff(machine);
+            if (type==0) {
+                machine->poweroff_s5 = 1;
+                pc_request_poweroff(machine);
+            }
         }
     }
     sci_update();return true;

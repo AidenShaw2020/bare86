@@ -351,10 +351,7 @@ _Noreturn void bare_runtime(const BareBoot *boot)
 #endif
 
     BareBoot runtime_boot = *boot;
-    /* Installed, RAM-backed and diagnostic guests share the host clock. A
-     * spurious PIT wrap must not accelerate virtual timers or USB deadlines. */
-    if (!runtime_boot.setup_ftp &&
-        (runtime_boot.local_disk || runtime_boot.setup_test || runtime_boot.disk.size))
+    if (bare_default_host_timing(&runtime_boot))
         runtime_boot.flags |= BARE_FAST_HOST_TIMING;
     bare_timer_init(&runtime_boot);
     bare_gpu_driver_set_boot_info(&runtime_boot);

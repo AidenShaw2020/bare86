@@ -262,6 +262,21 @@ static bool begin_pump(void) {
     return false;
 }
 
+#ifdef BARE86_BUILD
+/* S5 runs with workers parked. Keep the queue and buffer addresses intact
+ * until the firmware has accepted power-off. A failed S5 can restart it. */
+bool lpe_power_gate(bool enable)
+{
+    if (!aud || !lpe_active() || __atomic_load_n(&pump_lock, __ATOMIC_ACQUIRE))
+        return false;
+    const uint32_t cfg = ard(AUD_CONFIG);
+    if (cfg == UINT32_MAX) return false;
+    awr(AUD_CONFIG, enable ? cfg | 1u : cfg & ~1u);
+    const uint32_t actual = ard(AUD_CONFIG);
+    return actual != UINT32_MAX && (actual & 1u) == (unsigned)enable;
+}
+#endif
+
 void lpe_stop(void) {
     if (!__atomic_exchange_n(&running, false, __ATOMIC_ACQ_REL)) return;
     while (__atomic_exchange_n(&pump_lock, 1, __ATOMIC_ACQUIRE))

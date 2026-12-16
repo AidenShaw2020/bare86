@@ -959,9 +959,12 @@ void WINAPI mainCRTStartup(void)
     if (portable_texture && pixels_ok) say(repeat ? "Portable repeat texture pixels PASS\r\n" :
                                                    "Portable texture pixel readback PASS\r\n");
     if (portable) {
-        say("Portable application triangles: "); hex(after.user_3d_submits - before.user_3d_submits);
-        if (after.user_3d_submits - before.user_3d_submits != (depth ? 3u : 2u) ||
-            after.submits - before.submits != (depth ? 5u : 3u) ||
+        /* With depth the indexed draw contains two triangles. Devices with
+         * flat batching can complete both in a single descriptor. */
+        const DWORD draws = after.user_3d_submits - before.user_3d_submits;
+        say("Portable draw submissions: "); hex(draws);
+        if ((draws != 2u && !(depth && draws == 3u)) ||
+            after.submits - before.submits != draws + (depth ? 2u : 1u) ||
             after.completed != after.submitted) {
             say("Unexpected portable triangle or clear completion count\r\n");
             goto done;

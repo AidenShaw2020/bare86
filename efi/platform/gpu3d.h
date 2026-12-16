@@ -20,6 +20,7 @@ typedef struct {
     float s, t;            /* normalized texture coordinates */
     float q;               /* projective path supplies s*q, t*q and reciprocal W */
     float z;               /* 0..1 screen-space depth, used with a depth buffer */
+    uint32_t fog_rgba;
 } G3dVertex;
 
 typedef enum {
@@ -40,7 +41,7 @@ typedef struct {
     uint32_t tex_width, tex_height, tex_pitch;
     bool bilinear;
     bool clamp_to_edge, clamp_u, clamp_v, mirror_u, mirror_v;
-    bool projective_texture;
+    bool projective_texture, vertex_fog;
     bool color_bgra8888;   /* false selects RGB565 */
     uint32_t depth;        /* GPU address of a Y-tiled D16 surface, 0 for none */
     uint32_t depth_pitch, depth_rows;
@@ -62,6 +63,10 @@ bool gpu3d_is_open(void);
 /* The GPU address of cpu (identity-mapped RAM), entering its pages in the GGTT. */
 uint32_t gpu3d_map(const void *cpu, uint32_t bytes);
 /* count vertices, three per triangle; false when the GPU did not finish */
+/* Private offscreen color and Z16. No CPU access to sampled textures,
+ * batch or destinations until finish succeeds. Ordinary draws drain first. */
+bool gpu3d_draw_private(const G3dTarget *target, const G3dVertex *vertices, unsigned count);
+bool gpu3d_finish_draw(void);
 bool gpu3d_draw(const G3dTarget *target, const G3dVertex *vertices, unsigned count);
 /* write back / drop the CPU's cached copy of memory the GPU uses */
 void gpu3d_flush_cpu(const void *cpu, uint32_t bytes);

@@ -6,6 +6,31 @@
   <b>DOS, Windows 9x, Windows 2000 and Windows XP on BIOS and UEFI PCs</b>
 </p>
 
+<p align="center">
+  <a href="#help-test-bare86"><img src="docs/assets/badge-project.svg" alt="project experimental"></a>
+  <a href="https://github.com/AidenShaw2020/bare86/releases"><img src="docs/assets/badge-status.svg" alt="status active development"></a>
+  <a href="LICENSE"><img src="docs/assets/badge-license.svg" alt="license GPL-3.0"></a>
+  <a href="native/README.md#installation-from-bios-or-uefi"><img src="docs/assets/badge-firmware.svg" alt="firmware BIOS + UEFI"></a>
+</p>
+
+## Help test Bare86
+
+**Bare86 is experimental and under active development.** We welcome reports
+from machines that work, as well as bug reports. Back up your data before
+testing and use a spare USB drive.
+
+1. Boot the [universal installer](https://github.com/AidenShaw2020/bare86/releases)
+   and choose [Hardware test](native/README.md#hardware-test). You can test
+   the machine without installing Bare86.
+2. Open [Debug](native/README.md#debug) and choose **Computer Info** or
+   **Run all**. Use **Export all** to save the results in `LOGS` on the USB drive.
+3. [Report your results or a bug](https://github.com/AidenShaw2020/bare86/issues/new).
+   Include the build, PC model, BIOS or UEFI version, test steps and what
+   happened. Remove private identifiers before sharing any log excerpts.
+
+See the [hardware testing guide](docs/hardware-testing.md) and
+[tested devices](docs/tested-devices/) for examples.
+
 ---
 
 **Bare86** boots directly on an x86 PC and presents a virtual PC to the guest
@@ -22,6 +47,35 @@ drivers and boot paths for a wider range of IA-32 and x86-64 machines.
 | **DOS** | VGA, VESA and emulated Voodoo2 | [Voodoo2](docs/voodoo2.md) |
 | **Windows 9x** | Velocity9x and WGPU | [Windows 9x driver](drivers/windows9x/velocity9x/README.md) |
 | **Windows 2000 and XP** | NT5 display driver and WGPU | [NT5 graphics](docs/nt5-support.md) |
+
+## Architecture
+
+Bare86 starts from the PC firmware. Inside the virtual PC, SeaBIOS boots
+the guest OS from a virtual disk or removable media.
+
+```mermaid
+flowchart TD
+    FW["BIOS or UEFI"] --> Host["Bare86 runtime"]
+    Host --> VM["Virtual PC"]
+    VM --> Boot["SeaBIOS"]
+    Boot --> Guest["DOS / Windows 9x / Windows 2000 or XP"]
+    Guest --> CPU["x86 execution"]
+    Guest --> Video["VGA / VESA / Voodoo2 / WGPU"]
+    Guest --> IO["Disk, audio, input and network devices"]
+    CPU --> HW["Intel VMX / AMD SVM"]
+    CPU --> SW["Software CPU"]
+    Video --> Render["GPU or software rendering"]
+    Render --> Drivers["Native host drivers"]
+    IO --> Drivers
+    HW --> Machine["Physical PC"]
+    SW --> Machine
+    Drivers --> Machine
+    OSD["Settings and Disk Manager"] -.-> VM
+```
+
+Bare86 selects the CPU backend at startup. Graphics acceleration depends
+on the guest driver, the operation and the host GPU. The on-screen menus
+let you change device settings and swap media while the guest is running.
 
 ## Documentation
 
@@ -60,7 +114,11 @@ python native/tests/check.py vbe uefi x64 work/test-vbe
 | `bare86-installer-universal.img` | Install from BIOS or UEFI. The installer chooses the layout for 512-byte or native 4Kn target disks. |
 | `bare86-live-usb.img` | Start Bare86 from USB without installing it. |
 
-To create both images from one guest payload, follow the
+The installer uses one target disk. The Live USB image starts with a blank
+16 MiB guest disk in RAM. Use Disk Manager to attach your own bootable
+media. Changes to the RAM disk disappear on restart.
+
+To build boot media with your own inline guest image, follow the
 [build guide](native/README.md#build) to create `dos.pak`, then run
 
 ```sh

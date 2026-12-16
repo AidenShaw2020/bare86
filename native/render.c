@@ -590,6 +590,11 @@ static void render_texture_batch(void *opaque, const WgpuTextureTriangleCommand 
 
 static int render_resident_disjoint_fill(void *opaque, const WgpuRectCommand *cmd)
 {
+    /* Disjoint from color does not mean disjoint from a live Z surface.
+     * Drain through the HAL before allowing a linear overwrite. */
+    if (bare_gen8_window_has_depth())
+        return WGPU_SUBMIT_BAD_DESCRIPTOR;
+    bare_gen8_forget_samplers();
     const int result = render_rectangle(opaque, cmd);
     static bool reported;
     if (result == WGPU_SUBMIT_OK && !reported) {
@@ -614,11 +619,15 @@ bool wgpu_platform_backend(unsigned aperture_mb, uint8_t *lfb, uint32_t lfb_size
     const bool virgl_resident = (caps && caps->backend == BARE_GPU_BACKEND_VIRGL);
     const bool native_resident = (caps && caps->hw_ring_armed && caps->can_3d_triangle && !caps->quarantined);
     const bool has_resident = virgl_resident || native_resident;
+    const bool private_ram = caps && !caps->hw_ring_armed && !has_resident && !direct_scanout;
+    const bool staged = private_ram && caps->backend == BARE_GPU_BACKEND_GEN8_HW &&
+                        caps->can_3d_triangle && !caps->quarantined && bare_gen8_window_available();
+    const bool resident_fill = staged || (virgl_resident && direct_scanout) || native_resident;
     *out = (WgpuBackend){
         .opaque = lfb,
         .aperture = aperture,
         .aperture_size = bytes,
-        .private_ram = caps && !caps->hw_ring_armed && !has_resident && !direct_scanout,
+        .private_ram = private_ram,
         .lfb_size = lfb_size,
         .open = render_open,
         .status = render_status,
@@ -632,17 +641,21 @@ bool wgpu_platform_backend(unsigned aperture_mb, uint8_t *lfb, uint32_t lfb_size
         .additive_blend = true,
         .alpha_test = true,
         .texture_triangle = render_texture_triangle,
-        .flat_batch = caps && !caps->hw_ring_armed && !has_resident && !direct_scanout,
+        .flat_batch = private_ram,
         .texture_batch = render_texture_batch,
+        .stage_depth16 = staged,
+        .stage_stable_samplers = staged ? bare_gen8_window_stable : NULL,
+        .stage_color_copy = staged ? bare_gen8_window_begin : NULL,
         .resident_begin = has_resident ? bare_gpu_driver_resident_begin : NULL,
         .resident_switch = ((virgl_resident && direct_scanout) || native_resident) ? bare_gpu_driver_resident_switch : NULL,
-        .resident_draw = has_resident ? bare_gpu_driver_resident_draw : NULL,
-        .resident_end = has_resident ? bare_gpu_driver_resident_end : NULL,
-        .resident_flat = has_resident ? bare_gpu_driver_resident_flat : NULL,
-        .resident_fill = ((virgl_resident && direct_scanout) || native_resident) ? bare_gpu_driver_resident_fill : NULL,
+        .resident_fog = staged,
+        .resident_draw = staged ? bare_gen8_window_draw : has_resident ? bare_gpu_driver_resident_draw : NULL,
+        .resident_end = staged ? bare_gen8_window_end : has_resident ? bare_gpu_driver_resident_end : NULL,
+        .resident_flat = staged ? bare_gen8_window_flat : has_resident ? bare_gpu_driver_resident_flat : NULL,
+        .resident_fill = staged ? bare_gen8_window_fill : resident_fill ? bare_gpu_driver_resident_fill : NULL,
         .resident_present = (virgl_resident && direct_scanout) ? bare_virgl_resident_present : NULL,
         .resident_release = (virgl_resident && direct_scanout) ? bare_virgl_resident_release : NULL,
-        .resident_disjoint_fill = ((virgl_resident && direct_scanout) || native_resident) ? render_resident_disjoint_fill : NULL,
+        .resident_disjoint_fill = resident_fill ? render_resident_disjoint_fill : NULL,
         .texture_alpha = true,
         .texture_packed16 = true,
         .texture_repeat = true,

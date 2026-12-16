@@ -156,6 +156,25 @@ const uint8_t *bare_acpi_table(const BareBoot *boot, const char *signature) {
     return NULL;
 }
 
+static unsigned staged_packets, stable_starts;
+bool bare_gen8_window_has_depth(void) { return false; }
+void bare_gen8_forget_samplers(void) {}
+bool bare_gen8_window_stable(void *p, const WgpuColorWindow *w) {
+    ++stable_starts;
+    return p && w && w->width == 1024 && w->height == 768;
+}
+bool bare_gen8_window_available(void) { return false; }
+bool bare_gen8_window_begin(void *p, const WgpuColorWindow *w) {
+    return p && w && w->width == 1024 && w->height == 768;
+}
+bool bare_gen8_window_draw(void *p, const WgpuTextureTriangleCommand *c, unsigned n) {
+    if (!p || !c || !n) return false;
+    staged_packets += n;
+    return true;
+}
+bool bare_gen8_window_flat(void *p, const WgpuTriangleCommand *c) { return p && c; }
+bool bare_gen8_window_fill(void *p, const WgpuRectCommand *cmd) { return p && cmd; }
+bool bare_gen8_window_end(void *p) { return p != NULL; }
 bool bare_gen8_fill(uint8_t *d, uint32_t p, unsigned w, unsigned h, uint32_t pb, uint32_t c) {
     (void)d; (void)p; (void)w; (void)h; (void)pb; (void)c; return false;
 }
@@ -6807,6 +6826,75 @@ static int run_all_tests(void) {
         if (!ws_cpu || wgpu_reg_read(ws_cpu, WGPU_REG_MAGIC) != WGPU_MAGIC) return 871;
         if ((wgpu_reg_read(ws_cpu, WGPU_REG_FEATURES) & (expect_res_feats | WGPU_FEATURE_RESIDENT_PRESENT)) != 0u)
             return 872;
+
+        /* CPU-owned aperture plus separate renderer scratch. No device
+         * ownership of guest pages, synchronous validation, deferred pixels. */
+        WgpuBackend staged = be_cpu;
+        staged.stage_color_copy = bare_gen8_window_begin;
+        staged.stage_stable_samplers = bare_gen8_window_stable;
+        staged.resident_draw = bare_gen8_window_draw;
+        staged.resident_fill = bare_gen8_window_fill;
+        staged.resident_disjoint_fill = be_cpu.rectangle;
+        staged.resident_flat = bare_gen8_window_flat;
+        staged.resident_end = bare_gen8_window_end;
+        WgpuState *sw = wgpu_init(NULL, &staged);
+        const uint32_t flags = WGPU_FEATURE_SYNC_SUBMIT | WGPU_FEATURE_RESIDENT_COLOR |
+                               WGPU_FEATURE_RESIDENT_FLAT_BATCH | WGPU_FEATURE_RESIDENT_FILL |
+                               WGPU_FEATURE_RESIDENT_DISJOINT_FILL;
+        if (!sw || (wgpu_reg_read(sw, WGPU_REG_FEATURES) & flags) != flags ||
+            !(wgpu_reg_read(sw, WGPU_REG_FEATURES) & WGPU_FEATURE_STABLE_SAMPLERS)) return 14301;
+        uint32_t size = 0;
+        uint8_t *buf = wgpu_aperture(sw, &size);
+        if (!buf || size < 1024) return 14302;
+        uint32_t sd[4] = {256, sizeof(winA), 10, WGPU_FLAG_RESIDENT_BEGIN};
+        memcpy(buf + 256, &winA, sizeof(winA));
+        memcpy(buf + 16, sd, sizeof(sd));
+        wgpu_reg_write(sw, WGPU_REG_SYNC_SUBMIT, 16);
+        if (*(uint32_t*)buf != 10 || *(uint32_t*)(buf+16) != WGPU_SYNC_RESULT_TAG) return 14303;
+        WgpuTextureTriangleCommand pair[2];
+        zero_mem(pair,sizeof(pair));
+        pair[0].triangle.width=1024;
+        pair[0].triangle.height=768;
+        pair[0].triangle.pixel_bytes=2;
+        pair[0].triangle.color_pitch=2048;
+        pair[0].triangle.vertices[1].x=16;
+        pair[0].triangle.vertices[2].y=16;
+        pair[1]=pair[0];
+        pair[1].texture.offset=4;
+        sd[1]=sizeof(pair); sd[2]=11; sd[3]=WGPU_FLAG_RESIDENT_FLAT_BATCH;
+        memcpy(buf+256,pair,sizeof(pair));
+        memcpy(buf+16,sd,sizeof(sd));
+        wgpu_reg_write(sw,WGPU_REG_SYNC_SUBMIT,16);
+        if (*(uint32_t*)buf != 10 || staged_packets ||
+            *(uint32_t*)(buf+16) != (WGPU_SYNC_RESULT_TAG | WGPU_SUBMIT_BAD_DESCRIPTOR)) return 14304;
+        pair[1].texture.offset=0;
+        memcpy(buf+256,pair,sizeof(pair));
+        memcpy(buf+16,sd,sizeof(sd));
+        wgpu_reg_write(sw,WGPU_REG_SYNC_SUBMIT,16);
+        if (*(uint32_t*)buf != 10 || staged_packets != 2 ||
+            *(uint32_t*)(buf+16) != WGPU_SYNC_RESULT_TAG) return 14305;
+        WgpuRectCommand outside = { .op=WGPU_RECT_FILL, .pixel_bytes=2,
+            .width=2, .height=1, .dst={.offset=0x400000, .pitch=4}, .color=0x821f };
+        sd[1]=sizeof(outside); sd[2]=12; sd[3]=WGPU_FLAG_RESIDENT_FILL;
+        memcpy(buf+256,&outside,sizeof(outside));
+        memcpy(buf+16,sd,sizeof(sd));
+        wgpu_reg_write(sw,WGPU_REG_SYNC_SUBMIT,16);
+        if (*(uint32_t*)buf != 10 || *(uint32_t*)(buf+16) != WGPU_SYNC_RESULT_TAG ||
+            *(uint32_t*)(g_lfb+0x400000) != 0x821f821fu) return 14307;
+        sd[0]=sd[1]=0; sd[2]=13; sd[3]=WGPU_FLAG_RESIDENT_END;
+        memcpy(buf+16,sd,sizeof(sd));
+        wgpu_reg_write(sw,WGPU_REG_SYNC_SUBMIT,16);
+        if (*(uint32_t*)buf != 13 || *(uint32_t*)(buf+16) != WGPU_SYNC_RESULT_TAG) return 14306;
+        if (stable_starts) return 14308;
+        sd[0]=256; sd[1]=sizeof(winA); sd[2]=14; sd[3]=WGPU_FLAG_BEGIN_STABLE_SAMPLERS;
+        memcpy(buf+256,&winA,sizeof(winA));
+        memcpy(buf+16,sd,sizeof(sd));
+        wgpu_reg_write(sw,WGPU_REG_SYNC_SUBMIT,16);
+        if (stable_starts!=1 || *(uint32_t*)buf!=14) return 14309;
+        sd[0]=sd[1]=0; sd[2]=15; sd[3]=WGPU_FLAG_RESIDENT_END;
+        memcpy(buf+16,sd,sizeof(sd));
+        wgpu_reg_write(sw,WGPU_REG_SYNC_SUBMIT,16);
+        if (*(uint32_t*)buf!=15) return 14310;
 
         for (unsigned g = 0u; g < 3u; ++g) {
             reset_mock(0x0300u, p63_gpus[g].v, p63_gpus[g].d);

@@ -20,8 +20,10 @@ static int voodoo_devfn;
 static uint64_t test_time_us;
 static Voodoo2State *state;
 
+static bool check_idle_clock;
 uint64_t time_us_64(void)
 {
+    assert(!check_idle_clock);
     return test_time_us;
 }
 
@@ -865,8 +867,81 @@ static void new_board(void)
     voodoo_devfn = pci_device_get_devfn(voodoo2_pci_device(state));
 }
 
+#ifdef BARE86_BUILD
+/* An always-passing alpha test forces the general pipeline without
+ * changing the output. Compare the complete framebuffer, including depth. */
+static void modulated_w_tests(void)
+{
+    static uint8_t expected[VOODOO2_FB_SIZE];
+    new_board();
+    pci_tests();
+    glide_style_init();
+    load_test_texture();
+    voodoo_t *device = voodoo2_device(state);
+    unsigned total = 0, rejected = 0, keyed = 0;
+    for (unsigned i = 0; i < 128; ++i) {
+        uint32_t reference[4];
+        for (int pass = 0; pass < 2; ++pass) {
+            reg(SST_fbzMode, FBZ_DRAW_BACK | FBZ_RGB_WMASK | FBZ_DEPTH_WMASK);
+            reg(SST_color1, 0x203040);
+            reg(SST_zaColor, i % 3 ? 0xffff : 0x100);
+            reg(SST_fastfillCMD, 0);
+            reg(SST_fbzMode, 0x9473b);
+            reg(SST_zaColor, (uint16_t)((int)i - 8));
+            reg(SST_fbzColorPath, 0x0d422429);
+            reg(SST_alphaMode, pass ? 0 : 15);
+            reg(SST_fogMode, 0);
+            reg(SST_chromaKey, 0);
+            reg(SST_textureMode | 0x800, TEXTUREMODE_LOCAL | (TEX_R5G6B5 << 8) | (i & 7));
+            /* Exercise fixed, fractional and variable mip limits. */
+            reg(SST_tLOD | 0x800, (i & 8) ? (32u << 6) : (i & 16) ? (3u << 6) : 0);
+            reg(SST_texBaseAddr | 0x800, 0);
+            reg(SST_vertexAx, ((i & 32) ? 60 : 4) * 16);
+            reg(SST_vertexAy, 4 * 16);
+            reg(SST_vertexBx, ((i & 32) ? 4 : 60) * 16);
+            reg(SST_vertexBy, 10 * 16);
+            reg(SST_vertexCx, 20 * 16);
+            reg(SST_vertexCy, 58 * 16);
+            reg(SST_startR, 128u << 12);
+            reg(SST_startG, 64u << 12);
+            reg(SST_startB, 200u << 12);
+            reg(SST_dRdX, (i & 64) ? (uint32_t)(-9 * 4096) : 4096);
+            reg(SST_dGdY, 2u << 12);
+            reg(SST_startS, (i & 64) ? 0xffc00000u : 0);
+            reg(SST_startT, (i & 64) ? 0xffc00000u : 0);
+            reg(SST_startW, i % 5 ? (1u << 29) + (i << 21) : 0);
+            reg(SST_dWdX, i % 5 ? (i + 1) << 12 : 0);
+            reg(SST_dSdX, 1u << 16);
+            reg(SST_dTdY, 1u << 16);
+            reg(SST_dSdY, 1u << 14);
+            Voodoo2Stats before = voodoo2_stats(state);
+            reg(SST_triangleCMD, (i & 32) ? 0x80000000u : 0);
+            Voodoo2Stats after = voodoo2_stats(state);
+            uint32_t counts[] = {after.pixels_in - before.pixels_in, after.pixels_out - before.pixels_out,
+                                 after.depth_fail - before.depth_fail, after.chroma_fail - before.chroma_fail};
+            if (!pass) {
+                memcpy(expected, device->fb_mem, sizeof(expected));
+                memcpy(reference, counts, sizeof(reference));
+            } else {
+                assert(!memcmp(expected, device->fb_mem, sizeof(expected)));
+                assert(!memcmp(reference, counts, sizeof(reference)));
+                total += counts[1];
+                rejected += counts[2];
+                keyed += counts[3];
+            }
+        }
+    }
+    assert(total && rejected && keyed);
+    voodoo2_free(state);
+    puts("Voodoo2 modulated W spans: 128 reference comparisons PASS");
+}
+#endif
+
 int main(void)
 {
+#ifdef BARE86_BUILD
+    modulated_w_tests();
+#endif
     new_board();
     board_tests();
     intel_gpu_tests();
@@ -877,6 +952,15 @@ int main(void)
      * expectations of the synchronous suite. */
     test_time_us = 0;
     new_board();
+    /* Before a valid mode and a scanout buffer exist, dirty reset state
+     * must not keep an idle worker contending for the shared guest clock. */
+    assert(voodoo2_set_async(state, true));
+    check_idle_clock = true;
+    for (unsigned i = 0; i < 128; ++i)
+        assert(!voodoo2_worker_poll(state));
+    check_idle_clock = false;
+    assert(voodoo2_set_async(state, false));
+    puts("Voodoo2 idle worker leaves guest clock alone: PASS");
     void *thread = CreateThread(NULL, 0, worker_thread, NULL, 0, NULL);
     void *helper = CreateThread(NULL, 0, helper_thread, NULL, 0, NULL);
     assert(thread && helper);

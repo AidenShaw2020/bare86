@@ -29,6 +29,7 @@ root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / "tests/parity"))
 import host_build as b
 
+vm_source = (root / "efi/src/vm.c").read_text()
 src = (
     r"""
 #include <stdbool.h>
@@ -76,6 +77,7 @@ typedef struct {
     uint8_t *ram;
     unsigned ram_size, exit_gpa, exit_qual, a20_enabled, chain_window;
     Regs regs;
+    unsigned exit_reason;
 } vm_t;
 typedef struct {
     void *iomem;
@@ -106,6 +108,26 @@ static void word(void *p, unsigned a, unsigned x)
 """
     + (root / "efi/src/planar.h").read_text()
     + r"""
+enum { EXIT_EPT_VIOLATION = 48 };
+typedef struct {
+    uint32_t cr0, eflags, eip, gpr[8];
+    struct { uint32_t base, limit, ar; } seg[2];
+} WyseCpuState;
+"""
+    + vm_source[vm_source.index("static unsigned vmx_vga_checksum_steps"):vm_source.index("/* Return to the monitor after one device")]
+    + r"""
+__declspec(dllexport) unsigned checksum(uint8_t *ram, const unsigned *a)
+{
+    vm_t vm = {ram, 0x400000, a[0], a[1], a[2], 0, {0}, a[3]};
+    WyseCpuState s = {a[4], a[5], a[6], {0, a[7], 0, 0, 0, 0, a[8], 0},
+                      {{a[9], a[10], 0}, {a[11], a[12], a[13]}}};
+    fields[VMCS_GUEST_INTERRUPTIBILITY] = a[14];
+    unsigned n = vmx_vga_checksum_steps(&vm, &s);
+    fields[VMCS_GUEST_INTERRUPTIBILITY] = 0;
+    return n;
+}
+"""
+    + r"""
 __declspec(dllexport) unsigned run(uint8_t *ram, unsigned *r, unsigned dst)
 {
     fields[VMCS_GUEST_CR0] = r[9];
@@ -117,7 +139,7 @@ __declspec(dllexport) unsigned run(uint8_t *ram, unsigned *r, unsigned dst)
                   {0, 0, (uint8_t)(1U << (r[10] & 3))},
                   {0, 0, 0, 0, 0, 0x40, 5, 0, 255}};
     PC pc = {&cpu, &v, 0xe0000000, 0, r[10] >= 4, 0};
-    vm_t vm = {ram, 0x400000, dst, 0x182, 1, 0, {0}};
+    vm_t vm = {ram, 0x400000, dst, 0x182, 1, 0, {0}, 0};
     memcpy(&vm.regs, r, sizeof(Regs));
     fields[VMCS_GUEST_RIP] = r[8];
     fields[VMCS_GUEST_RFLAGS] = r[7];
@@ -193,6 +215,33 @@ with tempfile.TemporaryDirectory() as tmp:
         run.restype = U
         buf = bytearray(0x400000)
         ptr = (ctypes.c_uint8 * len(buf)).from_buffer(buf)
+
+        checksum = lib.checksum
+        checksum.argtypes = [ctypes.c_void_p, ctypes.POINTER(U)]
+        checksum.restype = U
+        args = [0xA0000, 1, 1, 48, 0, 2, 0, 256, 0, 0xA0000, 65535, 0x4000, 65535, 0, 0]
+        code = bytes.fromhex("26 ac 03 d8 49 75 f9")
+        buf[0x4000:0x4007] = code
+
+        def steps(*changes):
+            a = args.copy()
+            for index, value in changes:
+                a[index] = value
+            return checksum(ptr, (U * len(a))(*a))
+
+        assert steps() == 256 and steps((7, 37)) == 148
+        assert steps((0, 0xAFFC0), (8, 0xFFC0)) == 256
+        assert not steps((0, 0xAFFC1), (8, 0xFFC1))
+        for i, bad in enumerate([0xA0001, 2, 0, 30, 1, 0x400, 65535, 1, 1, 0, 62, 0xA0000, 5, 0x4000, 1]):
+            assert not steps((i, bad)), i
+        for i in range(len(code)):
+            buf[0x4000 + i] ^= 1
+            assert not steps(), i
+            buf[0x4000 + i] ^= 1
+        for dest in range(8):
+            buf[0x4003] = 0xC0 + (dest << 3)
+            assert steps() == (0 if dest in (1, 6) else 256)
+        print("VGA checksum chunk bounds and fallback PASS")
 
         def set32(addr, x):
             struct.pack_into("<I", buf, addr, x)

@@ -3834,11 +3834,17 @@ bool voodoo2_worker_poll(Voodoo2State *state)
     bool queued = __atomic_load_n(&state->ring_head, __ATOMIC_ACQUIRE) != state->ring_tail;
     bool fifo = device->cmdfifo_enabled && !state->fifo_fault &&
         (device->cmdfifo_depth_rd != device->cmdfifo_depth_wr || device->cmdfifo_in_sub);
-    bool picture = state->display_dirty || state->reconvert || device->clutData_dirty ||
-                   state->published_valid != (state->target != NULL && (device->fbiInit0 & FBIINIT0_VGA_PASS));
+    /* Reset and VGA pass-through can leave dirty flags set indefinitely.
+     * With no usable scanout, only a previously published image needs work.
+     * Keep the dirty flags for the first valid frame. */
+    unsigned w, h;
+    bool valid = state->target && frame_geometry(state, &w, &h) && state->target_capacity >= w * h;
+    bool picture = state->published_valid != valid ||
+                   (valid && (state->display_dirty || state->reconvert || device->clutData_dirty));
     if (!queued && !fifo && !picture) return false;
     lock(state);
-    uint64_t start = time_us_64();
+    const bool commands = queued || fifo;
+    uint64_t start = commands ? time_us_64() : 0;
     unsigned done = 0;
     while (done < 256 && !state->want_lock) {
         uint32_t tail = state->ring_tail;
@@ -3856,7 +3862,8 @@ bool voodoo2_worker_poll(Voodoo2State *state)
     }
     /* packets left behind by the drain budget or a JSR still need running */
     if (!done && fifo) drain_cmdfifo(state);
-    state->stats.busy_us += time_us_64() - start;
+    if (commands)
+        state->stats.busy_us += time_us_64() - start;
     worker_scanout(state);
     unlock(state);
     return done != 0 || fifo;

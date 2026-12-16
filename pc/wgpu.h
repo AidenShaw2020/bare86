@@ -140,6 +140,7 @@ typedef struct {
     void (*texture_batch)(void *opaque, const WgpuTextureTriangleCommand *commands, unsigned count);
     bool texture_alpha, texture_packed16, texture_repeat, texture_address_uv, texture_mirror;
     bool (*resident_begin)(void *opaque, const WgpuColorWindow *window);
+    bool resident_fog;
     bool (*resident_draw)(void *opaque, const WgpuTextureTriangleCommand *commands, unsigned count);
     bool (*resident_end)(void *opaque);
     bool (*resident_flat)(void *opaque, const WgpuTriangleCommand *cmd);
@@ -151,6 +152,11 @@ typedef struct {
     bool (*resident_release)(void *opaque);
     int (*resident_disjoint_fill)(void *opaque, const WgpuRectCommand *cmd);
     bool private_ram;                 /* page-aligned CPU storage without device ownership */
+    /* A synchronous copy of an RGB565 window in separate device scratch.
+     * The device never maps the command aperture or guest surface. */
+    bool (*stage_stable_samplers)(void *opaque, const WgpuColorWindow *window);
+    bool stage_depth16;
+    bool (*stage_color_copy)(void *opaque, const WgpuColorWindow *window);
 } WgpuBackend;
 
 typedef struct WgpuState WgpuState;

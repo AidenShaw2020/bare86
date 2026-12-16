@@ -22,6 +22,7 @@ void __stdcall ExitProcess(unsigned);
 #define EPT_R 1
 #define EPT_W 2
 #define EPT_WB 48
+#define EPT_IGNORE_PAT 64
 #define EPT_ADDR UINT64_C(0xffffffffff000)
 typedef struct {
     uint32_t bar0, bar2;
@@ -79,6 +80,14 @@ static uint64_t *ept_pte(uint64_t a)
 
 void start(void)
 {
+    for(unsigned port=0;port<=0xffff;++port) {
+        uint64_t q=(uint64_t)port<<16;
+        int controller=port==32 || port==33 || port==160 || port==161 || (port>=64 && port<=67);
+        CHECK(vmx_video_unchanged_io(q)==controller);
+        CHECK(vmx_video_unchanged_io(q|8)==(controller || port==0x3da || port==0x3ba));
+        CHECK(!vmx_video_unchanged_io(q|1) && !vmx_video_unchanged_io(q|3|8));
+        CHECK(!vmx_video_unchanged_io(q|16) && !vmx_video_unchanged_io(q|32|8));
+    }
     WgpuState w = {0xf7000000, 0xf8000000, {0, 0, 0x1000000, (uint8_t *)0x11000000, false, 0, 0}};
     CHECK(!wgpu_register_dword(NULL,w.bar0));
     CHECK(wgpu_register_dword(&w,w.bar0) && wgpu_register_dword(&w,w.bar0+4092));
@@ -98,7 +107,7 @@ void start(void)
     CHECK(map_video_fault(&m, &p) == 0 && !m.video[1].size);
     w.be.private_ram = true;
     CHECK(map_video_fault(&m, &p) == 1 && m.video[1].size == w.be.aperture_size && flushes == 2);
-    CHECK(ptes[0] == 0x11000033 && ptes[4095] == 0x11fff033);
+    CHECK(ptes[0] == 0x11000073 && ptes[4095] == 0x11fff073);
     w.bar0 = 0xf9001000;
     CHECK(sync_video_windows(&m, &p) && !m.video[0].size && !ptes[4096] && !ptes[6143]);
     w.bar0 = 0xf8001000;

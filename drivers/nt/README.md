@@ -10,6 +10,33 @@ consecutive additional draws without an engine reset.
 This is separate from the XDDM display driver
 and Direct3D HAL.
 
+When the adapter advertises synchronous submission and the CPU supports
+store fences, the driver checks the descriptor acknowledgement and the
+completion counter in the command aperture. The guest requests an uncached
+mapping. With VMX, Bare86 applies write-back caching only to the private
+RAM that stores these commands. Register access and device-backed memory
+keep their existing mappings. A missing or mismatched
+completion stops the request without replaying it. Other adapters use the
+register-based path. Run `python native/tests/check_nt_sync.py` to exercise
+both paths and simulated completion failures.
+
+The display driver can collect hidden scene draws across callbacks until
+a CPU access, target change, scene boundary or buffer limit requires a
+flush. A synchronous group holds at most 128 records and 128 KiB of data.
+The queued path keeps its separate hardware arena limits. Install the
+matching display driver, miniport and bridge from the same package.
+
+The portable bridge validates a complete group before drawing. When the
+adapter supports it, compatible RGB565 draws can keep color and depth
+surfaces on the GPU until the end of the request. Intermediate draws
+acknowledge acceptance. The final submission checks completion before
+returning the surface to Windows. Only an explicit rejection before
+drawing permits a retry using ordinary batches. An ambiguous result stops
+the request. Run `python native/tests/check_nt_batch.py` with a C compiler
+on PATH or set the `CC` environment variable. The scene and depth tests
+in native/tests/check_nt_scene.py and native/tests/check_nt_depth_group.py
+cover flush boundaries, packet limits and texture overlap with depth data.
+
 The first interface queries the assigned WGPU PCI device and runs a fixed
 `MI_STORE_DATA_IMM` maintenance batch. A successful real guest self-test must
 show the expected GPU write and completion fence. It does not establish

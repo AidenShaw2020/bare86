@@ -405,6 +405,22 @@ static void analog_feed_locked(void) {
  * Serialize the SSP writes and the private half-frame/last-sample state. */
 static unsigned feeder_busy;
 
+#ifdef BARE86_BUILD
+/* SSP2 is fed via its FIFO. Only gate a successfully opened stream with
+ * the feeder parked. Preserve the codec and all format bits for rollback. */
+bool analog_power_gate(bool enable)
+{
+    if (!analog_on || __atomic_load_n(&feeder_busy, __ATOMIC_ACQUIRE))
+        return false;
+    const uint32_t cfg = r32(SSP2_BASE + SSCR0);
+    if (cfg == 0xffffffffu) return false;
+    const uint32_t sse = 1u << 7;
+    w32(SSP2_BASE + SSCR0, enable ? cfg | sse : cfg & ~sse);
+    const uint32_t actual = r32(SSP2_BASE + SSCR0);
+    return actual != 0xffffffffu && !!(actual & sse) == enable;
+}
+#endif
+
 void analog_feed(void) {
     if (!analog_on || __atomic_exchange_n(&feeder_busy, 1, __ATOMIC_ACQUIRE)) return;
     analog_feed_locked();

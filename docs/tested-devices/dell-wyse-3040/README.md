@@ -2,7 +2,7 @@
 
 [Tested devices](../) · [Hardware test guide](../../hardware-testing.md) · [Documentation](../../index.md)
 
-Bare86 booted over the network and ran DOS with VT-x. Quake exceeded the
+Bare86 booted over the network and ran DOS, Windows 98 and Windows 2000 with VT-x. Quake exceeded the
 two earlier wyseDOS measurements on this machine. Performance also depends
 on how a game uses VGA memory, so those results apply to Quake alone.
 
@@ -10,7 +10,7 @@ on how a game uses VGA memory, so those results apply to Quake alone.
 |---|---|
 | Host | Dell Wyse 3040 · Intel Atom x5-Z8350 |
 | Boot | UEFI x64 · PXE · internal eMMC left unchanged |
-| Guest | MS-DOS 6.22 · RAM disk · 128 MiB guest RAM |
+| Guest | MS-DOS 6.22, Windows 98 and Windows 2000, each with 128 MiB guest RAM |
 | Sound | Sound Blaster effects and FM synthesis · digital audio capture |
 | Recording | 1280 × 720 at 60 fps · mono AAC at 48 kHz |
 
@@ -54,7 +54,62 @@ sound-off timedemo runs. The video plays demo3 with audio at its recorded
 speed. The sound-on run took longer than expected on this build.
 The timedemo result measures rendering throughput with sound disabled.
 
+## Tomb Raider on DOS Glide
+
+[![Lara in Caves](video/05-tombraider-dos-glide.jpg)](video/05-tombraider-dos-glide.mp4)
+
+[Watch the 11-second run through Caves](video/05-tombraider-dos-glide.mp4)
+
+The CPU rendered the emulated Voodoo2 scene with Sound Blaster audio.
+At the stationary starting position, Bare86 completed 487 buffer swaps
+in 20.005 seconds and 487 in 20.001 seconds. That gives **24.34 and
+24.35 FPS**, compared with 21.95 FPS in wyseDOS. The video shows
+movement through the level. It uses the same settings as the separate
+stationary measurements.
+
 ## Windows 98
 
-The NFS III menu is still under test. Race performance has yet to be
-measured. The recordings above cover DOS games only.
+[![Corvette on the Hometown course](video/06-nfs3-windows98-dx5.jpg)](video/06-nfs3-windows98-dx5.mp4)
+
+[Watch the 18-second race clip](video/06-nfs3-windows98-dx5.mp4)
+
+Need for Speed III ran in Direct3D 5 at 640 × 480 with 16-bit colour
+and the rear-view mirror enabled. The display driver completed 579 flips
+in 20.002 seconds (**28.95 FPS**). An earlier wyseDOS run measured
+28.73 FPS. Small differences between runs can reflect traffic and steering.
+
+The HDMI recording showed about **27.2 visible changes per second**.
+The capture device can repeat or omit frames, so that count differs from
+the driver's flip count. The video keeps the first row of the leaderboard
+and crops the rows below it.
+
+### Need for Speed III with Glide 3
+
+[![Hometown in Windows 98 with Glide 3](video/08-nfs3-windows98-glide3.jpg)](video/08-nfs3-windows98-glide3.mp4)
+
+[Watch the 18-second Glide 3 race clip](video/08-nfs3-windows98-glide3.mp4)
+
+Windows 98 loaded the Glide 3 renderer for the Corvette on Hometown at
+640 x 480 with the mirror on. The driver counted 400 page flips over
+30.001 seconds (**13.33 FPS**). The earlier wyseDOS run measured
+**16.09 FPS** over 20.143 seconds. These runs differ in duration and traffic.
+
+The HDMI recording showed 399 scene changes in 30 seconds
+(**13.30 visible FPS**) and 398 changes on the race clock.
+The video plays at original speed with digital audio. Only the first row
+of the leaderboard is visible. The Windows 2000 test used Direct3D 5 only.
+
+## Windows 2000
+
+[![Corvette on Hometown in Windows 2000](video/07-nfs3-windows2000-dx5.jpg)](video/07-nfs3-windows2000-dx5.mp4)
+
+[Watch the 24-second Direct3D 5 race clip](video/07-nfs3-windows2000-dx5.mp4)
+
+Need for Speed III ran at 640 x 480 in 16-bit colour with the mirror on.
+The VGA counter recorded 877 page flips in 30.021 seconds (**29.21 FPS**).
+The earlier wyseDOS run on this device recorded 832 in 30.009 seconds
+(**27.73 FPS**). These are single runs with different traffic and steering.
+
+The 60 Hz capture showed 778 scene changes in 30 seconds (**25.93 FPS**).
+The race clock changed 779 times in that interval. The clip is an excerpt
+from the measurement and includes digital audio at the original speed.

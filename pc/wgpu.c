@@ -373,10 +373,24 @@ static int submit_triangle_batch(WgpuState *s, uint32_t at, uint32_t bytes, uint
     memcpy(packets, s->be.aperture + at, bytes);
     const unsigned count = bytes / sizeof(packets[0]);
     /* Validate before the first draw so the guest can retry rejected lists. */
-    for (unsigned i = 0; i < count; ++i)
+    for (unsigned i = 0; i < count; ++i) {
+        if (packets[i].texture.flags & WGPU_TEXTURE_FOG) {
+            if (flat || !resident || !s->be.resident_fog)
+                return WGPU_SUBMIT_BAD_DESCRIPTOR;
+            /* Validate the original format on a private copy. No address,
+             * dimension, pitch or lower q bit is consumed by fog. */
+            WgpuTextureTriangleCommand base = packets[i];
+            base.texture.flags &= ~WGPU_TEXTURE_FOG;
+            for (unsigned k = 0; k < 3; ++k)
+                base.texture.vertices[k].q &= UINT16_MAX;
+            if (!triangle_valid(s, &base, true))
+                return WGPU_SUBMIT_BAD_DESCRIPTOR;
+            continue;
+        }
         if (!triangle_valid(s, &packets[i], !flat) ||
             (flat && memcmp(&packets[i].texture, &(WgpuTriangleTexture){0}, sizeof(WgpuTriangleTexture))))
             return WGPU_SUBMIT_BAD_DESCRIPTOR;
+    }
     if (resident && s->parked_valid) {
         for (unsigned i = 0; i < count; ++i) {
             const WgpuTriangleTexture *texture = &packets[i].texture;
@@ -397,9 +411,22 @@ static int submit_triangle_batch(WgpuState *s, uint32_t at, uint32_t bytes, uint
     return WGPU_SUBMIT_OK;
 }
 
+static bool sync_submit_supported(const WgpuState *s)
+{
+    return s->be.private_ram && s->be.rectangle && !s->be.submit && !s->be.write &&
+           !s->be.map_aperture && !s->be.resident_begin;
+}
+
+static bool staged_color_supported(const WgpuState *s)
+{
+    return sync_submit_supported(s) && s->be.stage_color_copy &&
+           !s->be.resident_present && !s->be.resident_switch && !s->be.resident_release;
+}
+
 static bool resident_supported(const WgpuState *s)
 {
-    return s->be.resident_begin && s->be.resident_draw && s->be.resident_end;
+    return (s->be.resident_begin || staged_color_supported(s)) &&
+           s->be.resident_draw && s->be.resident_end;
 }
 
 static bool resident_present_supported(const WgpuState *s)
@@ -408,7 +435,7 @@ static bool resident_present_supported(const WgpuState *s)
 }
 
 static int resident_select(WgpuState *s, uint32_t at, uint32_t bytes,
-                           uint32_t fence, bool replacing)
+                           uint32_t fence, bool replacing, bool stable)
 {
     WgpuColorWindow window;
     if (!resident_supported(s))
@@ -436,7 +463,14 @@ static int resident_select(WgpuState *s, uint32_t at, uint32_t bytes,
         s->parked_window = s->resident_window;
         s->parked_valid = true;
     } else {
-        if (!s->be.resident_begin(s->be.opaque, &window))
+        bool (*begin)(void *, const WgpuColorWindow *) =
+            s->be.resident_begin ? s->be.resident_begin : s->be.stage_color_copy;
+        if (stable) {
+            if (!staged_color_supported(s) || !s->be.stage_stable_samplers)
+                return WGPU_SUBMIT_NO_ENGINE;
+            begin = s->be.stage_stable_samplers;
+        }
+        if (!begin(s->be.opaque, &window))
             return WGPU_SUBMIT_NO_ENGINE;
         set_aperture_word(s, s->fence_offset, fence);
     }
@@ -455,7 +489,8 @@ static uint32_t submit(WgpuState *s, uint32_t desc)
     s->be.sync(s->be.opaque, s->be.aperture + desc, 16);
     memcpy(d, s->be.aperture + desc, 16);
     const uint32_t batch = d[0], bytes = d[1], fence = d[2];
-    if (s->resident_active && d[3] != WGPU_FLAG_RESIDENT_DRAW && d[3] != WGPU_FLAG_RESIDENT_END &&
+    if (s->resident_active && d[3] != WGPU_FLAG_RESIDENT_FLAT_BATCH &&
+        d[3] != WGPU_FLAG_RESIDENT_DRAW && d[3] != WGPU_FLAG_RESIDENT_END &&
         d[3] != WGPU_FLAG_RESIDENT_FLAT && d[3] != WGPU_FLAG_RESIDENT_PRESENT &&
         d[3] != WGPU_FLAG_RESIDENT_FILL && d[3] != WGPU_FLAG_RESIDENT_SWITCH)
         return WGPU_SUBMIT_RING_FULL;
@@ -483,16 +518,20 @@ static uint32_t submit(WgpuState *s, uint32_t desc)
         r = WGPU_SUBMIT_OK;
     } else if ((batch & 7) || !bytes || batch >= size || bytes > size - batch) {
         return WGPU_SUBMIT_BAD_DESCRIPTOR;
-    } else if (d[3] == WGPU_FLAG_RESIDENT_BEGIN) {
-        r = resident_select(s, batch, bytes, fence, false);
+    } else if (d[3] == WGPU_FLAG_RESIDENT_BEGIN || d[3] == WGPU_FLAG_BEGIN_STABLE_SAMPLERS) {
+        r = resident_select(s, batch, bytes, fence, false, d[3] == WGPU_FLAG_BEGIN_STABLE_SAMPLERS);
     } else if (d[3] == WGPU_FLAG_RESIDENT_SWITCH) {
         if (!s->resident_active)
             return WGPU_SUBMIT_BAD_DESCRIPTOR;
-        r = resident_select(s, batch, bytes, fence, true);
+        r = resident_select(s, batch, bytes, fence, true, false);
     } else if (d[3] == WGPU_FLAG_RESIDENT_DRAW) {
         if (!s->resident_active)
             return WGPU_SUBMIT_BAD_DESCRIPTOR;
         r = submit_triangle_batch(s, batch, bytes, fence, true, false);
+    } else if (d[3] == WGPU_FLAG_RESIDENT_FLAT_BATCH) {
+        if (!s->resident_active || !staged_color_supported(s) || !s->be.resident_flat)
+            return WGPU_SUBMIT_BAD_DESCRIPTOR;
+        r = submit_triangle_batch(s, batch, bytes, fence, true, true);
     } else if (d[3] == WGPU_FLAG_RESIDENT_FLAT) {
         if (!s->resident_active || !s->be.resident_flat)
             return WGPU_SUBMIT_BAD_DESCRIPTOR;
@@ -520,16 +559,11 @@ static uint32_t submit(WgpuState *s, uint32_t desc)
         s->submits++;
         if ((d[3] & WGPU_FLAG_USER_3D) || d[3] == WGPU_FLAG_TRIANGLE ||
             d[3] == WGPU_FLAG_TEXTURE_TRIANGLE || d[3] == WGPU_FLAG_TEXTURE_BATCH ||
-            d[3] == WGPU_FLAG_FLAT_BATCH || d[3] == WGPU_FLAG_RESIDENT_DRAW || d[3] == WGPU_FLAG_RESIDENT_FLAT)
+            d[3] == WGPU_FLAG_FLAT_BATCH || d[3] == WGPU_FLAG_RESIDENT_FLAT_BATCH ||
+            d[3] == WGPU_FLAG_RESIDENT_DRAW || d[3] == WGPU_FLAG_RESIDENT_FLAT)
             s->user_3d_submits++;
     }
     return (uint32_t)r;
-}
-
-static bool sync_submit_supported(const WgpuState *s)
-{
-    return s->be.private_ram && s->be.rectangle && !s->be.submit && !s->be.write &&
-           !s->be.map_aperture && !s->be.resident_begin;
 }
 
 uint32_t wgpu_reg_read(WgpuState *s, uint32_t reg)
@@ -553,7 +587,14 @@ uint32_t wgpu_reg_read(WgpuState *s, uint32_t reg)
                                    (s->be.flat_batch && s->be.texture_batch && s->be.triangle &&
                                     s->be.texture_triangle ? WGPU_FEATURE_FLAT_BATCH : 0) |
                                    (resident_supported(s) ? WGPU_FEATURE_RESIDENT_COLOR |
+                                   (s->be.resident_fog ? WGPU_FEATURE_RESIDENT_FOG : 0) |
                                    (s->be.resident_flat ? WGPU_FEATURE_RESIDENT_FLAT : 0) |
+                                   (staged_color_supported(s) && s->be.stage_stable_samplers ?
+                                    WGPU_FEATURE_STABLE_SAMPLERS : 0) |
+                                   (staged_color_supported(s) && s->be.stage_stable_samplers && s->be.stage_depth16 ?
+                                    WGPU_FEATURE_RESIDENT_Z16 : 0) |
+                                   (staged_color_supported(s) && s->be.resident_flat && s->be.flat_batch ?
+                                    WGPU_FEATURE_RESIDENT_FLAT_BATCH : 0) |
                                    (resident_present_supported(s) ? WGPU_FEATURE_RESIDENT_PRESENT : 0) |
                                    (s->be.resident_fill ? WGPU_FEATURE_RESIDENT_FILL : 0) |
                                    (s->be.resident_fill && s->be.resident_disjoint_fill ? WGPU_FEATURE_RESIDENT_DISJOINT_FILL : 0) |

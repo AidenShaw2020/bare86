@@ -244,6 +244,9 @@ static BOOL APIENTRY wgpu_get_dd_info(DHPDEV device, DD_HALINFO *info,
 #ifdef WGPU_D3D_HAL
     ULONG features = wgpu_d3d_features(pd);
     d3d_portable_mode = wgpu_d3d_has_portable(features);
+#ifdef WGPU_NT_ENABLE_GROUPS
+    d3d_portable_groups = d3d_portable_mode && (features & WGPU_FEATURE_SYNC_SUBMIT);
+#endif
     d3d_portable_gouraud = d3d_portable_mode && (features & WGPU_FEATURE_GOURAUD);
 #ifdef WGPU_NT_ENABLE_MATERIAL
     d3d_portable_texture = d3d_portable_mode && (features & WGPU_FEATURE_TEXTURE);

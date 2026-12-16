@@ -161,20 +161,33 @@ static void enable_bank(uint32_t bits)
         out8(gpe_port + width + i, (uint8_t)(bits >> (8 * i)));
 }
 
-static bool enter_mode(struct acpi_fadt *f)
+/* PM1 sleep control also works on desktops and hardware-accelerated
+ * guests where the runtime does not own the host SCI or GPE banks. */
+static bool switch_mode(struct acpi_fadt *f, uint16_t port, bool enable)
 {
-    if (in16(control_port) & 1)
-        return true;
-    if (!f->smi_cmd || f->smi_cmd > UINT16_MAX || !f->acpi_enable)
-        return false;
-    out8(f->smi_cmd, f->acpi_enable);
+    uint16_t pm = in16(port);
+    if (pm == UINT16_MAX || (pm & (1u << 13))) return false;
+    if (!!(pm & 1) == enable) return true;
+    const uint8_t command = enable ? f->acpi_enable : f->acpi_disable;
+    if (!f->smi_cmd || f->smi_cmd > UINT16_MAX || !command) return false;
+    out8(f->smi_cmd, command);
     uint64_t start = bare_time_us();
     do {
-        if (in16(control_port) & 1)
-            return true;
+        pm = in16(port);
+        if (pm != UINT16_MAX && !!(pm & 1) == enable) return true;
         cpu_pause();
     } while (bare_time_us() - start < 1000000);
     return false;
+}
+
+bool bare_events_off_mode(uint16_t port, bool enable)
+{
+    struct acpi_fadt *f;
+    if (uacpi_table_fadt(&f) != UACPI_STATUS_OK || f->pm1a_cnt_blk != port ||
+        f->pm1_cnt_len != 2 || !io_matches(f->x_pm1a_cnt_blk, port, 2) ||
+        !f->acpi_disable || active)
+        return false;
+    return switch_mode(f, port, enable);
 }
 
 static bool setup_route(void)
@@ -212,7 +225,7 @@ static bool setup_route(void)
             edge_mask |= bit;
     }
     enabled = ((edge_mask ^ level_mask) | ec_mask) & (UINT32_MAX >> (32 - width * 8));
-    if (!enabled || (read_bank(width) & ~enabled) || !enter_mode(f))
+    if (!enabled || (read_bank(width) & ~enabled) || !switch_mode(f, control_port, true))
         return false;
     route_sci();
     if (!(f->flags & ACPI_PWR_BUTTON))
@@ -235,21 +248,21 @@ void bare_events_resume(void)
     changes |= EVENT_LID | EVENT_POWER;
 }
 
-bool bare_events_prepare_off(void)
+void bare_events_prepare_off(void)
 {
     if (!active)
-        return false;
+        return;
     /* This route owns one PM1a bank and GPE0. Stop runtime events after
      * _PTS so a pending EC notification cannot immediately wake the host. */
     enable_bank(0);
     out16(status_port, (1u << 15) | BUTTON);
     for (unsigned i = 0; i < width; ++i)
         out8(gpe_port + i, in8(gpe_port + i));
-    return true;
 }
 
 void bare_events_cancel_off(void)
 {
+    if (!active) return;
     enable_bank(enabled);
     changes |= EVENT_LID | EVENT_POWER;
 }

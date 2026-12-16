@@ -146,6 +146,10 @@ struct FBDevice {
 struct VGAState {
     FBDevice *fb_dev;
     int graphic_mode;
+#if defined(BARE86_BUILD)
+    uint32_t planar_start, planar_palette;
+    bool planar_pending;
+#endif
     uint32_t cursor_blink_time;
     int cursor_visible_phase;
     uint32_t retrace_time;
@@ -260,6 +264,9 @@ struct VGAState {
     uint16_t vbe_regs[VBE_DISPI_INDEX_NB];
     uint32_t vbe_start_addr;
     uint32_t vbe_line_offset;
+#ifdef BARE86_BUILD
+    uint32_t vbe_page_seq;
+#endif
 
 #if defined(SCALE_3_2) || defined(SWAPXY)
 #ifndef LCD_WIDTH

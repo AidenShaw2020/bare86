@@ -14,6 +14,8 @@ void bare_s3_unpark_workers(void);
 bool bare_s3_restart_workers(const BareBoot *boot);
 bool bare_s3_park_requested(void);
 
+bool bare_s5_audio_stop(unsigned display_port);
+bool bare_s5_audio_restart(void);
 bool bare_s3_audio_ready(unsigned display_port);
 bool bare_s3_audio_suspend(unsigned display_port);
 bool bare_s3_audio_resume(void);
@@ -59,6 +61,7 @@ bool bare_s3_uhci_identity(unsigned target, uint8_t descriptor[18], uint8_t seri
 
 bool bare_s3_ethernet_ready(void);
 bool bare_s3_ethernet_suspend(void);
+bool bare_s5_ethernet_suspend(bool *usb_network);
 void bare_s3_ethernet_resume(void);
 
 #endif

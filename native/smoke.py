@@ -166,6 +166,15 @@ def companion_keyboard(vm, monitor, log):
     key_event("b", False)
 
 
+def wait_host_s5(vm, monitor, log, seconds):
+    wait_serial(vm, log, "Bare86: entering host S5", seconds)
+    deadline = time.monotonic() + seconds
+    while monitor.call("query-status")["status"] != "shutdown":
+        if time.monotonic() >= deadline:
+            raise AssertionError("confirmed host S5 did not power off QEMU")
+        time.sleep(.1)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("firmware", choices=("uefi", "bios"))
@@ -235,6 +244,7 @@ def main():
     graphics.add_argument("--virgl", action="store_true", help="Use QEMU SDL/OpenGL with a secondary VirtIO GPU")
     graphics.add_argument("--virgl-vga", action="store_true", help="Use QEMU SDL/OpenGL with a visible VirtIO VGA")
     parser.add_argument("--svm-test", action="store_true", help="Require actual nested AMD-V entry in QEMU TCG")
+    parser.add_argument("--guest-s5-test", action="store_true", help="Verify guest PM1 S5 powers off the host VM")
     parser.add_argument("--acpi-button-test", action="store_true", help="Exercise host SCI and guest PM1 via QMP")
     parser.add_argument("--expect", action="append", default=[],
                         help="Additional required serial text. Repeatable.")
@@ -547,12 +557,11 @@ def main():
                     if attempt < 3:
                         wait_serial(vm, log, cancelled, args.seconds, attempt)
                         time.sleep(.25)
-                wait_serial(vm, log, "Bare86: entering host S5", args.seconds)
-                deadline = time.monotonic() + args.seconds
-                while monitor.call("query-status")["status"] != "shutdown":
-                    if time.monotonic() >= deadline:
-                        raise AssertionError("confirmed host S5 did not power off QEMU")
-                    time.sleep(.1)
+                wait_host_s5(vm, monitor, log, args.seconds)
+            elif args.guest_s5_test:
+                wait_host_s5(vm, monitor, log, args.seconds)
+                if b"host power confirmation opened" in log.read_bytes():
+                    raise AssertionError("guest S5 incorrectly opened physical button prompt")
             elif args.wait_for:
                 wait_serial(vm, log, args.wait_for, args.seconds)
             elif args.ready_exit:
@@ -603,7 +612,7 @@ def main():
 
     serial = (temp / "serial.log").read_bytes()
     sys.stdout.write(serial.decode("ascii", errors="replace"))
-    reached = status["status"] == "shutdown" if args.acpi_button_test else status["running"]
+    reached = status["status"] == "shutdown" if args.acpi_button_test or args.guest_s5_test else status["running"]
     if not reached or any(marker not in serial for marker in required):
         raise SystemExit(f"Bare86 boot gate failed. See {temp}")
 

@@ -1359,6 +1359,48 @@ static void read_usb_copy(int16_t *dst, int frames)
     pcm_copy_read(&usb_copy, dst, (unsigned)frames);
 }
 
+/* Display DMA and the headphone codec run on independent clocks. Keep
+ * about three display periods in the SSP queue. Adjust only this copy,
+ * with one continuous source phase for both channels across periods. */
+typedef struct {
+    int16_t prev[2];
+    unsigned phase;
+    bool started;
+} SspClock;
+
+static void put_display_copy(SspClock *clock, const int16_t *src, unsigned frames)
+{
+    enum { ONE = 32768, TARGET = 3 * FRAMES, LIMIT = ONE / 128 };
+    static const int16_t silence[FRAMES * 2];
+    static int16_t output[2 * (FRAMES + FRAMES / 64 + 1)];
+    if (!frames || frames > FRAMES) return;
+    if (!clock->started) {
+        for (int i = 0; i < TARGET; i += FRAMES) analog_put(silence, FRAMES);
+        clock->started = true;
+    }
+    int error = (int)analog_level() - TARGET;
+    int adjust = error / 4;
+    if (adjust > LIMIT) adjust = LIMIT;
+    if (adjust < -LIMIT) adjust = -LIMIT;
+    unsigned step = ONE + adjust;
+    unsigned phase = clock->phase, written = 0;
+    for (unsigned i = 0; i < frames; ++i) {
+        const int16_t *next = src + 2 * i;
+        while (phase < ONE) {
+            for (unsigned ch = 0; ch < 2; ++ch) {
+                int a = clock->prev[ch], b = next[ch];
+                output[written++] = (int16_t)(a + (((b - a) * (int)phase + ONE / 2) >> 15));
+            }
+            phase += step;
+        }
+        phase -= ONE;
+        clock->prev[0] = next[0];
+        clock->prev[1] = next[1];
+    }
+    clock->phase = phase;
+    analog_put(output, (int)(written / 2));
+}
+
 static void render_primary(int16_t *dst, int frames)
 {
     bare_audio_render(dst, frames);
@@ -1369,7 +1411,12 @@ static void render_primary(int16_t *dst, int frames)
     if (use_ssp) {
         /* HPOVOL is after the branch. Headphone gain never changes HDMI. */
         static const int16_t quiet[FRAMES * 2];
-        analog_put(analog_on ? dst : quiet, frames);
+        static SspClock clock;
+        const int16_t *samples = analog_on ? dst : quiet;
+        if (use_lpe) {
+            if (!analog_on) clock.prev[0] = clock.prev[1] = 0;
+            put_display_copy(&clock, samples, (unsigned)frames);
+        } else analog_put(samples, frames);
     }
     if (copy_usb) {
         if (analog_on) pcm_copy_push(&usb_copy, dst, frames);
@@ -1457,7 +1504,10 @@ bool bare_audio_setup(PC *pc, const BareBoot *boot, BareHdaAnalogPreference pref
         use_ssp = analog_init();
     if (use_lpe || use_ssp) {
         bare_serial(use_lpe ? "Bare86: LPE digital PCM started\n" : "Bare86: no LPE digital PCM\n");
-        if (use_ssp) bare_serial("Bare86: RT5672 headphones started\n");
+        if (use_ssp) {
+            bare_settings_ssp_start();
+            bare_serial("Bare86: RT5672 headphones started\n");
+        }
         bare_audio_bind(pc);
         copy_usb = use_lpe && usb;
         bare_audio_capabilities(use_ssp || copy_usb, use_lpe, use_ssp || copy_usb, false);
@@ -1574,6 +1624,35 @@ static BareDisplayLink suspend_display_link;
 static bool display_audio_active(void)
 {
     return display.next_poll || (output && output->route.link != HDA_NO_DISPLAY);
+}
+
+extern bool analog_power_gate(bool enable);
+extern bool lpe_power_gate(bool enable);
+
+/* S5 never has to reconstruct the codec after loss of power. The LPE/SSP
+ * mixer is mutually exclusive with HDA/AC97. USB is parked separately.
+ * All workers stay parked through either shutdown or rollback. */
+bool bare_s5_audio_stop(unsigned display_port)
+{
+    if (!use_lpe && !use_ssp)
+        return bare_s3_audio_suspend(display_port);
+    if (pcm_handoff_uncertain) return false;
+    if (use_lpe && !lpe_power_gate(false)) return false;
+    if (use_ssp && !analog_power_gate(false)) {
+        if (use_lpe && !lpe_power_gate(true))
+            bare_serial("Bare86: S5 digital audio rollback failed\n");
+        return false;
+    }
+    return true;
+}
+
+bool bare_s5_audio_restart(void)
+{
+    if (!use_lpe && !use_ssp)
+        return bare_s3_audio_resume();
+    const bool analog_ok = !use_ssp || analog_power_gate(true);
+    const bool digital_ok = !use_lpe || lpe_power_gate(true);
+    return analog_ok && digital_ok;
 }
 
 bool bare_s3_audio_ready(unsigned display_port)

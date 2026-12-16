@@ -201,7 +201,8 @@ const char *vmx_host_init(void) {
 #define EPT_WB      (6ULL << 3)
 #define EPT_LARGE   (1ULL << 7)
 #define EPT_ADDR    0x000ffffffffff000ULL
-#define EPT_UC_IPAT (1ULL << 6)     // memory type 0 (uncached), the guest's PAT ignored
+#define EPT_IGNORE_PAT (1ULL << 6)
+#define EPT_UC_IPAT EPT_IGNORE_PAT     // memory type 0 (uncached), the guest's PAT ignored
 
 static uint64_t *ept_pml4, *ept_pdpt, *ept_pd[4], *ept_pt_low;
 static uint64_t eptp;
@@ -272,7 +273,7 @@ static uint64_t *ept_pte(uint64_t gpa) {
         if (!pt) return NULL;
         if (old & EPT_LARGE) {
             uint64_t base = old & EPT_ADDR & ~0x1fffffULL;
-            for (int i = 0; i < 512; i++) pt[i] = (base + i * 4096) | (old & (EPT_RWX | (7ULL << 3) | EPT_UC_IPAT));
+            for (int i = 0; i < 512; i++) pt[i] = (base + i * 4096) | (old & (EPT_RWX | (7ULL << 3) | EPT_IGNORE_PAT));
         }
         *pde = (uint64_t)pt | EPT_RWX;
     }
@@ -345,7 +346,7 @@ void vm_map_wc(vm_t *vm, uint64_t gpa, void *host, uint64_t size) {
     (void)vm;
     for (uint64_t off = 0; off < size; off += 4096) {
         uint64_t *pte = ept_pte(gpa + off);
-        if (pte) *pte = ((uint64_t)host + off) | EPT_RWX | (1ULL << 3) | EPT_UC_IPAT;   // type 1 (WC), PAT ignored
+        if (pte) *pte = ((uint64_t)host + off) | EPT_RWX | (1ULL << 3) | EPT_IGNORE_PAT;   // type 1 (WC), PAT ignored
     }
     ept_flush();
 }
@@ -845,9 +846,38 @@ static bool vmx_guest_cr_access(vm_t *vm)
     return true;
 }
 
-/* The software decoder owns the device access. Start with one guest
- * instruction so the monitor can reconsider interrupts and the deadline. */
-static bool vmx_step_device(vm_t *vm)
+/* Real-mode VGA checksums can read every byte of a plane. Decode only
+ * LODS byte with ES override, ADD r16,AX, DEC CX, JNZ back to LODS.
+ * Run whole iterations in the ordinary interpreter, including VGA read
+ * latches, flags and the final branch. Never interpret the fall-through. */
+static unsigned vmx_vga_checksum_steps(const vm_t *vm, const WyseCpuState *s)
+{
+    if (vm->exit_reason != EXIT_EPT_VIOLATION || (vm->exit_qual & 7) != 1 ||
+        vm->exit_gpa < 0xa0000 || vm->exit_gpa >= 0xb0000 || !vm->a20_enabled ||
+        (s->cr0 & 0x80000001u) || (s->eflags & ((1u << 17) | (1u << 10) | (1u << 8))) ||
+        (s->seg[1].ar & (1u << 14)) || (vm_read(VMCS_GUEST_INTERRUPTIBILITY) & 3))
+        return 0;
+    const unsigned si = (uint16_t)s->gpr[6], cx = (uint16_t)s->gpr[1];
+    const unsigned n = cx > 64 ? 64 : cx;
+    const uint64_t pc = (uint64_t)s->seg[1].base + s->eip;
+    if (n < 2 || s->eip > 0xfff8 || s->eip + 6 > s->seg[1].limit ||
+        pc + 7 > 0xa0000 || pc + 7 > vm->ram_size ||
+        (uint64_t)s->seg[0].base + si != vm->exit_gpa ||
+        si + n > 0x10000 || si + n - 1 > s->seg[0].limit ||
+        vm->exit_gpa + n > 0xb0000)
+        return 0;
+
+    const uint8_t *op = vm->ram + pc;
+    const unsigned dst = (op[3] >> 3) & 7;
+    if (op[0] != 0x26 || op[1] != 0xac || op[2] != 0x03 || (op[3] & 0xc7) != 0xc0 ||
+        dst == 1 || dst == 6 || op[4] != 0x49 || op[5] != 0x75 || op[6] != 0xf9)
+        return 0;
+    return n * 4;
+}
+
+/* Return to the monitor after one device instruction or a bounded
+ * chunk of a read-only VGA loop to reconsider interrupts and deadlines. */
+static bool vmx_step_device(vm_t *vm, bool planar)
 {
     enum { CR0_PG = 1u << 31, CR4_PSE = 1u << 4, CR4_PAE = 1u << 5,
            RFLAGS_TF = 1u << 8, RFLAGS_RF = 1u << 16 };
@@ -886,8 +916,17 @@ static bool vmx_step_device(vm_t *vm)
     WyseCpuState before = {0};
     cpui386_export_state(cpu, &before);
     enum { DEVICE_REPEAT_LIMIT = 256 };
-    if (!cpui386_step_device(cpu, false, DEVICE_REPEAT_LIMIT))
-        return false;
+    unsigned steps = vmx_vga_checksum_steps(vm, &state);
+    if (steps)
+        cpui386_step(cpu, steps);
+    else {
+        /* Only planar video accesses can start a short integer run. Stay
+         * single-step in real mode, VM86 and 16-bit protected code. */
+        const bool batch = planar && (state.cr0 & 1) && !(state.eflags & (1u << 17)) &&
+                           (state.seg[SEG_CS].ar & (1u << 14));
+        if (!cpui386_step_device(cpu, batch, DEVICE_REPEAT_LIMIT))
+            return false;
+    }
     cpui386_export_state(cpu, &state);
 
     for (unsigned i = 0; i < 8; ++i) {
@@ -1116,21 +1155,23 @@ BareVmxSliceResult bare_vmx_run_slice(vm_t *vm, const PC *pc, uint32_t timer_tic
             return BARE_VMX_SLICE_HALTED;
         case EXIT_IO:
             if (vm->exit_qual & (1u << 4)) {
-                if (!vm->exit_instr_len || vm->exit_instr_len > 15 || !vmx_step_device(vm))
+                if (!vm->exit_instr_len || vm->exit_instr_len > 15 || !vmx_step_device(vm, false))
                     return BARE_VMX_SLICE_EXIT_PENDING;
                 stepped_device = true;
             } else if (!bus || !bare_vmx_scalar_io(vm, bus)) {
                 return BARE_VMX_SLICE_EXIT_PENDING;
             }
-            if (!vmx_sync_a20(vm) || !vmx_vga_window(vm, pc->vga) ||
-                !sync_video_windows(vm, pc))
+            if (!vmx_sync_a20(vm))
+                return vmx_slice_failed(vm);
+            if (!vmx_video_unchanged_io(vm->exit_qual) &&
+                (!vmx_vga_window(vm, pc->vga) || !sync_video_windows(vm, pc)))
                 return vmx_slice_failed(vm);
             break;
         case EXIT_TASK_SWITCH:
             /* CALL, IRET and JMP are decoded exactly once by the PC
              * interpreter. An IDT task gate needs event delivery instead. */
             if (((vm->exit_qual >> 30) & 3) == 3 || !vm->exit_instr_len ||
-                vm->exit_instr_len > 15 || !vmx_step_device(vm))
+                vm->exit_instr_len > 15 || !vmx_step_device(vm, false))
                 return BARE_VMX_SLICE_EXIT_PENDING;
             if (!vmx_sync_a20(vm) || !ept_flush())
                 return vmx_slice_failed(vm);
@@ -1147,7 +1188,11 @@ BareVmxSliceResult bare_vmx_run_slice(vm_t *vm, const PC *pc, uint32_t timer_tic
                 if (mapped)
                     break;
             }
-            if (!vmx_step_device(vm))
+            if (!vmx_step_device(vm,
+                    vm->exit_gpa >= 0xa0000 && vm->exit_gpa < 0xb0000 &&
+                    pc->vga && !vga_vbe_on(pc->vga) && vga_get_mode(pc->vga) == 2 &&
+                    !(pc->vga->gr[5] & 0x60) && !(pc->vga->sr[4] & 8) &&
+                    !(vm_read(VMCS_GUEST_INTERRUPTIBILITY) & 3)))
                 return BARE_VMX_SLICE_EXIT_PENDING;
             stepped_device = true;
             if (!vmx_sync_a20(vm) || !vmx_vga_window(vm, pc->vga) ||

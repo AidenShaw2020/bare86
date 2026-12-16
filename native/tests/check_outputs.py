@@ -23,7 +23,7 @@ src = r'''
 void __stdcall ExitProcess(unsigned);
 #define CHECK(x) do { if (!(x)) ExitProcess(__LINE__); } while (0)
 static const BareFramebuffer *menu_framebuffer;
-static int cached_w, clears;
+static int clears;
 static bool available;
 bool bare_framebuffer_valid(const BareFramebuffer *fb) { return fb && fb->span.base && fb->width; }
 bool chv_mirror_enable(void) { return available; }
@@ -31,6 +31,12 @@ void chv_mirror_disable(void) {}
 static void clear_framebuffer(const BareFramebuffer *fb) {
     CHECK(fb != menu_framebuffer); ++clears;
 }
+static bool restored_valid, dirty;
+static int phones_level;
+static struct { unsigned ui_version, headphones; } restored;
+static bool config_has_changes(void) { return dirty; }
+static void config_clear_changes(void) { dirty = false; }
+static void config_set_mix_headphones(int n) { phones_level = n; dirty = true; }
 static bool pins_available, live_audio;
 static unsigned audio_allowed = BARE_AUDIO_FLAGS;
 static int audio_pending, audio_saved, audio_count, audio_options[5];
@@ -40,8 +46,49 @@ void *memset(void *d, int c, size_t n) {
     while(n--) *p++=c;
     return d;
 }
+#include "framebuffer.h"
+enum { SURFACE_WIDTH=1024, SURFACE_HEIGHT=768, PICTURE_4_3=0 };
+typedef struct {
+    int graphic_mode, last_draw_w, last_draw_h, last_draw_x, last_draw_y;
+} VGAState;
+static int surface_width = SURFACE_WIDTH, surface_height = SURFACE_HEIGHT;
+static int g_picture, testing_pc;
+static uint32_t surface[SURFACE_WIDTH*SURFACE_HEIGHT], image[2048*1080];
+''' + section('guest.c','/* A BSP copy avoids','static void present_one(') + r'''
+static void test_scale(unsigned w, unsigned h, unsigned sw, unsigned sh, unsigned mode)
+{
+    const unsigned stride=w+8, sx=(surface_width-sw)/2, sy=(surface_height-sh)/2;
+    const unsigned dw=!mode && w*3>h*4 ? h*4/3 : w;
+    const unsigned dh=!mode && w*3<h*4 ? w*3/4 : h;
+    const unsigned ox=(w-dw)/2, oy=(h-dh)/2;
+    BareFramebuffer fb={0};
+    fb.width=w; fb.height=h; fb.format=BARE_PIXELS_BGRX;
+    fb.span.base=(uintptr_t)image; fb.stride_bytes=stride*4;
+    CHECK(stride*h<=sizeof(image)/sizeof(*image));
+    g_picture=mode;
+    voodoo_w=sw; voodoo_h=sh;
+    cached_w=0;
+    for (unsigned j=0;j<SURFACE_WIDTH*SURFACE_HEIGHT;j++) surface[j]=j+1;
+    for (unsigned j=0;j<stride*h;j++) image[j]=0x12345678;
+    present_scaled(&fb,surface,0,0,surface_width,surface_height);
+    for (unsigned pass=0;pass<2;pass++) {
+        if (pass) {
+            for (unsigned j=0;j<SURFACE_WIDTH*SURFACE_HEIGHT;j++) surface[j]=0;
+            present_scaled(&fb,surface,sx+3,sy+7,53,41);
+        }
+        for (unsigned y=0;y<h;y++) for (unsigned x=0;x<stride;x++) {
+            unsigned expected=0x12345678;
+            if (x-ox<dw && y-oy<dh) {
+                unsigned i=(x-ox)*sw/dw, j=(y-oy)*sh/dh;
+                expected=(sy+j)*surface_width+sx+i+1;
+                if (pass && i-3<53 && j-7<41) expected=0;
+            }
+            CHECK(image[y*stride+x]==expected);
+        }
+    }
+}
 ''' + section('guest.c','static BareFramebuffer other_output','static void present_surface(') + section(
-    'settings.c', 'void bare_audio_capabilities(', 'const int *bare_settings_hda_analog_options(') + r'''
+    'settings.c', 'void bare_settings_ssp_start(', 'const int *bare_settings_hda_analog_options(') + r'''
 
 
 typedef struct { uint32_t size; const uint8_t *bytes; } EdidProtocol;
@@ -83,7 +130,20 @@ static void check_sink(void) {
     CHECK(valid_sink(&sink) && edid_has_1080p60(&sink));
 }
 enum { FRAMES = 512 };
-static bool use_ssp, copy_usb;
+static bool use_ssp, copy_usb, use_lpe, simulating;
+static int level, max_push;
+static unsigned analog_level(void) { return simulating ? level : 3 * FRAMES; }
+static void clock_sink(const int16_t *samples, int frames) {
+    CHECK(frames >= 0 && frames <= 518);
+    if (frames > max_push) max_push = frames;
+    for (int j = 0; j < frames; j++) {
+        int l = samples[2*j], r = samples[2*j+1];
+        CHECK(l+r >= -1 && l+r <= 1);
+    }
+    level += frames;
+    CHECK(level < 4096);
+}
+
 static BarePcmCopy usb_copy;
 static unsigned mix_calls;
 static int16_t digital[FRAMES * 2], phones[FRAMES * 2];
@@ -92,6 +152,8 @@ static void bare_audio_render(int16_t *dst, int frames) {
     for (int i = 0; i < frames * 2; ++i) dst[i] = (int16_t)(i - 490);
 }
 static void analog_put(const int16_t *src, int frames) {
+    if (simulating) { clock_sink(src, frames); return; }
+    CHECK(frames <= FRAMES);
     for (int i = 0; i < frames * 2; ++i) phones[i] = src[i];
 }
 ''' + section('hda.c', 'static void read_usb_copy(', 'static void service_secondary(') + r'''
@@ -112,7 +174,10 @@ static void check_audio_pair(bool board) {
         const bool analog = j == 0 || j == 2 || (j == 4 && board);
         const bool screen = j == 0 || j == 1 || j == 4;
         for (int i = 0; i < FRAMES * 2; ++i) {
-            CHECK(phones[i] == (analog ? i - 490 : 0));
+            /* The clocked path carries the previous stereo sample across
+             * periods. Returning from mute must start with silence. */
+            int expected = use_lpe ? (i < 2 ? 0 : i - 492) : i - 490;
+            CHECK(phones[i] == (analog ? expected : 0));
             CHECK(digital[i] == (screen ? i - 490 : 0));
         }
     }
@@ -161,9 +226,54 @@ static void check_scanout(void) {
     CHECK(pd[2] == large + 2 * LARGE_PAGE);
 }
 #endif
+static void check_clocks(void) {
+    static int16_t pcm[2 * FRAMES];
+    for (unsigned i = 0; i < FRAMES; ++i) {
+        pcm[2*i] = i & 1 ? 32767 : -32767;
+        pcm[2*i+1] = -pcm[2*i];
+    }
+    for (int drift = -3; drift <= 3; drift++) {
+        SspClock clock = {0};
+        level = max_push = 0;
+        put_display_copy(&clock, pcm, FRAMES+1);
+        CHECK(!level && !clock.started);
+        for (int period = 0; period < 3200; period++) {
+            put_display_copy(&clock, pcm, FRAMES);
+            level -= FRAMES + drift;
+            CHECK(level > 512 && level < 2560);
+            if (!drift) CHECK(level == 1536 && clock.phase == 0);
+        }
+        CHECK(drift <= 0 || max_push > FRAMES);
+        CHECK(drift >= 0 || level > 1536);
+    }
+}
 static BarePcmCopy q;
 static int16_t input[2 * (COPY_FRAMES + 3)], out[2 * COPY_FRAMES];
 void start(void) {
+    test_scale(1280,720,640,480,0);
+    test_scale(1280,720,640,480,1);
+    test_scale(1024,600,320,200,0);
+    test_scale(800,600,1024,768,0);
+    test_scale(1366,768,641,481,0);
+    test_scale(1024,768,640,400,1);
+    cached_w=0;
+    phones_level = 16;
+    bare_settings_ssp_start();
+    CHECK(phones_level == 12 && !dirty);
+    restored_valid = true;
+    restored.ui_version = 1;
+    for (unsigned i = 0; i <= 16; ++i) {
+        phones_level = restored.headphones = i;
+        bare_settings_ssp_start();
+        CHECK(phones_level == (int)i && !dirty);
+    }
+    restored.headphones = 255;
+    dirty = true;
+    bare_settings_ssp_start();
+    CHECK(phones_level == 12 && dirty);
+    simulating = true;
+    check_clocks();
+    simulating = false;
     check_sink();
 #if UINTPTR_MAX > UINT32_MAX
     check_scanout();
@@ -198,6 +308,9 @@ void start(void) {
     CHECK(bare_settings_audio_get() == BARE_AUDIO_AUTO);
     bare_audio_capabilities(true,true,true,false);
     check_audio_pair(true);
+    use_lpe = true;
+    check_audio_pair(true);
+    use_lpe = false;
     check_audio_pair(false);
     bare_settings_audio_set(BARE_AUDIO_BOTH);
     CHECK(live_audio && audio_count == 5 && audio_pending == BARE_AUDIO_BOTH);
@@ -228,4 +341,4 @@ with tempfile.TemporaryDirectory() as temp:
         b.run('lld-link.exe', '-machine:' + machine, '-entry:start', '-nodefaultlib',
               '-subsystem:console', '-opt:ref', '-out:' + str(exe), obj, b.SDK / machine / 'kernel32.lib')
         subprocess.run([exe], check=True, timeout=5)
-        print(arch, 'PASS: EDID, output availability, mirror failure, independent framebuffer, audio routing, PCM FIFO')
+        print(arch, 'PASS: scaled rows, clipping, pitch, EDID, output availability, mirror failure, independent framebuffer, audio routing, SSP clock drift, PCM FIFO')

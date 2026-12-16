@@ -577,7 +577,9 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
     /* Cherryview exposes the SST aperture through ACPI after handoff.
      * Reserve uncached mappings only for the matching BAR layout. */
     const BarePci sst = {0x8000a800u}, lpc = {0x8000f800u};
-    bool ssp_candidate = (boot.flags & BARE_HDA_AUDIO) &&
+    /* The same uncached LPSS window is used by ACPI during table load,
+     * even if the guest has no audio device. */
+    bool ssp_candidate =
         bare_pci_read(sst, 0) == 0x22a88086u &&
         bare_pci_mmio32(sst, 0x10, 2u << 20) == 0x91000000u &&
         bare_pci_mmio32(sst, 0x18, 4096) == 0x91528000u &&

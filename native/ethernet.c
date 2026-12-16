@@ -961,6 +961,28 @@ bool bare_s3_ethernet_suspend(void)
     return true;
 }
 
+/* A configured virtual NE2000 need not have a physical link. Check
+ * PCI bus masters even when attachment failed. A USB NIC stops with
+ * xHCI and must be checked again after the host controller stops. */
+bool bare_s5_ethernet_suspend(bool *usb_network)
+{
+    *usb_network = false;
+    if (resume_nic.ops)
+        return bare_s3_ethernet_suspend();
+    if (ne2000_host_attached()) {
+        if (!bare_s3_ethernet_ready())
+            return false;
+        *usb_network = true;
+        return true;
+    }
+    unsigned cursor = 0;
+    BarePci nic;
+    while (bare_pci_next(0x0200, &cursor, &nic))
+        if (bare_pci_read(nic, 4) & PCI_COMMAND_MASTER)
+            return false;
+    return true;
+}
+
 void bare_s3_ethernet_resume(void)
 {
     if (!resume_nic.suspended)

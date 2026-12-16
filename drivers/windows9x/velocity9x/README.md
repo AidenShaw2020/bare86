@@ -1,8 +1,8 @@
-# Velocity9x for the wyseDOS WGPU channel
+# Velocity9x for Bare86
 
-This is a modified **Velocity9x 0.44.0** build, `wysedos-g5k`, for Windows 98
-on wyseDOS. It adds an Intel Gen8 backend through the monitor's virtual WGPU
-render channel. The display remains the emulated VGA/VBE adapter.
+The Windows 98 driver applies the Bare86 patch to the **Velocity9x 0.44.0**
+wyseDOS fork, wysedos-g5k. It uses the virtual WGPU render channel.
+The display remains the emulated VGA/VBE adapter.
 
 - Upstream: <https://github.com/michaeldale/velocity9x>
 - Base commit: `d70d0424828806882019e2c89d2366934c21ff28`
@@ -63,12 +63,23 @@ before it writes and publishes the completion fence. Overlapping spans,
 other pixel formats, and rejected commands use the existing CPU fallback.
 The WGPU rectangle path runs on the host CPU and also works when triangle
 draws use a GPU backend.
+For a list of transformed vertices wholly inside the viewport, the HAL
+applies the pixel-centre adjustment directly in the existing staging
+buffer. A clipped or culled triangle sends the entire list through the
+original builder before any geometry is submitted.
+
 A runtime with the WGPU texture batch capability receives up to eight
 textured triangles per synchronous submission, in original draw order.
 The large-batch capability raises the limit to 24. The HAL keeps pairs on the stack
-and allocates longer lists from the process heap. Allocation failure falls
-back to individual draws. With WGPU_FEATURE_FLAT_BATCH, untextured
+and reserves a bounded shared buffer for longer lists. A reentrant caller
+can use the process heap while the buffer is busy. Allocation failure falls
+back to individual draws. Ordinary affine lists convert vertices directly
+into packets. Mixed addressing retains the per-triangle conversion.
+Both paths use the same coordinate conversion and wrap origin. With WGPU_FEATURE_FLAT_BATCH, untextured
 triangles can also share a submission. Their texture fields must be zero.
+With WGPU_FEATURE_RESIDENT_FLAT_BATCH, the HAL can also keep untextured
+lists in the same offscreen RGB565 window as textured draws. It drains
+the window before retrying an unsupported list through ordinary submission.
 A rejected list is replayed through the existing single-triangle path.
 A runtime without the base batch capability receives single draws.
 
@@ -80,6 +91,16 @@ textures. Draws with supported state submit the comparison and its 8-bit
 reference to WGPU. ARGB1555 and ARGB4444 can supply filtered texel alpha
 under MODULATEALPHA. The existing guest rasterizer handles alpha-test
 draws when the host device cannot accept the command.
+
+## Windows Glide
+
+The HAL can submit single-texture Glide triangles with perspective
+correction through WGPU. On a host advertising
+WGPU_FEATURE_RESIDENT_FOG, resident texture batches can carry fog RGB and
+per-vertex visibility. The Intel Gen8 shader blends the sampled, modulated
+RGB with fog before framebuffer blending. Alpha is unchanged. The HAL
+retains the CPU rasterizer for unsupported states and rejected packets.
+This extension does not change the NT driver or the DOS Voodoo2 interface.
 
 ## Direct3D texture addressing
 
@@ -106,6 +127,10 @@ that the target does not overlap visible or retiring scanout, and that no CPU
 lock is outstanding. It synchronizes the window before flip, lock, blit, CPU
 fallback, clear, render-target changes, and GDI or exclusive-mode handoffs.
 
+With `WGPU_FEATURE_STABLE_SAMPLERS` the HAL selects immutable texture
+sources for the lifetime of this window. A disjoint fill invalidates all
+previous texture matches. Older backends receive the original BEGIN.
+
 If supported by the backend, opaque and Gouraud-shaded RGB565 triangles
 with optional diffuse alpha can join textured draws in the same resident window.
 All pixels become visible when the HAL synchronizes the window.
@@ -115,6 +140,13 @@ use the synchronous path. A rejected resident draw can be retried after
 synchronization. If synchronization fails, the HAL disables resident transport
 for that session and the affected operation reports an error.
 
+With `WGPU_FEATURE_RESIDENT_Z16`, a 16-bit depth-tested triangle can use
+the batch path even when it is the only triangle in the draw. The host
+validates each list before submission and retains the private tiled depth
+surface alongside the color target. A change of depth layout requires a
+drain. A linear depth clear during active depth rendering must also wait
+for the previous draws.
+
 ## Completed presentations
 
 The Bare86 WGPU driver publishes a 32-bit completed primary-flip counter at
@@ -122,7 +154,9 @@ aperture byte offset `0x095c`. Read it together with the following DWORD
 at `0x0960` and require the `VFC1` signature (`0x31434656`). The counter
 advances once when the scanout confirms a pending flip or when the driver
 knows that the programmed start address takes effect immediately. Timeouts
-and loss of scanout leave the counter unchanged.
+and loss of scanout leave the counter unchanged. A completed flip can
+be superseded before the display worker copies the page. To measure
+visible changes, check the video output over the same time interval.
 
 Take two snapshots during the same driver session and divide the unsigned
 32-bit counter delta by the elapsed host monotonic seconds. A QEMU test can
