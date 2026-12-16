@@ -1,42 +1,66 @@
 <p align="center">
-  <img src="native/assets/bare86-splash.png" alt="Bare86" width="520">
+  <img src="native/assets/bare86-splash.png" alt="Bare86" width="300">
 </p>
 
 <p align="center">
-  <b>DOS, Windows 9x, Windows 2000 and Windows XP on BIOS and UEFI PCs</b>
+  <b>Boot DOS, Windows 9x, Windows 2000 or XP on an x86 PC without a host OS.</b><br>
+  Bare86 starts from BIOS or UEFI and gives your guest a virtual PC with VGA, Sound Blaster 16 and more.
 </p>
 
 <p align="center">
-  <a href="#help-test-bare86"><img src="docs/assets/badge-project.svg" alt="project experimental"></a>
-  <a href="https://github.com/AidenShaw2020/bare86/releases"><img src="docs/assets/badge-status.svg" alt="status active development"></a>
-  <a href="LICENSE"><img src="docs/assets/badge-license.svg" alt="license GPL-3.0"></a>
-  <a href="native/README.md#installation-from-bios-or-uefi"><img src="docs/assets/badge-firmware.svg" alt="firmware BIOS + UEFI"></a>
+  <a href="#help-test-bare86"><img src="docs/assets/badge-project.svg" alt="Experimental project"></a>
+  <a href="https://github.com/AidenShaw2020/bare86/releases/tag/v0.1.0-alpha.2"><img src="docs/assets/badge-status.svg" alt="Active development"></a>
+  <a href="LICENSE"><img src="docs/assets/badge-license.svg" alt="GPL-3.0"></a>
+  <a href="https://github.com/AidenShaw2020/bare86/actions/workflows/firmware.yml"><img src="https://github.com/AidenShaw2020/bare86/actions/workflows/firmware.yml/badge.svg?branch=main" alt="Firmware build and tests"></a>
 </p>
+
+<p align="center">
+  <a href="https://youtu.be/eN-OpiPS9L8"><b>Watch the 90-second demo</b></a> &nbsp; · &nbsp;
+  <a href="#quick-start"><b>Try it from USB</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/AidenShaw2020/bare86/releases/tag/v0.1.0-alpha.2"><b>Download alpha.2</b></a>
+</p>
+
+| [Prince of Persia](https://youtu.be/eN-OpiPS9L8?t=11) | [Tomb Raider](https://youtu.be/eN-OpiPS9L8?t=44) | [Need for Speed III](https://youtu.be/eN-OpiPS9L8?t=62) |
+|:---:|:---:|:---:|
+| [![Prince of Persia on the ASUS Eee PC](docs/tested-devices/asus-eee-pc-1005ha/video/05-prince-of-persia.jpg)](https://youtu.be/eN-OpiPS9L8?t=11) | [![Tomb Raider in DOS Glide](docs/tested-devices/dell-wyse-3040/video/05-tombraider-dos-glide.jpg)](https://youtu.be/eN-OpiPS9L8?t=44) | [![Corvette on Hometown in Windows 2000](docs/tested-devices/dell-wyse-3040/video/07-nfs3-windows2000-dx5.jpg)](https://youtu.be/eN-OpiPS9L8?t=62) |
+| ASUS Eee PC · DOS | Dell Wyse · DOS Glide | Dell Wyse · Windows 2000 |
+
+On the [Dell Wyse 3040](docs/tested-devices/dell-wyse-3040/), Need for Speed III
+ran at **25.93 visible FPS** in Windows 2000 with Direct3D 5. On the
+[ASUS Eee PC 1005HA](docs/tested-devices/asus-eee-pc-1005ha/), Prince of Persia
+ran in DOS, but Doom reached only **1.91 FPS** in a sound-off timedemo.
+[See all recordings and test conditions](docs/tested-devices/).
+
+## Quick start
+
+**Test your PC without installing Bare86.** This is an
+experimental preview. Back up your data and use a spare USB drive of at least 2 GB.
+
+1. [Download the alpha.2 installer ZIP](https://github.com/AidenShaw2020/bare86/releases/download/v0.1.0-alpha.2/bare86-installer-universal.img.zip)
+   (356 MB). [Check its SHA-256](https://github.com/AidenShaw2020/bare86/releases/download/v0.1.0-alpha.2/bare86-installer-universal.img.zip.sha256)
+   and extract `bare86-installer-universal.img` (1.31 GB).
+2. Write the IMG to the USB drive with a raw image writer such as Rufus.
+   **This erases the selected drive.** Check its model and capacity before writing.
+3. Select the USB drive in your PC's boot menu. Choose **Hardware test** in
+   Bare86. Stay out of the installation and formatting menus during the test.
+
+To run your own DOS or Windows media, start the [Live USB image](#boot-media)
+and press **Win+F12** for Disk Manager. **Win+F11** opens Settings.
+No guest OS or games are included. See [installation and updates](native/README.md#installation-from-bios-or-uefi)
+when you are ready to use a dedicated disk.
 
 ## Help test Bare86
 
-**Bare86 is experimental and under active development.** We welcome reports
-from machines that work, as well as bug reports. Back up your data before
-testing and use a spare USB drive.
+We welcome successful tests as well as bug reports. In the installer, open
+[Debug](native/README.md#debug) and select **Computer Info** or **Run all**.
+Choose **Export all** to save results in `LOGS` on the USB drive.
+Remove personal identifiers before sharing any excerpts.
 
-1. Boot the [universal installer](https://github.com/AidenShaw2020/bare86/releases)
-   and choose [Hardware test](native/README.md#hardware-test). You can test
-   the machine without installing Bare86.
-2. Open [Debug](native/README.md#debug) and choose **Computer Info** or
-   **Run all**. Use **Export all** to save the results in `LOGS` on the USB drive.
-3. [Report your results or a bug](https://github.com/AidenShaw2020/bare86/issues/new).
-   Include the build, PC model, BIOS or UEFI version, test steps and what
-   happened. Remove private identifiers before sharing any log excerpts.
+[Report hardware compatibility](https://github.com/AidenShaw2020/bare86/issues/new?template=hardware.yml)
+or [open a bug report](https://github.com/AidenShaw2020/bare86/issues/new).
+See the [hardware testing guide](docs/hardware-testing.md) for what to check.
 
-See the [hardware testing guide](docs/hardware-testing.md) and
-[tested devices](docs/tested-devices/) for examples.
-
----
-
-**Bare86** boots directly on an x86 PC and presents a virtual PC to the guest
-operating system. The BIOS and UEFI loaders share the same CPU and device
-models. Bare86 takes over the host hardware at startup, so the guest can use
-familiar devices such as VGA, ATA and a Sound Blaster 16.
+## How it works
 
 Bare86 grew out of [wyseDOS](https://github.com/AidenShaw2020/wysedos).
 The original project targets the Dell Wyse 3040. Bare86 adds native host
@@ -53,29 +77,10 @@ drivers and boot paths for a wider range of IA-32 and x86-64 machines.
 Bare86 starts from the PC firmware. Inside the virtual PC, SeaBIOS boots
 the guest OS from a virtual disk or removable media.
 
-```mermaid
-flowchart TD
-    FW["BIOS or UEFI"] --> Host["Bare86 runtime"]
-    Host --> VM["Virtual PC"]
-    VM --> Boot["SeaBIOS"]
-    Boot --> Guest["DOS / Windows 9x / Windows 2000 or XP"]
-    Guest --> CPU["x86 execution"]
-    Guest --> Video["VGA / VESA / Voodoo2 / WGPU"]
-    Guest --> IO["Disk, audio, input and network devices"]
-    CPU --> HW["Intel VMX / AMD SVM"]
-    CPU --> SW["Software CPU"]
-    Video --> Render["GPU or software rendering"]
-    Render --> Drivers["Native host drivers"]
-    IO --> Drivers
-    HW --> Machine["Physical PC"]
-    SW --> Machine
-    Drivers --> Machine
-    OSD["Settings and Disk Manager"] -.-> VM
-```
+[![BIOS or UEFI starts Bare86. SeaBIOS boots the guest. Bare86 maps virtual devices and CPU execution to the physical PC.](docs/assets/architecture.svg)](docs/assets/architecture.svg)
 
 Bare86 selects the CPU backend at startup. Graphics acceleration depends
-on the guest driver, the operation and the host GPU. The on-screen menus
-let you change device settings and swap media while the guest is running.
+on the guest driver, the operation and the host GPU.
 
 ## Documentation
 
@@ -90,8 +95,10 @@ let you change device settings and swap media while the guest is running.
 
 ## Building from source
 
-Use Git Bash on Windows with Git, Python 3.11 or later and LLVM. The build
-checks the pinned uACPI revision before compiling both firmware targets.
+Use Git Bash on Windows with Git, Python 3.11 or later and LLVM. [GitHub Actions](https://github.com/AidenShaw2020/bare86/actions/workflows/firmware.yml)
+builds BIOS and UEFI for IA-32 and x64 and runs two hosted video tests.
+It does not package or publish releases. The build checks the pinned revisions
+of uACPI, lwIP and NTFS-3G.
 
 ```sh
 git clone --branch 7.0.0 --depth 1 https://github.com/uACPI/uACPI.git work/uacpi-7.0.0
@@ -108,6 +115,8 @@ python native/tests/check.py vbe uefi x64 work/test-vbe
 ```
 
 ## Boot media
+
+Extract compressed downloads before writing them. The table names the images inside the archives. See [release packaging](docs/releasing.md) for the upload format.
 
 | Image | Purpose |
 |---|---|
@@ -136,9 +145,11 @@ The [unified GPU implementation](native/gpu_universal/) covers Intel, AMD and
 NVIDIA devices. Host tests exercise command generation and shader behavior
 across 35 GPU architectures. QEMU covers boot, installation and guest operation.
 
-**Physical hardware validation is pending.** Start with the
-[hardware checklist](docs/hardware-testing.md). Results from a Dell Wyse 3040
-running wyseDOS apply to that project and machine.
+Two [physical PCs](docs/tested-devices/) have run Bare86 via PXE. The ASUS
+tested BIOS, IA-32 and software CPU emulation. The Dell tested UEFI, x64,
+Intel VT-x and Intel Gen8 graphics. These runs used test builds. They do
+not validate every GPU, every guest OS or a physical installation from the
+exact alpha.2 USB image. The release images were tested in QEMU.
 
 ## Repository layout
 
