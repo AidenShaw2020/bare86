@@ -55,7 +55,7 @@ static struct {
     uint32_t resets, guest_submits, ring_waits;
     uint32_t watch_done;              /* hang watch of queued work (gpu3d_poll) */
     uint64_t watch_since;
-    uint32_t kernel_gouraud, kernel_textured, kernel_projective, kernel_fog; /* offsets from the kernel page */
+    uint32_t kernel_gouraud, kernel_textured, kernel_projective, kernel_fog, kernel_flat_fog; /* offsets from the kernel page */
 } g;
 
 /* The ring is shared: the guest's render channel submits from the main core,
@@ -334,6 +334,10 @@ static void build_kernels(void)
     memcpy(fogged, textured, sizeof textured - sizeof(Gen8Inst));
     memcpy(fogged + sizeof textured / sizeof(Gen8Inst) - 1, fog, sizeof fog);
     g.kernel_fog = emit_kernel(&at, fogged, sizeof fogged / sizeof(Gen8Inst));
+    /* Gouraud RGB goes through the same fog equation without a sampler. */
+    memcpy(fogged, gouraud, sizeof gouraud - sizeof(Gen8Inst));
+    memcpy(fogged + sizeof gouraud / sizeof(Gen8Inst) - 1, fog, sizeof fog);
+    g.kernel_flat_fog = emit_kernel(&at, fogged, (sizeof gouraud + sizeof fog) / sizeof(Gen8Inst) - 1);
     gpu3d_flush_cpu((const void *)g.kernels, 4096);
 }
 
@@ -541,7 +545,7 @@ static bool build(const G3dTarget *t, const G3dVertex *v, unsigned count, uint32
     const bool textured = t->texture != 0;
     const bool depth = t->depth != 0;
     const bool projective = textured && t->projective_texture;
-    const bool fog = projective && t->vertex_fog;
+    const bool fog = t->vertex_fog;
     const unsigned vertex_bytes = (depth ? DEPTH_VERTEX_BYTES : VERTEX_BYTES) +
                                   (projective ? 4u : 0u) + (fog ? 16u : 0u);
     const unsigned color_offset = depth ? 12 : 8;
@@ -695,7 +699,8 @@ static bool build(const G3dTarget *t, const G3dVertex *v, unsigned count, uint32
     out(&c, GEN8_3DSTATE_PS_PERSPECTIVE_PIXEL_BARYCENTRIC | GEN7_WM_STATISTICS_ENABLE);
     out(&c, GEN6_3DSTATE_CONSTANT_PS | (11 - 2)); zeros(&c, 10);
     out(&c, GEN7_3DSTATE_PS | (12 - 2));
-    const uint32_t kernel = fog ? g.kernel_fog : projective ? g.kernel_projective : textured ? g.kernel_textured : g.kernel_gouraud;
+    const uint32_t kernel = fog ? (textured ? g.kernel_fog : g.kernel_flat_fog) :
+                            projective ? g.kernel_projective : textured ? g.kernel_textured : g.kernel_gouraud;
     out(&c, kernel); out(&c, 0);
     out(&c, (textured ? 1u : 0u) << GEN6_3DSTATE_WM_SAMPLER_COUNT_SHIFT |
             2u << GEN6_3DSTATE_WM_BINDING_TABLE_ENTRY_COUNT_SHIFT);

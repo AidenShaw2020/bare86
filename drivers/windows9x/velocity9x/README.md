@@ -94,6 +94,12 @@ draws when the host device cannot accept the command.
 
 ## Windows Glide
 
+The CD rebuilds GLIDE3X.DLL with the page count requested by the game.
+Double-buffered loading screens can update only the progress bar after
+drawing the background on both pages. An extra page breaks this rotation.
+Glide 2 remains the original packaged library. For a local Glide 3 DLL,
+see the replacement instructions in [INSTALL.TXT](INSTALL.TXT).
+
 The HAL can submit single-texture Glide triangles with perspective
 correction through WGPU. On a host advertising
 WGPU_FEATURE_RESIDENT_FOG, resident texture batches can carry fog RGB and

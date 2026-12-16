@@ -90,14 +90,19 @@ and crops the rows below it.
 [Watch the 18-second Glide 3 race clip](video/08-nfs3-windows98-glide3.mp4)
 
 Windows 98 loaded the Glide 3 renderer for the Corvette on Hometown at
-640 x 480 with the mirror on. The driver counted 400 page flips over
-30.001 seconds (**13.33 FPS**). The earlier wyseDOS run measured
+640 x 480 with the mirror on. The driver counted 688 page flips over
+30.002 seconds (**22.93 FPS**). The earlier wyseDOS run measured
 **16.09 FPS** over 20.143 seconds. These runs differ in duration and traffic.
 
-The HDMI recording showed 399 scene changes in 30 seconds
-(**13.30 visible FPS**) and 398 changes on the race clock.
+The HDMI recording showed 654 scene changes in 30 seconds
+(**21.80 visible FPS**) and 654 changes on the race clock.
 The video plays at original speed with digital audio. Only the first row
 of the leaderboard is visible. The Windows 2000 test used Direct3D 5 only.
+
+The updated Glide wrapper respects the requested number of color buffers.
+If the game has its own `DRIVERS\GLIDE3X\GLIDE3X.DLL`, back it up and replace
+it with the copy from the [driver CD](../../../drivers/windows9x/velocity9x/INSTALL.TXT).
+Leave `VOODOO2A.DLL` in place.
 
 ## Windows 2000
 

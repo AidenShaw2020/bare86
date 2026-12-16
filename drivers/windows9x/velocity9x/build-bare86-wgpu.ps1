@@ -28,6 +28,7 @@ try {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../../../pc/$header") -Destination "include/$header"
     }
     & './scripts/build-ddraw-hal-dll.ps1' -BuildId $BuildId
+    & './scripts/build-glide3.ps1' -BuildId $BuildId
 } finally {
     Pop-Location
 }

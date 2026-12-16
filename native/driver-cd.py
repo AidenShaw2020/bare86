@@ -95,7 +95,7 @@ Extract this ZIP. Copy the CD's original SRC.ZIP alongside
 build-bare86-wgpu.ps1 and name the copy velocity9x-wysedos-g5k-src.zip.
 Set WATCOM to the Open Watcom v2 installation. Run the recipe from
 PowerShell with -WorkDir pointing to a fresh directory and
--BuildId bare86-wgpu. This rebuilds V9XHAL.DLL.
+-BuildId bare86-wgpu. This rebuilds V9XHAL.DLL and GLIDE3X.DLL.
 The Velocity9x sources and license are in SRC.ZIP.
 ''')
     supplement = io.BytesIO()
@@ -113,10 +113,11 @@ The Velocity9x sources and license are in SRC.ZIP.
     files[('BARE86.TXT',)] = text((VELOCITY / 'INSTALL.TXT').read_text(encoding='ascii'))
     del files[('WYSE.TXT',)]
     files[('V9XHAL.DLL',)] = hal
+    files[('GLIDE3X.DLL',)] = (output / 'velocity9x' / 'build' / 'glide3' / 'glide3x.dll').read_bytes()
     files[('HALSRC.ZIP',)] = supplement.getvalue()
     for name in ('MANIFEST.TXT', 'SOURCE.TXT'):
         files[(name,)] += text(
-            '\nBare86 replaces V9XHAL.DLL with the WGPU build. '
+            '\nBare86 replaces V9XHAL.DLL and GLIDE3X.DLL with the WGPU builds. '
             'See HALSRC.ZIP and SRC.ZIP for corresponding source.\n')
     del files[('SHA256.TXT',)]
     files[('SHA256.TXT',)] = checksum_list(files)

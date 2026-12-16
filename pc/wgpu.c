@@ -375,7 +375,7 @@ static int submit_triangle_batch(WgpuState *s, uint32_t at, uint32_t bytes, uint
     /* Validate before the first draw so the guest can retry rejected lists. */
     for (unsigned i = 0; i < count; ++i) {
         if (packets[i].texture.flags & WGPU_TEXTURE_FOG) {
-            if (flat || !resident || !s->be.resident_fog)
+            if (!resident || !s->be.resident_fog)
                 return WGPU_SUBMIT_BAD_DESCRIPTOR;
             /* Validate the original format on a private copy. No address,
              * dimension, pitch or lower q bit is consumed by fog. */
@@ -383,7 +383,8 @@ static int submit_triangle_batch(WgpuState *s, uint32_t at, uint32_t bytes, uint
             base.texture.flags &= ~WGPU_TEXTURE_FOG;
             for (unsigned k = 0; k < 3; ++k)
                 base.texture.vertices[k].q &= UINT16_MAX;
-            if (!triangle_valid(s, &base, true))
+            if (!triangle_valid(s, &base, !flat) ||
+                (flat && memcmp(&base.texture, &(WgpuTriangleTexture){0}, sizeof(base.texture))))
                 return WGPU_SUBMIT_BAD_DESCRIPTOR;
             continue;
         }
@@ -393,6 +394,11 @@ static int submit_triangle_batch(WgpuState *s, uint32_t at, uint32_t bytes, uint
     }
     if (resident && s->parked_valid) {
         for (unsigned i = 0; i < count; ++i) {
+            if (flat) {
+                if (packets[i].triangle.flags & WGPU_TRIANGLE_DEPTH_TEST)
+                    return WGPU_SUBMIT_BAD_DESCRIPTOR;
+                continue;
+            }
             const WgpuTriangleTexture *texture = &packets[i].texture;
             const uint64_t end = texture->offset + (uint64_t)(texture->height - 1) * texture->pitch +
                                  texture->width * texture->pixel_bytes;
@@ -587,7 +593,8 @@ uint32_t wgpu_reg_read(WgpuState *s, uint32_t reg)
                                    (s->be.flat_batch && s->be.texture_batch && s->be.triangle &&
                                     s->be.texture_triangle ? WGPU_FEATURE_FLAT_BATCH : 0) |
                                    (resident_supported(s) ? WGPU_FEATURE_RESIDENT_COLOR |
-                                   (s->be.resident_fog ? WGPU_FEATURE_RESIDENT_FOG : 0) |
+                                   (s->be.resident_fog ? WGPU_FEATURE_RESIDENT_FOG |
+                                   (s->be.flat_batch && s->be.resident_flat ? WGPU_FEATURE_RESIDENT_FLAT_FOG : 0) : 0) |
                                    (s->be.resident_flat ? WGPU_FEATURE_RESIDENT_FLAT : 0) |
                                    (staged_color_supported(s) && s->be.stage_stable_samplers ?
                                     WGPU_FEATURE_STABLE_SAMPLERS : 0) |

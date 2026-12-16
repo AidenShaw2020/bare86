@@ -980,12 +980,6 @@ static void make_vertices(const WgpuTriangleCommand *command, const WgpuTriangle
             out.b = unorm8[rgb & 255u];
         }
         if (texture) {
-            if (texture->flags & WGPU_TEXTURE_FOG) {
-                out.fog_rgba = (texture->vertices[0].q >> 24) |
-                               ((texture->vertices[1].q >> 16) & 0xff00u) |
-                               ((texture->vertices[2].q >> 8) & 0xff0000u) |
-                               ((texture->vertices[i].q << 8) & 0xff000000u);
-            }
             out.s = (float)(int32_t)texture->vertices[i].u / WGPU_TEXTURE_ONE;
             out.t = (float)(int32_t)texture->vertices[i].v / WGPU_TEXTURE_ONE;
             if (projective) {
@@ -1182,6 +1176,13 @@ static void group_vertices(const WgpuTriangleCommand *command, const WgpuTriangl
         const WgpuTriangleTexture *t = i && texture ? &list[i].texture : texture;
         G3dVertex *v = vertices + i * 3;
         make_vertices(c, t, left, top, 0, 0, gpu_depth, composite, projective, v);
+        if (list && (list[i].texture.flags & WGPU_TEXTURE_FOG)) {
+            const WgpuTextureVertex *fv = list[i].texture.vertices;
+            const uint32_t rgb = (fv[0].q >> 24) | ((fv[1].q >> 16) & 0xff00u) |
+                                 ((fv[2].q >> 8) & 0xff0000u);
+            for (unsigned j = 0; j < 3; ++j)
+                v[j].fog_rgba = rgb | ((fv[j].q << 8) & 0xff000000u);
+        }
         if (direct && (additive || (c->flags & (WGPU_TRIANGLE_BLEND_DIFFUSE_ALPHA | WGPU_TRIANGLE_ALPHA_TEST)))) {
             const uint32_t colors[] = {c->color, c->color1, c->color2};
             for (unsigned j = 0; j < 3; ++j)
@@ -1313,7 +1314,7 @@ static bool draw_group(uint8_t *lfb, const WgpuTriangleCommand *command,
     G3dTarget state = {.color = stage->gpu, .pitch = pitch, .width = width, .height = height,
                        .color_bgra8888 = composite || pixel_bytes == 4, .source_over = direct && blend, .additive = direct && additive,
                        .projective_texture = projective,
-                       .vertex_fog = texture && (texture->flags & WGPU_TEXTURE_FOG)};
+                       .vertex_fog = pinned && list && (list[0].texture.flags & WGPU_TEXTURE_FOG)};
     if (direct && test) {
         state.alpha_test = true;
         state.alpha_ref = (uint8_t)(command->flags >> WGPU_TRIANGLE_ALPHA_REF_SHIFT);
@@ -1441,10 +1442,10 @@ bool bare_gen8_window_draw(void *opaque, const WgpuTextureTriangleCommand *list,
             c->width != w->width || c->height != w->height || c->flags != list[0].triangle.flags ||
             c->depth_offset != list[0].triangle.depth_offset || c->depth_pitch != list[0].triangle.depth_pitch ||
             !window_candidate(c, textured ? t : NULL) ||
-            t->pixel_bytes != first->pixel_bytes)
+            t->pixel_bytes != first->pixel_bytes || t->flags != first->flags)
             return false;
         if (textured && (t->offset != first->offset || t->pitch != first->pitch ||
-            t->width != first->width || t->height != first->height || t->flags != first->flags ||
+            t->width != first->width || t->height != first->height ||
             ((t->flags & WGPU_TEXTURE_FOG) || t->vertices[0].q != t->vertices[1].q || t->vertices[0].q != t->vertices[2].q) != projective ||
             texture_overlaps_destination(c, t)))
             return false;

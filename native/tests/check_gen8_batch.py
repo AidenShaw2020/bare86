@@ -151,10 +151,10 @@ bool gpu3d_draw(const G3dTarget *t, const G3dVertex *v, unsigned count) {
         CHECK(!t->depth && t->alpha_test && t->alpha_ref==10 && v[0].x==4);
         CHECK((t->texture && count==6) || (!t->texture && (count==3 || count==6)));
         if (t->vertex_fog) {
-            CHECK(t->projective_texture && count==6);
+            CHECK(!!t->projective_texture==!!t->texture && count==6);
             CHECK(v[0].fog_rgba==0xff563412u && v[1].fog_rgba==0x80563412u);
             CHECK(v[2].fog_rgba==0x00563412u && v[3].fog_rgba==v[0].fog_rgba);
-            CHECK(v[0].q==0.5f && v[1].q==0.25f && v[0].s==0.125f);
+            if(t->texture) CHECK(v[0].q==0.5f && v[1].q==0.25f && v[0].s==0.125f);
         } else if (t->projective_texture) {
             CHECK(count==6 && v[0].q==2.0f && v[1].q==1.0f && v[3].q==2.0f);
             CHECK(v[0].s==0.5f && v[3].t==1.0f);
@@ -525,6 +525,18 @@ void start(void) {
     }
     CHECK(bare_gen8_window_draw(lfb,persp,2) && produced!=consumed);
     CHECK(bare_gen8_window_end(lfb) && window_draws==initial+2);
+    CHECK(bare_gen8_window_stable(lfb,&win));
+    for(unsigned i=0;i<2;++i){
+        persp[i].texture=(WgpuTriangleTexture){.flags=WGPU_TEXTURE_FOG};
+        persp[i].texture.vertices[0].q=0x12ff0000u;
+        persp[i].texture.vertices[1].q=0x34800000u;
+        persp[i].texture.vertices[2].q=0x56000000u;
+    }
+    persp[1].texture.flags=0;
+    CHECK(!bare_gen8_window_draw(lfb,persp,2));
+    persp[1].texture.flags=WGPU_TEXTURE_FOG;
+    CHECK(bare_gen8_window_draw(lfb,persp,2) && produced!=consumed);
+    CHECK(bare_gen8_window_end(lfb) && window_draws==initial+3);
     /* Retain color and Z16 across batches. Check the original guest pitch,
      * a read-only draw, a conflicting texture, and an aborted publication. */
     depth_stage[0]=(Gen8Scratch){test_z,7,false};

@@ -18,6 +18,11 @@ through the same render channel. A game's local DLL takes precedence over
 SYSTEM: back up that DLL and copy this build alongside the game if needed.
 Do not replace unrelated real 3dfx drivers on another machine.
 
+For Need for Speed III, check DRIVERS\GLIDE3X under the game directory.
+If it has GLIDE3X.DLL, back up that file before copying the CD version
+there. Updating SYSTEM alone leaves the local copy active. Keep the
+game renderer VOODOO2A.DLL unchanged.
+
 Windows Glide and DOS Voodoo2 are separate rendering paths.
 
 Licensing and source

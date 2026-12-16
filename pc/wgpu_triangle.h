@@ -40,6 +40,9 @@
  * carry constant fog R, G, B in vertices 0, 1, 2 respectively. */
 #define WGPU_FEATURE_RESIDENT_FOG 134217728u
 #define WGPU_TEXTURE_FOG 2048u
+/* Flat batches use the same upper words, with zero q and all other
+ * texture fields zero. No sampler or guest texture address is used. */
+#define WGPU_FEATURE_RESIDENT_FLAT_FOG 268435456u
 #define WGPU_FLAG_BEGIN_STABLE_SAMPLERS 32768u
 #define WGPU_FLAG_RESIDENT_DRAW 64u
 #define WGPU_FLAG_RESIDENT_END 128u
