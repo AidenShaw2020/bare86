@@ -15,15 +15,15 @@
 </p>
 
 <p align="center">
-  <a href="docs/media/Fenix86-trailer.mp4"><b>Watch the 90-second demo</b></a> &nbsp; Â· &nbsp;
-  <a href="#quick-start"><b>Try it from USB</b></a> &nbsp; Â· &nbsp;
+  <a href="docs/media/Fenix86-trailer.mp4"><b>Watch the 90-second demo</b></a> &nbsp; &middot; &nbsp;
+  <a href="#quick-start"><b>Try it from USB</b></a> &nbsp; &middot; &nbsp;
   <a href="https://github.com/AidenShaw2020/fenix86/releases/tag/v0.1.0-alpha.3"><b>Download alpha.3</b></a>
 </p>
 
 | Prince of Persia | Tomb Raider | Need for Speed III |
 |:---:|:---:|:---:|
 | https://github.com/user-attachments/assets/0d476338-08e1-40bc-9cd3-2d589398db36 | https://github.com/user-attachments/assets/6d9767f0-66fe-48a4-83b0-327d89d82c9c | https://github.com/user-attachments/assets/223a99a7-9e4b-4190-a99c-d836dd007ba7 |
-| [ASUS Eee PC Â· DOS Â· 12 s](docs/tested-devices/asus-eee-pc-1005ha/video/05-prince-of-persia.mp4) | [Dell Wyse Â· DOS Glide Â· 11 s](docs/tested-devices/dell-wyse-3040/video/05-tombraider-dos-glide.mp4) | [Dell Wyse Â· Windows 2000 Â· 24 s](docs/tested-devices/dell-wyse-3040/video/07-nfs3-windows2000-dx5.mp4) |
+| [ASUS Eee PC · DOS · 12 s](docs/tested-devices/asus-eee-pc-1005ha/video/05-prince-of-persia.mp4) | [Dell Wyse · DOS Glide · 11 s](docs/tested-devices/dell-wyse-3040/video/05-tombraider-dos-glide.mp4) | [Dell Wyse · Windows 2000 · 24 s](docs/tested-devices/dell-wyse-3040/video/07-nfs3-windows2000-dx5.mp4) |
 
 On the [Dell Wyse 3040](docs/tested-devices/dell-wyse-3040/), Need for Speed III
 ran at **25.93 visible FPS** in Windows 2000 with Direct3D 5. On the
@@ -177,36 +177,36 @@ optional local FTP service, access controls and build prerequisites.
 See the [Realtek firmware notice](native/firmware/REALTEK-NOTICE) and
 [firmware licence](native/firmware/LICENCE.rtlwifi_firmware.txt).
 
-- **[tiny386](https://github.com/hchunhui/tiny386)** by `./main.c` (`hchunhui`) â€”
+- **[tiny386](https://github.com/hchunhui/tiny386)** by `./main.c` (`hchunhui`) —
   the 386/486 core and PC peripheral models on which [X86Pi](https://github.com/AidenShaw2020/x86pi) and **wyseDOS** are built.
-- **[Nuked OPL3](https://github.com/nukeykt/Nuked-OPL3)** by Alexey Khokholov (`Nuke.YKT`) â€” cycle-accurate Yamaha YMF262 (OPL3) emulator.
-- **[TinySoundFont](https://github.com/schellingb/TinySoundFont)** by Bernhard Schelling â€” SoundFont2 synthesiser.
-- **[FatFs](http://elm-chan.org/fsw/ff/)** by ChaN â€” FAT/exFAT filesystem module.
+- **[Nuked OPL3](https://github.com/nukeykt/Nuked-OPL3)** by Alexey Khokholov (`Nuke.YKT`) — cycle-accurate Yamaha YMF262 (OPL3) emulator.
+- **[TinySoundFont](https://github.com/schellingb/TinySoundFont)** by Bernhard Schelling — SoundFont2 synthesiser.
+- **[FatFs](http://elm-chan.org/fsw/ff/)** by ChaN — FAT/exFAT filesystem module.
 - **[SeaBIOS / SeaVGABIOS](https://www.seabios.org/)** by Kevin O'Connor,
-  Julian Pidancet, the LGPL VGABios developers Team and other contributors â€”
+  Julian Pidancet, the LGPL VGABios developers Team and other contributors —
   the x86 BIOS and VGA BIOS. Complete **LGPLv3 and GPLv3** licence texts and
   notices accompany the ROMs in the installer. See the [licence texts,
   ROM hashes and corresponding-source status](LICENSES/seabios.md).
-- **GeneralUser GS** (`disks/386/gm.sf2`) by S. Christian Collins â€” see [`disks/386/gm.sf2.LICENSE.txt`](disks/386/gm.sf2.LICENSE.txt).
-- **[Velocity9x](https://github.com/michaeldale/velocity9x)** â€” the modified
+- **GeneralUser GS** (`disks/386/gm.sf2`) by S. Christian Collins — see [`disks/386/gm.sf2.LICENSE.txt`](disks/386/gm.sf2.LICENSE.txt).
+- **[Velocity9x](https://github.com/michaeldale/velocity9x)** — the modified
   Windows 98 DirectDraw/Direct3D, Glide and OpenGL driver, under **GPLv3**.
   The [fork package](drivers/windows9x/velocity9x/README.md) includes complete
   corresponding modified source and preserves upstream third-party notices.
   See the [license](LICENSES/velocity9x.txt).
-- **[WINVBE](https://github.com/ages2001/WINVBE)** â€” upstream GPLv3 miniport and display-driver code used by the
+- **[WINVBE](https://github.com/ages2001/WINVBE)** — upstream GPLv3 miniport and display-driver code used by the
   Windows 2000/XP preview. The driver bundle includes corresponding
   sources and licence notices. [NT graphics notices](LICENSES/winvbe.md)
-- **[86Box](https://github.com/86Box/86Box)** â€” the pinned Voodoo renderer and
+- **[86Box](https://github.com/86Box/86Box)** — the pinned Voodoo renderer and
   span recompiler, used under GPLv3 from its GPL-2.0-or-later distribution.
   See [provenance and port changes](pc/voodoo/UPSTREAM.md) and its preserved
   [license](pc/voodoo/86box/COPYING).
 - **[CuteMouse](https://cutemouse.sourceforge.net/)** by Nagy Daniel, with
-  maintenance and contributions by Eric Auer and other contributors â€” DOS
+  maintenance and contributions by Eric Auer and other contributors — DOS
   mouse driver under **GPL-2.0-or-later**. The [upstream archive](drivers/dos/ctmouse.zip)
   includes sources and `COPYING`; the installer also unpacks those sources.
   Included ASMLIB sources by Arkady Belousov retain their **LGPL-2.1-or-later** notices.
 - **[DOS USB drivers](https://bretjohnson.us/)** by Bret E. Johnson, with
-  Richard Bonner credited for contributions â€” copyrighted **freeware under
+  Richard Bonner credited for contributions — copyrighted **freeware under
   its own terms**, not the project GPL. The complete redistribution conditions
   are in `USBINTRO.DOC` inside the preserved [upstream package](drivers/dos/usbdos/README.md).
 - **Excluded packages:** NUSB by Maximus Decim (FE adaptation credited to

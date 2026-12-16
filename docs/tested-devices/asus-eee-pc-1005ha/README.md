@@ -1,6 +1,6 @@
 # ASUS Eee PC 1005HA
 
-[Tested devices](../) Â· [Hardware test guide](../../hardware-testing.md) Â· [Documentation](../../index.md)
+[Tested devices](../) · [Hardware test guide](../../hardware-testing.md) · [Documentation](../../index.md)
 
 **Verdict.** Fenix86 boots and runs DOS on this single-core Atom. With
 software CPU emulation, Doom was too slow for practical play. Tyrian also showed
@@ -8,12 +8,12 @@ uneven scrolling.
 
 | Component | Test configuration |
 |---|---|
-| Host | ASUS Eee PC 1005HA-BLK078X Â· Intel Atom N270 at 1.60 GHz |
-| Graphics and sound | Intel 945GSE Â· Realtek ALC269 |
-| Boot | Legacy BIOS Â· IA-32 Fenix86 loaded over PXE |
-| Guest | MS-DOS 6.22 on a RAM disk Â· software x86 emulation Â· 128 MiB RAM |
-| Virtual devices | 8 MiB VGA Â· 12 MiB Voodoo2 Â· Sound Blaster 16 and OPL3 |
-| Capture | VGA to HDMI Â· 1280 Ă— 720 at 60 fps Â· AAC at 48 kHz |
+| Host | ASUS Eee PC 1005HA-BLK078X · Intel Atom N270 at 1.60 GHz |
+| Graphics and sound | Intel 945GSE · Realtek ALC269 |
+| Boot | Legacy BIOS · IA-32 Fenix86 loaded over PXE |
+| Guest | MS-DOS 6.22 on a RAM disk · software x86 emulation · 128 MiB RAM |
+| Virtual devices | 8 MiB VGA · 12 MiB Voodoo2 · Sound Blaster 16 and OPL3 |
+| Capture | VGA to HDMI · 1280 × 720 at 60 fps · AAC at 48 kHz |
 
 ## DOS videos
 
@@ -27,26 +27,26 @@ repeated frames when the game renders more slowly.
 | Doom 1.2 | Tyrian 2000 |
 |:---:|:---:|
 | https://github.com/user-attachments/assets/786fdbb7-966d-46b8-ab25-0c9d1079c361 | https://github.com/user-attachments/assets/f439a860-28cd-46c4-95c3-fe54b6e60c28 |
-| [Original MP4 Â· Doom Â· 22 s](video/01-doom-full-speed.mp4) | [Original MP4 Â· Tyrian Â· 16 s](video/04-tyrian-full-speed.mp4) |
+| [Original MP4 · Doom · 22 s](video/01-doom-full-speed.mp4) | [Original MP4 · Tyrian · 16 s](video/04-tyrian-full-speed.mp4) |
 
 | Prince of Persia | Jill of the Jungle |
 |:---:|:---:|
 | https://github.com/user-attachments/assets/0d476338-08e1-40bc-9cd3-2d589398db36 | https://github.com/user-attachments/assets/bf0a756f-9db6-4022-bf3d-4f0c3e12c559 |
-| [Original MP4 Â· Prince of Persia Â· 12 s](video/05-prince-of-persia.mp4) | [Original MP4 Â· Jill of the Jungle Â· 16 s](video/06-jill-of-the-jungle.mp4) |
+| [Original MP4 · Prince of Persia · 12 s](video/05-prince-of-persia.mp4) | [Original MP4 · Jill of the Jungle · 16 s](video/06-jill-of-the-jungle.mp4) |
 
 | Prehistorik | Summer Challenge |
 |:---:|:---:|
 | https://github.com/user-attachments/assets/ef20613e-7a47-41c4-a6e6-5326cc496dc0 | https://github.com/user-attachments/assets/e3145731-1352-4afe-a1be-ff1947472f2d |
-| [Original MP4 Â· Prehistorik Â· 16 s](video/07-prehistorik.mp4) | [Original MP4 Â· Summer Challenge intro Â· 39 s](video/08-summer-challenge.mp4) |
+| [Original MP4 · Prehistorik · 16 s](video/07-prehistorik.mp4) | [Original MP4 · Summer Challenge intro · 39 s](video/08-summer-challenge.mp4) |
 
 ## Measurements
 
-**Doom 1.2** ran at 320 Ă— 200 with high detail. The separate sound-disabled
+**Doom 1.2** ran at 320 × 200 with high detail. The separate sound-disabled
 `demo3` timedemo reported 1,091 game ticks in 20,034 real ticks at 35 Hz,
 or **1.91 FPS**. In the 22-second recording of the same demo with sound,
 we counted 32 visible changes in the playfield, about **1.45 per second**.
 
-**Tyrian 2000** shows the opening level on Normal difficulty at 320 Ă— 200,
+**Tyrian 2000** shows the opening level on Normal difficulty at 320 × 200,
 with FM music and digital effects. The recording shows **4.19 visible
 updates per second**. We counted 67 changes of the scrolling playfield
 in 16 seconds, ignoring duplicate frames and combining partial refreshes.
