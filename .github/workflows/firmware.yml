@@ -1,0 +1,54 @@
+name: Firmware
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firmware-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Check tools and fetch pinned sources
+        run: |
+          set -eu
+          '/c/Program Files/LLVM/bin/clang.exe' --version
+          python --version
+          fetch_source() {
+            git clone -q --depth 1 --branch "$2" "https://github.com/$1.git" "$3"
+            test "$(git -C "$3" rev-parse HEAD)" = "$4"
+          }
+          fetch_source uACPI/uACPI 7.0.0 work/uacpi-7.0.0 686a9a52d9ad72690406d7cada82801377d5e2fa
+          fetch_source lwip-tcpip/lwip STABLE-2_2_1_RELEASE work/lwip-2.2.1 77dcd25a72509eb83f72b033d219b1d40cd8eb95
+          fetch_source tuxera/ntfs-3g 2022.10.3 work/ntfs-3g 78414d93613532fd82f3a82aba5d4a1c32898781
+
+      - name: Build BIOS and UEFI for IA-32 and x64
+        run: |
+          sh native/build.sh all
+          cd efi/build/native-laptop
+          for arch in ia32 x64; do
+            test -s "bios-$arch.pe"
+            test -s "boot$arch.efi"
+            test -s "install$arch.efi"
+          done
+
+      - name: Test guest video memory and simulated Gen8 batches
+        run: |
+          python -B native/tests/check_video_windows.py
+          python -B native/tests/check_gen8_batch.py
