@@ -219,8 +219,4 @@ Bundled components retain their own licences.
 
 ## Media
 
-[**No Dell Wyse 3040? Meet Fenix86 | DOS & Windows on Bare Metal**](https://youtu.be/5JRLIPvooRY) &middot; 90 seconds on YouTube
-
-Open [the video gallery](docs/media/index.html) in a local checkout to play all 14 recordings and the trailer.
-
-- [Fenix86 trailer (90 seconds, MP4)](docs/media/Fenix86-trailer.mp4)
+[No Dell Wyse 3040? Meet Fenix86 | DOS & Windows on Bare Metal](https://youtu.be/5JRLIPvooRY)
