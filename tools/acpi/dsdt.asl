@@ -3,7 +3,7 @@ DefinitionBlock ("dsdt.aml", "DSDT", 1, "WYSEDS", "WYSE3040", 1)
 {
     /* PIIX4 S5 type 0, also used by SeaBIOS's APM shutdown outw(0x2000). */
     Name (\_S5, Package (4) { Zero, Zero, Zero, Zero })
-#ifdef BARE86_GUEST_LID
+#ifdef FENIX86_GUEST_LID
     Scope (\_GPE)
     {
         Method (_E00, 0, NotSerialized)
@@ -143,7 +143,7 @@ DefinitionBlock ("dsdt.aml", "DSDT", 1, "WYSEDS", "WYSE3040", 1)
                 }
             }
         }
-#ifdef BARE86_GUEST_LID
+#ifdef FENIX86_GUEST_LID
         /* A shared serialized method latches one complete pack snapshot. */
         OperationRegion (PCTL, SystemIO, 0x0612, 0x0E)
         Field (PCTL, ByteAcc, NoLock, Preserve)
@@ -180,7 +180,7 @@ DefinitionBlock ("dsdt.aml", "DSDT", 1, "WYSEDS", "WYSE3040", 1)
             }
             Store (Package (13) {
                 Zero, Zero, Zero, Zero, Zero, Zero, Zero, Zero, Zero,
-                "Bare86 battery", "", "", ""
+                "Fenix86 battery", "", "", ""
             }, Local0)
             Store (BDES, Index (Local0, 1))
             Store (BFLL, Index (Local0, 2))
@@ -236,7 +236,7 @@ DefinitionBlock ("dsdt.aml", "DSDT", 1, "WYSEDS", "WYSE3040", 1)
             Name (_CRS, ResourceTemplate ()
             {
                 IO (Decode16, 0x0510, 0x0510, 1, 2)
-#ifdef BARE86_GUEST_LID
+#ifdef FENIX86_GUEST_LID
                 IO (Decode16, 0x0600, 0x0600, 1, 128)
 #else
                 IO (Decode16, 0x0600, 0x0600, 1, 64)

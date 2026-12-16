@@ -22,7 +22,7 @@ int voodoo_triangle_lod_base(const voodoo_params_t *params, int tmu);
 void voodoo_prepare_texture_span(const voodoo_params_t *params, int tmu, const int64_t stw[3],
                                  int xdir, unsigned pixels, int triangle_lod, uint32_t (*samples)[4]);
 
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 typedef struct {
     uint32_t pixels_in, pixels_out, chroma_fail, depth_fail, alpha_fail;
 } VoodooRasterCounters;

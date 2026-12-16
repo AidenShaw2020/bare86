@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_UPGRADE_HASH_H
-#define BARE86_UPGRADE_HASH_H
+#ifndef FENIX86_UPGRADE_HASH_H
+#define FENIX86_UPGRADE_HASH_H
 #include <stdint.h>
 
 typedef struct {

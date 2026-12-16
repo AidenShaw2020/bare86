@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_VIDEO_WINDOWS_H
-#define BARE86_VIDEO_WINDOWS_H
+#ifndef FENIX86_VIDEO_WINDOWS_H
+#define FENIX86_VIDEO_WINDOWS_H
 
 /* A scalar byte cycle on these ports cannot change a video BAR, plane
  * layout or chain-4 mode. Reads still go through the full device model,

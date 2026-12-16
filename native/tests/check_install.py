@@ -136,7 +136,7 @@ def check_installed_boot(command, work, qemu_share, args, sector_size):
     guest_disk = args.ahci_guest_disk.resolve(strict=True) if args.ahci_guest_disk else None
     if args.controller == "nvme":
         command += ["-drive", f"if=none,id=installed,{drive}",
-                    "-device", f"nvme,serial=Bare86-test-1,drive=installed,bootindex=1,"
+                    "-device", f"nvme,serial=Fenix86-test-1,drive=installed,bootindex=1,"
                                f"logical_block_size={sector_size},physical_block_size={sector_size}"]
         if guest_disk is not None:
             command += ["-device", "ich9-ahci,id=sata",
@@ -172,10 +172,10 @@ def check_installed_boot(command, work, qemu_share, args, sector_size):
         try:
             monitor = Monitor(vm)
             arch = "IA-32" if args.arch == "ia32" else "x86-64"
-            wait_serial(vm, serial, f"Bare86: {handoff} {arch}", 90)
+            wait_serial(vm, serial, f"Fenix86: {handoff} {arch}", 90)
             if getattr(args, "local", False):
                 wait_serial(vm, serial, "isolated persistent guest partition ready", 60)
-            wait_serial(vm, serial, "Bare86: software CPU backend", 60)
+            wait_serial(vm, serial, "Fenix86: software CPU backend", 60)
             if guest_disk is not None:
                 wait_serial(vm, serial, "guest disk read and overlay OK", 90)
             monitor.call("quit")
@@ -199,25 +199,25 @@ def run_installer(command, work, name, outcome, resume=False, cancel=False, form
         try:
             monitor = Monitor(vm)
             if outcome in ("source validation failed", "no eligible target"):
-                wait_serial(vm, serial, "Bare86 installer: " + outcome, 240)
+                wait_serial(vm, serial, "Fenix86 installer: " + outcome, 240)
             else:
-                wait_serial(vm, serial, "Bare86 installer: main menu", 240)
+                wait_serial(vm, serial, "Fenix86 installer: main menu", 240)
                 monitor.call("human-monitor-command", **{"command-line": "sendkey ret"})
-                wait_serial(vm, serial, "Bare86 installer: select target", 30)
+                wait_serial(vm, serial, "Fenix86 installer: select target", 30)
                 if resume:
-                    wait_serial(vm, serial, "Bare86 installer: resumable target", 10)
+                    wait_serial(vm, serial, "Fenix86 installer: resumable target", 10)
                 time.sleep(.25)
                 monitor.call("human-monitor-command", **{"command-line": "sendkey ret"})
                 if formatting or outcome == "format option":
-                    wait_serial(vm, serial, "Bare86 installer: format option", 30)
-                wait_serial(vm, serial, "Bare86 installer: confirm target", 30)
+                    wait_serial(vm, serial, "Fenix86 installer: format option", 30)
+                wait_serial(vm, serial, "Fenix86 installer: confirm target", 30)
                 if outcome != "format option":
                     if not cancel:
                         time.sleep(.25)
                         monitor.call("human-monitor-command", **{"command-line": "sendkey right"})
                     time.sleep(.25)
                     monitor.call("human-monitor-command", **{"command-line": "sendkey ret"})
-                wait_serial(vm, serial, "Bare86 installer: " + outcome, copy_timeout)
+                wait_serial(vm, serial, "Fenix86 installer: " + outcome, copy_timeout)
             if outcome == "target installed and verified":
                 time.sleep(.4)
                 monitor.call("human-monitor-command", **{"command-line": "sendkey ret"})
@@ -377,7 +377,7 @@ def main():
         command += ["-drive", f"if=ide,index=0,{drives[0]}"]
         for index, drive in enumerate(drives[1:], start=1):
             command += ["-drive", f"if=none,id=disk{index},{drive}",
-                        "-device", f"nvme,serial=Bare86-test-{index},drive=disk{index},"
+                        "-device", f"nvme,serial=Fenix86-test-{index},drive=disk{index},"
                                    f"logical_block_size={device_sector},physical_block_size={device_sector}"]
     else:
         if args.usb_source:

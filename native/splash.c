@@ -56,19 +56,19 @@ static bool status_box(const char *error, const char *hint)
     unsigned w = screen.width < 640 ? screen.width-16 : 608;
     unsigned h = error ? 126 : 94;
     unsigned x = (screen.width-w)/2, y = screen.height-h-14;
-    strip(x, y, w, h, 0x39435a);
-    strip(x+1, y+1, w-2, h-2, 0x1e2634);
-    strip(x+2, y+2, w-4, 24, 0x2b3341);
-    caption(y+6, error ? "STARTUP ERROR" : "STARTING BARE86", 0xffffff, w);
-    caption(y+31, stage, 0x8fd3e8, w);
+    strip(x, y, w, h, 0x71402b);
+    strip(x+1, y+1, w-2, h-2, 0x281a16);
+    strip(x+2, y+2, w-4, 24, 0x40251a);
+    caption(y+6, error ? "STARTUP ERROR" : "STARTING FENIX86", 0xffffff, w);
+    caption(y+31, stage, 0xffc079, w);
     if (error) caption(y+52, error, 0xffffff, w);
-    if (hint) caption(y+72, hint, 0xf2c66d, w);
+    if (hint) caption(y+72, hint, 0xffcf64, w);
     if (error) {
         unsigned b = w > 192 ? 184 : w-8, left = (screen.width-b)/2;
         static const uint8_t ends[12] = {9,6,5,4,3,2,2,1,1,0,0,0};
         for (unsigned i = 0; i < 24; ++i) {
             unsigned d = ends[i < 12 ? i : 23-i];
-            strip(left+d, y+95+i, b-2*d, 1, 0x3b6ea5);
+            strip(left+d, y+95+i, b-2*d, 1, 0xad3b0d);
         }
         caption(y+99, "Restart computer", 0xffffff, w);
     }
@@ -122,7 +122,7 @@ void bare_splash(const BareFramebuffer *fb)
         line += fb->stride_bytes;
         bare_time_us();
     }
-    bare_serial("Bare86: splash displayed\n");
+    bare_serial("Fenix86: splash displayed\n");
     bare_start_step("Preparing hardware");
     uint64_t deadline = bare_time_us() + 900000;
     for (unsigned i = 0; i < 30000000 && bare_time_us() < deadline; ++i)

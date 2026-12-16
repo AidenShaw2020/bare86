@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_BIOS_H
-#define BARE86_BIOS_H
+#ifndef FENIX86_BIOS_H
+#define FENIX86_BIOS_H
 
 #define BIOS_MAGIC 0x30423842
 #define BIOS_IMAGE 0x200000

@@ -1,4 +1,4 @@
-# Testing Bare86
+# Testing Fenix86
 
 ## Quick checks
 

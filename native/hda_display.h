@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_HDA_DISPLAY_H
-#define BARE86_HDA_DISPLAY_H
+#ifndef FENIX86_HDA_DISPLAY_H
+#define FENIX86_HDA_DISPLAY_H
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -8,6 +8,7 @@
 typedef bool (*HdaVerb)(unsigned node, unsigned command, unsigned payload, uint32_t *response);
 typedef enum { HDA_NO_DISPLAY, HDA_HDMI, HDA_DISPLAYPORT } HdaDisplay;
 
+bool bare_hda_cta_stereo(const uint8_t cta[128]);
 bool bare_hda_display_capable(unsigned pin_caps);
 bool bare_hda_display_present(HdaVerb verb, unsigned pin);
 bool bare_hda_display_enabled(HdaVerb verb, unsigned pin);

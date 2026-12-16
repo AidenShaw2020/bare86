@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_BIOS_DISPLAY_H
-#define BARE86_BIOS_DISPLAY_H
+#ifndef FENIX86_BIOS_DISPLAY_H
+#define FENIX86_BIOS_DISPLAY_H
 #include "install-display.h"
 extern void bios_line(unsigned position, const char *s, unsigned count, unsigned color);
 

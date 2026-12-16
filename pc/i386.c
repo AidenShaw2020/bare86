@@ -1,7 +1,7 @@
 #include "i386.h"
 #include "cpu_profile.h"
 #include "jit/jit.h"
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 #include "pc.h"
 #include "../native/x86_translate.h"
 #endif
@@ -333,7 +333,7 @@ static inline u32 pload32(CPUI386 *cpu, uword addr)
 /* Unpopulated option-ROM addresses remain ordinary upper memory. */
 static inline bool overlaps_vga_rom(const CPUI386 *cpu, uword address, unsigned size)
 {
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     const uword base = 0xc0000u;
     return address < base + cpu->vga_rom_size && cpu->vga_rom_size &&
         (address >= base || base - address < size);
@@ -376,7 +376,7 @@ static inline bool __attribute__((always_inline)) in_rom(uword addr)
  */
 static inline bool __attribute__((always_inline)) rom_write_allowed(CPUI386 *cpu,uword addr)
 {
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     if (overlaps_vga_rom(cpu, addr, 1)) {
         const PC *pc = cpu->cb.iomem;
         return pc && i440fx_pam_write_enabled(pc->i440fx, addr);
@@ -885,7 +885,7 @@ static int pte_lookup[2][4][2][2] = { //[wp != 0][(pte >> 1) & 3][cpl > 0][rwm >
 
 static inline uword guest_a20_mask(const CPUI386 *cpu)
 {
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     return cpu->a20_mask;
 #else
     (void)cpu;
@@ -2211,7 +2211,7 @@ peek8_miss(CPUI386 *cpu, u8 *val)
  * became 63.6 million, and host instructions per guest instruction rose by a
  * third.  The gate is not a leftover from the small board; it is superseded.
  */
-#if FAST_FETCH || (defined(BARE86_BUILD) && UINTPTR_MAX == UINT32_MAX)
+#if FAST_FETCH || (defined(FENIX86_BUILD) && UINTPTR_MAX == UINT32_MAX)
 static inline __attribute__((always_inline))
 bool peek8(CPUI386 *cpu, u8 *val)
 {
@@ -2256,7 +2256,7 @@ bool jit_phys_of(CPUI386 *cpu, uint32_t off, uint32_t *phys)
 }
 #endif
 
-#if defined(BARE86_BUILD) && UINTPTR_MAX == UINT32_MAX
+#if defined(FENIX86_BUILD) && UINTPTR_MAX == UINT32_MAX
 static inline __attribute__((always_inline)) bool IRAM_ATTR fetch8(CPUI386 *cpu, u8 *val)
 #else
 static bool IRAM_ATTR fetch8(CPUI386 *cpu, u8 *val)
@@ -2410,7 +2410,7 @@ static bool IRAM_ATTR modsib(CPUI386 *cpu, int adsz16, int mod, int rm, uword *a
 	else return modsib32(cpu, mod, rm, addr, seg);
 }
 
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 static inline bool read_cached_ram(CPUI386 *cpu, int seg, uword addr, unsigned size, uword *value)
 {
     if (cpu->a20_mask != UINT32_MAX || !segment_contains(cpu, seg, addr, size))
@@ -2449,7 +2449,7 @@ static inline bool fast_mov_ram(CPUI386 *cpu, int seg, uword addr, unsigned size
     if (!announced) {
         announced = true;
         extern void bare_serial(const char *);
-        bare_serial("Bare86: fast guest RAM MOV executed\n");
+        bare_serial("Fenix86: fast guest RAM MOV executed\n");
     }
     return true;
 }
@@ -2508,7 +2508,7 @@ static bool read_desc(CPUI386 *cpu, int sel, uword *w1, uword *w2)
 		dolog("read_desc: sel %04x base %x limit %x off %x\n", sel, base, limit, off);
 		THROW(EX_GP, sel & ~0x3);
 	}
-#if defined(BARE86_BUILD) && !REMOTE_MEM
+#if defined(FENIX86_BUILD) && !REMOTE_MEM
 	/* A protected-mode segment reload must see any descriptor edits,
 	 * including changes made through aliases. Read both halves together
 	 * only from one already translated, ordinary RAM page. */
@@ -2565,7 +2565,7 @@ static void seg_set_bounds(CPUI386 *cpu, int seg)
 	}
 }
 
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
 static u8 wyse_real_loaded;
 #endif
 
@@ -2588,7 +2588,7 @@ static inline __attribute__((always_inline)) bool set_seg_impl(CPUI386 *cpu, int
 		cpu->seg[seg].base = sel << 4;
 		cpu->seg[seg].limit = 0xffff;
 		cpu->seg[seg].flags = 0; // D_BIT is not set
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
 		if (!(cpu->cr0 & 1) && seg < SEG_LDT)
 			wyse_real_loaded |= 1u << seg;
 #endif
@@ -2724,7 +2724,7 @@ static inline void clear_segs(CPUI386 *cpu)
 #define Eb(...) E_helper(8, , __VA_ARGS__, E_mem)
 #define Ev(...) if (opsz16) { E_helper(16, w, __VA_ARGS__, E_mem) } else { E_helper(32, d, __VA_ARGS__, E_mem) }
 
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 static inline bool use_direct_rmw(CPUI386 *cpu, const OptAddr *operand, unsigned size)
 {
     if (!bare_x86_direct_rmw_enabled || cpu->a20_mask != UINT32_MAX ||
@@ -2743,7 +2743,7 @@ static inline void note_direct_rmw(CPUI386 *cpu, uword phys, unsigned size)
     if (!announced) {
         announced = true;
         extern void bare_serial(const char *);
-        bare_serial("Bare86: fast guest RAM INC/DEC executed\n");
+        bare_serial("Fenix86: fast guest RAM INC/DEC executed\n");
     }
 }
 
@@ -3239,7 +3239,7 @@ static inline void note_direct_rmw(CPUI386 *cpu, uword phys, unsigned size)
 		INST(&meml, reg, laddr16, saddr16, lseg, 0) \
 	}
 
-#if defined(BARE86_BUILD) && !REMOTE_MEM
+#if defined(FENIX86_BUILD) && !REMOTE_MEM
 /* MOV ES,[BP+disp8] loads a selector from a 16-bit stack frame.
  * Specialize set_seg for ES but keep all descriptor reads and faults. */
 static __attribute__((noinline)) bool bare_stack_es(CPUI386 *cpu)
@@ -4298,7 +4298,7 @@ static bool call_isr(CPUI386 *cpu, int no, bool pusherr, int ext);
  * elements already completed. Zero means the decoder may finish the REP. */
 static inline uword device_repeat_floor(const CPUI386 *cpu, uword count)
 {
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
 	if (cpu->device_repeat_limit && count > cpu->device_repeat_limit)
 		return count - cpu->device_repeat_limit;
 #else
@@ -4401,7 +4401,7 @@ static inline uword device_repeat_floor(const CPUI386 *cpu, uword count)
 /* Each span has already passed the normal read/write translations and
  * the caller clips both operands to the current page. Leave overlapping
  * strings to the element loop: forward REP MOVS can propagate a pattern. */
-#if defined(BARE86_BUILD) && !defined(TINY386_JIT) && !defined(CPU_STACK_WATCH) && !REMOTE_MEM
+#if defined(FENIX86_BUILD) && !defined(TINY386_JIT) && !defined(CPU_STACK_WATCH) && !REMOTE_MEM
 static inline bool bare_copy_string(CPUI386 *cpu, uword src, uword dst, uword bytes)
 {
 	if (bytes < 32 || (src | 4095u) >= cpu->phys_mem_size ||
@@ -5598,7 +5598,7 @@ static bool verrw_helper(CPUI386 *cpu, int sel, int wr, int *zf)
 	COND() \
 	if (cond) sa(a, lb(b));
 
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 /* The software P6 model has no local APIC or microcode updates. These
  * registers are virtual values and never touch the host's MSRs. */
 #define BARE_P6_WRITE_MSRS \
@@ -5835,7 +5835,7 @@ int i386_hot_report(char *out, int len)
 }
 #endif
 
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
 /*
  * Should the interpreter hand the guest back to VT-x before this instruction?
  *
@@ -5848,7 +5848,7 @@ int i386_hot_report(char *out, int len)
  */
 static bool wyse_peek(CPUI386 *cpu, uword ip, u8 *b)
 {
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
 	/* Most bytes inspected in a device burst are in an already
 	 * translated code page. Misses still use the ordinary walk. */
 	if ((cpu->cr0 & CR0_PG) && segment_contains(cpu, SEG_CS, ip, 1)) {
@@ -5891,7 +5891,7 @@ static bool native_instruction_required(CPUI386 *cpu)
 		}
 		break;
 	}
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
 	/* After the trapped access, keep only the integer operations used by
 	 * short video loops. Return before I/O, system or FP instructions. */
 	if (cpu->burst_quiet_max && cpu->burst) {
@@ -5936,7 +5936,7 @@ static bool wyse_burst_stop(CPUI386 *cpu)
 	return native_instruction_required(cpu);
 }
 
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
 unsigned cpui386_step_device(CPUI386 *cpu, bool burst, unsigned repeat_limit)
 {
 	if ((cpu->flags & (TF | RF)) || native_instruction_required(cpu))
@@ -5962,7 +5962,7 @@ unsigned cpui386_step_device(CPUI386 *cpu, bool burst, unsigned repeat_limit)
 #endif
 #endif
 
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 static void bare_set_dec_flags(CPUI386 *cpu, uint32_t result, bool keep_carry)
 {
     uint32_t mask = PF | AF | ZF | SF | OF | (keep_carry ? 0 : CF);
@@ -6028,7 +6028,7 @@ static unsigned bare_zero_ram_loop(CPUI386 *cpu, unsigned budget)
     if (!announced) {
         announced = true;
         extern void bare_serial(const char *);
-        bare_serial("Bare86: interpreter RAM zero loop batched\n");
+        bare_serial("Fenix86: interpreter RAM zero loop batched\n");
     }
     return count * 5;
 }
@@ -6086,8 +6086,8 @@ static unsigned bare_index_lookup_block(CPUI386 *cpu)
         if (!announced[half]) {
             announced[half] = true;
             extern void bare_serial(const char *);
-            bare_serial(half ? "Bare86: two-level RAM lookup block batched in kernel range\n" :
-                              "Bare86: two-level RAM lookup block batched in loader range\n");
+            bare_serial(half ? "Fenix86: two-level RAM lookup block batched in kernel range\n" :
+                              "Fenix86: two-level RAM lookup block batched in loader range\n");
         }
     }
     cpu->next_ip = cpu->ip + sizeof(block);
@@ -6168,8 +6168,8 @@ static unsigned bare_checksum_loop(CPUI386 *cpu, unsigned budget)
     if (!announced[crosses_line]) {
         announced[crosses_line] = true;
         extern void bare_serial(const char *);
-        bare_serial(crosses_line ? "Bare86: interpreter RAM checksum loop batched across fetch lines\n" :
-                                  "Bare86: interpreter RAM checksum loop batched\n");
+        bare_serial(crosses_line ? "Fenix86: interpreter RAM checksum loop batched across fetch lines\n" :
+                                  "Fenix86: interpreter RAM checksum loop batched\n");
     }
     return count * 12;
 }
@@ -6255,7 +6255,7 @@ static unsigned bare_ascii_uppercase(CPUI386 *cpu, unsigned budget)
     if (!announced) {
         announced = true;
         extern void bare_serial(const char *);
-        bare_serial("Bare86: ASCII uppercase block batched\n");
+        bare_serial("Fenix86: ASCII uppercase block batched\n");
     }
     return lowercase ? 13 : 9;
 }
@@ -6347,7 +6347,7 @@ static unsigned bare_planar_pack_loop(CPUI386 *cpu, unsigned budget)
     if (!announced) {
         announced = true;
         extern void bare_serial(const char *);
-        bare_serial("Bare86: packed planar bitmap loop batched\n");
+        bare_serial("Fenix86: packed planar bitmap loop batched\n");
     }
     return work;
 }
@@ -6409,13 +6409,13 @@ static unsigned bare_vga_copy_loop(CPUI386 *cpu, unsigned budget)
     if (!announced) {
         announced = true;
         extern void bare_serial(const char *);
-        bare_serial("Bare86: interpreter VGA copy loop batched\n");
+        bare_serial("Fenix86: interpreter VGA copy loop batched\n");
     }
     return count * 6;
 }
 #endif
 
-#if defined(BARE86_BUILD) && !REMOTE_MEM
+#if defined(FENIX86_BUILD) && !REMOTE_MEM
 /* Opportunistically run consecutive register operations from an already
  * translated instruction page. No page walk, speculative MMIO, unchecked
  * guest branches or guest data pointers are allowed here. */
@@ -6487,7 +6487,7 @@ static bool IRAM_ATTR_CPU_EXEC1 cpu_exec1(CPUI386 *cpu, int stepcount)
 	if (cpu->burst > 0 && wyse_burst_stop(cpu))
 		return true;
 	cpu->burst++;
-#elif defined(BARE86_BUILD)
+#elif defined(FENIX86_BUILD)
 	if (unlikely(cpu->burst_quiet_max)) {
 		if (cpu->burst > 0 && ((cpu->flags & (TF | RF)) || wyse_burst_stop(cpu)))
 			return true;
@@ -6540,7 +6540,7 @@ static bool IRAM_ATTR_CPU_EXEC1 cpu_exec1(CPUI386 *cpu, int stepcount)
 		}
 	}
 #endif
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 	if (bare_x86_translate_enabled && cpu->a20_mask == UINT32_MAX && stepcount >= 2) {
 		uword linear = cpu->seg[SEG_CS].base + cpu->next_ip;
 		unsigned offset = linear & 31;
@@ -6565,7 +6565,7 @@ static bool IRAM_ATTR_CPU_EXEC1 cpu_exec1(CPUI386 *cpu, int stepcount)
 	}
 #endif
 	TRY(fetch8(cpu, &b1));
-#if defined(BARE86_BUILD) && !REMOTE_MEM
+#if defined(FENIX86_BUILD) && !REMOTE_MEM
 	if ((b1 & 0xfd) == 0x89 && stepcount >= 2 && !bare_x86_translate_enabled &&
 	    ((cpu->seg[SEG_CS].base + cpu->ip) & 31u) <= 29 &&
 	    cpu->prefetch_base != UINT32_MAX &&
@@ -6579,7 +6579,7 @@ static bool IRAM_ATTR_CPU_EXEC1 cpu_exec1(CPUI386 *cpu, int stepcount)
 		}
 	}
 #endif
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 	if (!code16 && stepcount >= 9 && (b1 == 0x85 || b1 == 0x8a || b1 == 0x0f || b1 == 0x8b || b1 == 0x66 || b1 == 0xc1) && cpu->a20_mask == UINT32_MAX) {
 		/* Reject unrelated register, byte-copy and MOVZX operations before
 		 * doing the more expensive pattern and memory checks. */
@@ -8441,7 +8441,7 @@ uword cpu_getflags(CPUI386 *cpu)
 
 void cpui386_reset(CPUI386 *cpu)
 {
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
 	cpu->device_repeat_limit = 0;
 #endif
 	for (int i = 0; i < 8; i++) {
@@ -8599,7 +8599,7 @@ CPUI386 *cpui386_new(int gen, char *phys_mem, long phys_mem_size, CPU_CB **cb)
 	cpu->intr = false;
 
 	cpu->fpu = NULL;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 	cpu->a20_mask = UINT32_MAX;
 #endif
 
@@ -8733,7 +8733,7 @@ void wyse_a20_changed(int enabled);
 void cpu_set_a20(CPUI386 *cpu, int enabled)
 {
 	const uword mask = enabled ? UINT32_MAX : 0xFFEFFFFFu;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 	if (cpu->a20_mask != mask)
 		tlb_clear(cpu);
 #endif
@@ -8820,7 +8820,7 @@ void cpu_set_int2f_handler(CPUI386 *cpu, int2f_handler_t handler, void *opaque)
 	cpu->int2f_opaque  = opaque;
 }
 
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
 /*
  * State exchange with VT-x (Wyse port).
  *
@@ -8879,13 +8879,13 @@ void cpui386_import_state(CPUI386 *cpu, const WyseCpuState *s)
 	cpu->ip = cpu->next_ip = s->eip;
 	cpu->halt = s->halted;
 	cpu->intr = false;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 	cpu->prefetch_base = UINT32_MAX;
 #endif
 	tlb_clear(cpu);
 }
 
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
 bool cpui386_deliver(CPUI386 *cpu, int no, bool pusherr, uint32_t err, int ext)
 {
 	cpu->ip = cpu->next_ip;

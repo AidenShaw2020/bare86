@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_SUSPEND_H
-#define BARE86_SUSPEND_H
+#ifndef FENIX86_SUSPEND_H
+#define FENIX86_SUSPEND_H
 
 #include "../boot.h"
 #include "../pci_host.h"

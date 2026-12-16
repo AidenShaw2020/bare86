@@ -8,22 +8,22 @@ if [ "${1:-x64}" = all ]; then
     exec sh native/build.sh x64
 fi
 out=efi/build/native-laptop
-uacpi_dir=${BARE86_UACPI_DIR:-work/uacpi-7.0.0}
+uacpi_dir=${FENIX86_UACPI_DIR:-work/uacpi-7.0.0}
 if [ "$(git -C "$uacpi_dir" rev-parse HEAD 2>/dev/null)" != 686a9a52d9ad72690406d7cada82801377d5e2fa ] ||
     [ -n "$(git -C "$uacpi_dir" status --porcelain -- include source)" ]; then
-    echo "Use a clean checkout of uACPI 7.0.0 in work/uacpi-7.0.0 or set BARE86_UACPI_DIR" >&2
+    echo "Use a clean checkout of uACPI 7.0.0 in work/uacpi-7.0.0 or set FENIX86_UACPI_DIR" >&2
     exit 2
 fi
-ntfs=${BARE86_NTFS_DIR:-work/ntfs-3g}
+ntfs=${FENIX86_NTFS_DIR:-work/ntfs-3g}
 if [ "$(git -C "$ntfs" rev-parse HEAD 2>/dev/null)" != 78414d93613532fd82f3a82aba5d4a1c32898781 ] ||
     [ -n "$(git -C "$ntfs" status --porcelain -- include libntfs-3g)" ]; then
-    echo "Use a clean checkout of NTFS-3G 2022.10.3 in work/ntfs-3g or set BARE86_NTFS_DIR" >&2
+    echo "Use a clean checkout of NTFS-3G 2022.10.3 in work/ntfs-3g or set FENIX86_NTFS_DIR" >&2
     exit 2
 fi
-lwip=${BARE86_LWIP_DIR:-work/lwip-2.2.1}
+lwip=${FENIX86_LWIP_DIR:-work/lwip-2.2.1}
 if [ "$(git -C "$lwip" rev-parse HEAD 2>/dev/null)" != 77dcd25a72509eb83f72b033d219b1d40cd8eb95 ] ||
     [ -n "$(git -C "$lwip" status --porcelain -- src)" ]; then
-    echo "Use a clean checkout of lwIP 2.2.1 in work/lwip-2.2.1 or set BARE86_LWIP_DIR" >&2
+    echo "Use a clean checkout of lwIP 2.2.1 in work/lwip-2.2.1 or set FENIX86_LWIP_DIR" >&2
     exit 2
 fi
 case "${1:-x64}" in
@@ -49,11 +49,11 @@ flags="$arch_flags -std=gnu11 -O2 -ffreestanding -nostdlibinc
        -fno-stack-protector -mno-stack-arg-probe -fshort-wchar
        -fno-builtin-printf -fno-math-errno -ffunction-sections -fdata-sections
        -Iefi/libc/include -Iefi/include -Iefi/platform -Ipc -Ipc/voodoo/86box -Inative/gpu_universal
-       -DBARE86_BUILD=1 -DCIRCLE_BUILD=1 -DCIRCLE_DISK_WRITE=1 -DTINY386_PC=1
+       -DFENIX86_BUILD=1 -DCIRCLE_BUILD=1 -DCIRCLE_DISK_WRITE=1 -DTINY386_PC=1
        -DBPP=32 -DNATIVE_JIT=0 -DBLOCK_JIT=0 -DTRACE_PORTS=0
        -DSOUND_FREQUENCY=48000 -DCIRCLE_PC_NO_UART=1 -DVOODOO_PORT_NO_JIT=1"
 
-flags="$flags -DBARE86_LAPTOP_ACPI=1 -DFF_MAX_SS=4096"
+flags="$flags -DFENIX86_LAPTOP_ACPI=1 -DFF_MAX_SS=4096"
 
 stamp="$objdir/headers"
 if [ ! -f "$stamp" ] || [ -n "$(find native pc efi/src efi/include efi/libc efi/platform efi/fatfs \
@@ -133,11 +133,11 @@ if [ "$arch" = x64 ]; then
 else
     compile native/cpu_entry_ia32.S "-Wall -Wextra -Werror"
 fi
-# Apply the Bare86 host-lock integration to a build-local copy only.
+# Apply the Fenix86 host-lock integration to a build-local copy only.
 local_uacpi="$objdir/uacpi-local"
 mkdir -p "$local_uacpi"
 cp "$uacpi_dir/source/mutex.c" "$local_uacpi/mutex.c"
-git apply --unidiff-zero --directory "$local_uacpi" native/laptop/uacpi-bare86-lock.patch
+git apply --unidiff-zero --directory "$local_uacpi" native/laptop/uacpi-fenix86-lock.patch
 for source in "$uacpi_dir"/source/*.c; do
     obj="$objdir/uacpi-$(basename "$source" .c).obj"
     if [ "$(basename "$source")" = mutex.c ]; then
@@ -159,7 +159,7 @@ compile native/uefi.c "-Wall -Wextra -Werror"
     -out:"$out/boot$arch.efi" $objects
 
 objects=$common_objects
-"$LLVM/clang" $flags -Wall -Wextra -Werror -DBARE86_DIAGNOSTICS -Defi_main=setup_diagnostics \
+"$LLVM/clang" $flags -Wall -Wextra -Werror -DFENIX86_DIAGNOSTICS -Defi_main=setup_diagnostics \
     -c native/uefi.c -o "$objdir/setup-diag.obj"
 objects="$objects $objdir/setup-diag.obj"
 compile native/installer.c "-Wall -Wextra -Werror"

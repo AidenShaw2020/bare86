@@ -26,7 +26,7 @@ def main():
         "-I", str(ROOT / "efi/libc/include"),
         "-I", str(ROOT / "pc"),
         "-I", str(ROOT / "native"),
-        "-DBARE86_LAPTOP_ACPI=1",
+        "-DFENIX86_LAPTOP_ACPI=1",
     ]
 
     results = {}

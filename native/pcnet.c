@@ -251,6 +251,6 @@ bool bare_pcnet_attach(BarePci pci, NE2000State *card)
     ne2000_set_mac(card, station);
     ne2000_set_host(&adapter);
     bare_ethernet_set_sleep_ops(pci, &pcnet_sleep_ops);
-    bare_serial("Bare86: AMD PCnet Ethernet attached\n");
+    bare_serial("Fenix86: AMD PCnet Ethernet attached\n");
     return true;
 }

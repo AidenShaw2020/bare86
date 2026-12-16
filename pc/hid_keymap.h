@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_HID_KEYMAP_H
-#define BARE86_HID_KEYMAP_H
+#ifndef FENIX86_HID_KEYMAP_H
+#define FENIX86_HID_KEYMAP_H
 
 // HID usage -> Linux/AT key code, as X86Pi's ps2_put_keycode() takes it
 static inline unsigned char hid_to_linux_keycode(unsigned char code) {

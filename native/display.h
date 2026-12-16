@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_DISPLAY_H
-#define BARE86_DISPLAY_H
+#ifndef FENIX86_DISPLAY_H
+#define FENIX86_DISPLAY_H
 
 #include "boot.h"
 #include "dp_train.h"
@@ -63,6 +63,9 @@ typedef enum { BARE_DCE_DP_UNKNOWN, BARE_DCE_DP_DOWN, BARE_DCE_DP_READY } BareDc
 BareDceDpStatus bare_display_dce_aux_status(uintptr_t registers, unsigned gpio, unsigned hpd, unsigned lanes);
 unsigned bare_display_dce_aux_edid(uintptr_t registers, unsigned gpio, unsigned hpd, uint8_t edid[256]);
 unsigned bare_display_dce_ddc(uintptr_t registers, unsigned gpio, uint8_t edid[256]);
+bool bare_display_ddi_pcm_start(unsigned port);
+bool bare_display_ddi_pcm_active(unsigned port);
+void bare_display_ddi_pcm_stop(unsigned port);
 unsigned bare_display_ddi_edid(uint8_t edid[256], BareDisplayLink *source);
 /* The caller owns the route and keeps its pipe and transcoder disabled. */
 BareDpRetrain bare_display_dp_retrain_quiesced(unsigned port, unsigned pipe);

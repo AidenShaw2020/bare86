@@ -116,10 +116,10 @@ static EFI_STATUS load_payload(EFI_BOOT_SERVICES *services, EFI_HANDLE device, B
 {
     static const EFI_GUID filesystem_guid =
         {0x964e5b22, 0x6459, 0x11d2, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
-#ifdef BARE86_DIAGNOSTICS
+#ifdef FENIX86_DIAGNOSTICS
     static const CHAR16 filename[] = L"\\DIAG.PAK";
 #else
-    static const CHAR16 filename[] = L"\\BARE86.PAK";
+    static const CHAR16 filename[] = L"\\FENIX86.PAK";
 #endif
     EfiFilesystem *fs;
     if (!device || EFI_ERROR(services->HandleProtocol(device, &filesystem_guid, (void **)&fs)))
@@ -129,6 +129,10 @@ static EFI_STATUS load_payload(EFI_BOOT_SERVICES *services, EFI_HANDLE device, B
     if (EFI_ERROR(status))
         return status;
     status = root->open(root, &file, filename, 1, 0);
+#ifndef FENIX86_DIAGNOSTICS
+    if (status == EFI_NOT_FOUND)
+        status = root->open(root, &file, L"\\BARE86.PAK", 1, 0);
+#endif
     root->close(root);
     if (status == EFI_NOT_FOUND)
         return EFI_SUCCESS;
@@ -215,7 +219,7 @@ static EFI_STATUS load_gpu_firmware(EFI_BOOT_SERVICES *services, EFI_HANDLE devi
     status = file->read(file, &read, &header);
     const size_t bytes = !EFI_ERROR(status) && read == sizeof(header) ? bare_gpu_fw_bundle_bytes(&header) : 0;
     if (!bytes) {
-        bare_serial("Bare86: UEFI rejected invalid/oversized GPUFW.PAK (CPU fallback)\n");
+        bare_serial("Fenix86: UEFI rejected invalid/oversized GPUFW.PAK (CPU fallback)\n");
     } else {
         status = reserve_pages(services, bytes, span);
         if (!EFI_ERROR(status)) {
@@ -224,7 +228,7 @@ static EFI_STATUS load_gpu_firmware(EFI_BOOT_SERVICES *services, EFI_HANDLE devi
             read = bytes - sizeof(header);
             status = file->read(file, &read, dst + 1);
             if (EFI_ERROR(status) || read != bytes - sizeof(header)) {
-                bare_serial("Bare86: UEFI rejected truncated GPUFW.PAK (CPU fallback)\n");
+                bare_serial("Fenix86: UEFI rejected truncated GPUFW.PAK (CPU fallback)\n");
                 services->FreePages(span->base, (bytes + 4095) / 4096);
                 *span = (BareSpan){0};
             } else {
@@ -429,6 +433,18 @@ static void prepare_scanout_cache(void)
     bare_scanout_root = (uintptr_t)tables[0];
 }
 
+/* Copy only after the final map and scanout changes, before any AP runs. */
+static uintptr_t finalize_page_root(uint64_t *low)
+{
+    if (!low)
+        return (uintptr_t)tables[0];
+    for (unsigned i = 0; i < 512; ++i)
+        low[i] = tables[0][i];
+    if (bare_scanout_root == (uintptr_t)tables[0])
+        bare_scanout_root = (uintptr_t)low;
+    return (uintptr_t)low;
+}
+
 static bool map_span(BareSpan span, uint64_t flags)
 {
     const uint64_t low_canonical_end = (uint64_t)1 << 47;
@@ -495,9 +511,10 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
 {
     EFI_BOOT_SERVICES *services = system->BootServices;
     bare_serial_init();
-    bare_serial("Bare86: native UEFI loader\n");
+    bare_serial("Fenix86: native UEFI loader\n");
 
     uintptr_t page_root = 0;
+    BareSpan low_root = {0};
 #if UINTPTR_MAX > UINT32_MAX
     /* Replacing a five-level firmware map needs a standalone paging transition. */
     if (read_cr4() & (1u << 12))
@@ -529,7 +546,7 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
     BareSpan payload = {0}, gpu_fw = {0};
     size_t gpu_fw_bytes = 0;
     status = load_payload(services, loaded->DeviceHandle, &payload);
-#ifdef BARE86_DIAGNOSTICS
+#ifdef FENIX86_DIAGNOSTICS
     extern bool bare_setup_ftp, bare_setup_debug;
     boot.setup_debug = bare_setup_debug;
     boot.setup_ftp = bare_setup_ftp;
@@ -553,7 +570,7 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
             if (!EFI_ERROR(status))
                 status = reserve_disk_overlay(services, overlay_bytes);
             if (!EFI_ERROR(status))
-                bare_serial("Bare86: reserved separate UEFI disk overlay arena\n");
+                bare_serial("Fenix86: reserved separate UEFI disk overlay arena\n");
         }
         if (EFI_ERROR(status))
             goto release;
@@ -562,6 +579,14 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
     }
 
 #if UINTPTR_MAX > UINT32_MAX
+    /* The AP trampoline loads CR3 while still in 32-bit protected mode.
+     * Firmware may have placed the x64 loader above 4 GiB. Only the top
+     * level must be addressable by a 32-bit CR3 load. The lower levels
+     * retain their full physical addresses and original permissions. */
+    if (page_root > UINT32_MAX && (boot.ap_pages.size || boot.wake_page.size)) {
+        if (EFI_ERROR(reserve_pages(services, PAGE_SIZE, &low_root)))
+            bare_serial("Fenix86: no low page for secondary CPU startup\n");
+    }
     /* The ACPI tables and xAPIC MMIO are physical addresses after handoff. */
     if (!map_span((BareSpan){0, UINT64_C(0xc0000000)}, 0) ||
         !map_span((BareSpan){UINT64_C(0xc0000000), UINT64_C(0x40000000)}, CACHE_DISABLE)) {
@@ -770,10 +795,11 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
                 bare_info_capture(&boot, ep3, ep2, revision);
 #if UINTPTR_MAX > UINT32_MAX
             prepare_scanout_cache();
+            page_root = finalize_page_root((uint64_t *)(uintptr_t)low_root.base);
 #endif
             bare_enter(&boot, page_root, (uintptr_t)(stack + sizeof(stack)));
         }
-        bare_serial("Bare86: could not exit UEFI boot services\n");
+        bare_serial("Fenix86: could not exit UEFI boot services\n");
         if (exit_attempted)
             bare_halt();
     }
@@ -782,6 +808,7 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
     else
         services->FreePool(map);
 release:
+    release_pages(services, low_root);
     release_pages(services, boot.wake_page);
     release_pages(services, boot.ap_pages);
     for (unsigned i = 0; i < BARE_DISK_OVERLAY_SPANS; ++i)

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_HOST_EVENTS_H
-#define BARE86_HOST_EVENTS_H
+#ifndef FENIX86_HOST_EVENTS_H
+#define FENIX86_HOST_EVENTS_H
 #include <stdbool.h>
 #include "../setup/debug-report.h"
 void bare_events_snapshot(DebugEvents *out);

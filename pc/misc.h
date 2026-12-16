@@ -20,7 +20,7 @@ uint8_t cmos_set(void *cmos, int addr, uint8_t val);
 void cmos_update_checksum(void *cmos);
 void cmos_set_mem_size(CMOS *c, long mem_size);
 void cmos_set_floppy_types(CMOS *c, uint8_t type_a, uint8_t type_b);
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
 uint16_t cmos_exchange_boot_order(CMOS *c, uint16_t order);
 #endif
 

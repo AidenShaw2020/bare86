@@ -6,6 +6,6 @@ from pathlib import Path
 from PIL import Image
 
 HERE = Path(__file__).resolve().parent
-with Image.open(HERE / "bare86-splash.png") as logo:
+with Image.open(HERE / "fenix86-splash.png") as logo:
     pixels = logo.convert("RGB").resize((640, 424), Image.Resampling.LANCZOS)
-    (HERE / "bare86-splash.rgb").write_bytes(pixels.tobytes())
+    (HERE / "fenix86-splash.rgb").write_bytes(pixels.tobytes())

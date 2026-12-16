@@ -52,7 +52,7 @@ def main():
                               stderr=err, text=True)
         try:
             monitor = Monitor(vm)
-            wait_serial(vm, log, "Bare86 fatal:", 100)
+            wait_serial(vm, log, "Fenix86 fatal:", 100)
             time.sleep(.6)
             monitor.call("screendump", filename="failure.ppm")
             monitor.call("human-monitor-command", **{"command-line": "sendkey esc"})

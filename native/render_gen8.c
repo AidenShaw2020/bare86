@@ -101,8 +101,8 @@ bool bare_gen8_configure(void)
     const uint32_t required = (1u << 19) | (1u << 26); /* CLFLUSH and SSE2/MFENCE */
     enabled = (cpu[3] & required) == required && ((cpu[1] >> 8) & 255u) == 8u &&
               gpu3d_probe();
-    bare_serial(enabled ? "Bare86: experimental Cherryview WGPU candidate\n" :
-                          "Bare86: Gen8 unavailable, using WGPU CPU renderer\n");
+    bare_serial(enabled ? "Fenix86: experimental Cherryview WGPU candidate\n" :
+                          "Fenix86: Gen8 unavailable, using WGPU CPU renderer\n");
     return enabled;
 }
 
@@ -113,7 +113,7 @@ static bool open_gen8(void)
     initialized = gpu3d_open();
     if (!initialized) {
         enabled = false;
-        bare_serial("Bare86: Gen8 initialization failed, using WGPU CPU renderer\n");
+        bare_serial("Fenix86: Gen8 initialization failed, using WGPU CPU renderer\n");
     }
     return initialized;
 }
@@ -187,7 +187,7 @@ static Gen8Scratch *draw_fill(unsigned width, unsigned height, unsigned pixel_by
     gpu3d_flush_cpu(stage->cpu, guarded_bytes);
     if (!draw_sync(&target, vertices, sizeof(vertices) / sizeof(vertices[0]))) {
         enabled = false;
-        bare_serial("Bare86: Gen8 fill submission failed, using WGPU fallback\n");
+        bare_serial("Fenix86: Gen8 fill submission failed, using WGPU fallback\n");
         return NULL;
     }
     gpu3d_flush_cpu(stage->cpu, guarded_bytes);
@@ -221,8 +221,8 @@ bool bare_gen8_fill(uint8_t *dst, uint32_t pitch, unsigned width, unsigned heigh
             !draw_fill(9, 5, pixel_bytes, color32 ? 0x00ff0380u : 0xfb01u))
             goto rejected;
         *qualified = GEN8_PASSED;
-        bare_serial(color32 ? "Bare86: Gen8 XRGB8888 fill self-test passed\n" :
-                              "Bare86: Gen8 RGB565 fill self-test passed\n");
+        bare_serial(color32 ? "Fenix86: Gen8 XRGB8888 fill self-test passed\n" :
+                              "Fenix86: Gen8 RGB565 fill self-test passed\n");
     }
 
     if (!color32)
@@ -264,8 +264,8 @@ bool bare_gen8_fill(uint8_t *dst, uint32_t pitch, unsigned width, unsigned heigh
 rejected:
     *qualified = GEN8_REJECTED;
     if (enabled)
-        bare_serial(color32 ? "Bare86: Gen8 XRGB8888 fill readback rejected\n" :
-                              "Bare86: Gen8 RGB565 fill readback rejected\n");
+        bare_serial(color32 ? "Fenix86: Gen8 XRGB8888 fill readback rejected\n" :
+                              "Fenix86: Gen8 RGB565 fill readback rejected\n");
     return false;
 }
 
@@ -447,7 +447,7 @@ static bool drain_private_draw(void)
     if (wait_for_room(0) && gpu3d_finish_draw())
         return true;
     enabled = false;
-    bare_serial("Bare86: private Gen8 draw failed, discarding window\n");
+    bare_serial("Fenix86: private Gen8 draw failed, discarding window\n");
     return false;
 }
 
@@ -579,7 +579,7 @@ static bool qualify_color(bool color32)
     gpu3d_flush_cpu(color->cpu, SIZE * PITCH);
     if (!draw_sync(&target, vertices, 3)) {
         enabled = false;
-        bare_serial("Bare86: Gen8 color self-test submission failed, using WGPU CPU renderer\n");
+        bare_serial("Fenix86: Gen8 color self-test submission failed, using WGPU CPU renderer\n");
         return false;
     }
     gpu3d_flush_cpu(color->cpu, SIZE * PITCH);
@@ -598,13 +598,13 @@ static bool qualify_color(bool color32)
                 goto mismatch;
     }
     *result = GEN8_PASSED;
-    bare_serial(color32 ? "Bare86: Gen8 XRGB8888 color self-test passed\n" :
-                          "Bare86: Gen8 RGB565 color self-test passed\n");
+    bare_serial(color32 ? "Fenix86: Gen8 XRGB8888 color self-test passed\n" :
+                          "Fenix86: Gen8 RGB565 color self-test passed\n");
     return true;
 
 mismatch:
-    bare_serial(color32 ? "Bare86: Gen8 XRGB8888 color self-test mismatch\n" :
-                          "Bare86: Gen8 RGB565 color self-test mismatch\n");
+    bare_serial(color32 ? "Fenix86: Gen8 XRGB8888 color self-test mismatch\n" :
+                          "Fenix86: Gen8 RGB565 color self-test mismatch\n");
     return false;
 }
 
@@ -719,7 +719,7 @@ static bool qualify_depth(unsigned pixel_bytes)
         gpu3d_flush_cpu(depth->cpu, TILE_WIDTH_BYTES * TILE_ROWS);
         if (!draw_sync(&target, vertices, 3)) {
             enabled = false;
-            bare_serial("Bare86: Gen8 Z16 self-test submission failed, using WGPU CPU renderer\n");
+            bare_serial("Fenix86: Gen8 Z16 self-test submission failed, using WGPU CPU renderer\n");
             return false;
         }
         gpu3d_flush_cpu(color->cpu, COLOR_PITCH * HEIGHT);
@@ -737,8 +737,8 @@ static bool qualify_depth(unsigned pixel_bytes)
                 const uint16_t expected_depth = passes && !read_only ? Z : Z - 1 + column_depth;
                 const uint32_t actual = color32 ? ((const uint32_t *)row)[x] : ((const uint16_t *)row)[x];
                 if (actual != expected_color || linear[y][x] != expected_depth) {
-                    bare_serial(color32 ? "Bare86: Gen8 XRGB8888 Z16 self-test mismatch\n" :
-                                          "Bare86: Gen8 RGB565 Z16 self-test mismatch\n");
+                    bare_serial(color32 ? "Fenix86: Gen8 XRGB8888 Z16 self-test mismatch\n" :
+                                          "Fenix86: Gen8 RGB565 Z16 self-test mismatch\n");
                     return false;
                 }
             }
@@ -746,8 +746,8 @@ static bool qualify_depth(unsigned pixel_bytes)
     }
 
     *result = GEN8_PASSED;
-    bare_serial(color32 ? "Bare86: Gen8 XRGB8888 Z16 self-test passed\n" :
-                          "Bare86: Gen8 RGB565 Z16 self-test passed\n");
+    bare_serial(color32 ? "Fenix86: Gen8 XRGB8888 Z16 self-test passed\n" :
+                          "Fenix86: Gen8 RGB565 Z16 self-test passed\n");
     return true;
 }
 
@@ -827,7 +827,7 @@ static bool qualify_projective_texture(void)
     gpu3d_flush_cpu(texture->cpu, SIZE * PITCH);
     if (!draw_sync(&target, vertices, 3)) {
         enabled = false;
-        bare_serial("Bare86: Gen8 projective self-test submission failed, using WGPU CPU renderer\n");
+        bare_serial("Fenix86: Gen8 projective self-test submission failed, using WGPU CPU renderer\n");
         return false;
     }
     gpu3d_flush_cpu(color->cpu, SIZE * PITCH);
@@ -844,13 +844,13 @@ static bool qualify_projective_texture(void)
                 expected = 0xff000000u | ((u + 1) * 32u << 16) | ((v + 1) * 32u << 8);
             }
             if (row[x] != expected) {
-                bare_serial("Bare86: Gen8 projective texture self-test mismatch\n");
+                bare_serial("Fenix86: Gen8 projective texture self-test mismatch\n");
                 return false;
             }
         }
     }
     projective_qualification = GEN8_PASSED;
-    bare_serial("Bare86: Gen8 projective texture self-test passed\n");
+    bare_serial("Fenix86: Gen8 projective texture self-test passed\n");
     return true;
 }
 
@@ -901,7 +901,7 @@ static bool qualify_texture_address(uint32_t flags)
     gpu3d_flush_cpu(texture->cpu, SIZE * PITCH);
     if (!draw_sync(&target, vertices, 3)) {
         enabled = false;
-        bare_serial("Bare86: Gen8 mixed address self-test submission failed, using WGPU CPU renderer\n");
+        bare_serial("Fenix86: Gen8 mixed address self-test submission failed, using WGPU CPU renderer\n");
         return false;
     }
     gpu3d_flush_cpu(color->cpu, SIZE * PITCH);
@@ -915,13 +915,13 @@ static bool qualify_texture_address(uint32_t flags)
         for (unsigned x = 0; x < SIZE; ++x) {
             const uint32_t expected = 3 * (2 * x + 1) + 4 * (2 * y + 1) < 24 ? sample : 0;
             if (row[x] != expected) {
-                bare_serial("Bare86: Gen8 mixed address self-test mismatch\n");
+                bare_serial("Fenix86: Gen8 mixed address self-test mismatch\n");
                 return false;
             }
         }
     }
     *result = GEN8_PASSED;
-    bare_serial("Bare86: Gen8 mixed address self-test passed\n");
+    bare_serial("Fenix86: Gen8 mixed address self-test passed\n");
     return true;
 }
 
@@ -1129,7 +1129,7 @@ bool bare_gen8_window_fill(void *opaque, const WgpuRectCommand *cmd)
     fill_vertices(vertices, cmd->dst.x, cmd->dst.y, cmd->width, cmd->height, cmd->color, false);
     if (!draw_sync(&target, vertices, 6)) {
         enabled = false;
-        bare_serial("Bare86: Gen8 offscreen fill failed, discarding window\n");
+        bare_serial("Fenix86: Gen8 offscreen fill failed, discarding window\n");
         return false;
     }
     mark_window_rows(&window, cmd->dst.y, cmd->dst.y + cmd->height);
@@ -1382,7 +1382,7 @@ static bool draw_group(uint8_t *lfb, const WgpuTriangleCommand *command,
         /* A failed submission may have touched private scratch only. Never
          * reuse those pages or publish them to the guest after a failure. */
         enabled = false;
-        bare_serial("Bare86: Gen8 draw failed, using WGPU CPU renderer\n");
+        bare_serial("Fenix86: Gen8 draw failed, using WGPU CPU renderer\n");
         return false;
     }
     if (pinned) {
@@ -1395,11 +1395,11 @@ static bool draw_group(uint8_t *lfb, const WgpuTriangleCommand *command,
         bare_render_commit_shaded(lfb, command, texture, stage->cpu, pitch, false);
         static bool reported_blend, reported_varying;
         if (blend && !reported_blend) {
-            bare_serial("Bare86: Gen8 shaded WGPU triangle with portable blending\n");
+            bare_serial("Fenix86: Gen8 shaded WGPU triangle with portable blending\n");
             reported_blend = true;
         }
         if (varying_depth && !reported_varying) {
-            bare_serial("Bare86: Gen8 shaded WGPU triangle with portable varying depth\n");
+            bare_serial("Fenix86: Gen8 shaded WGPU triangle with portable varying depth\n");
             reported_varying = true;
         }
         return true;
@@ -1413,7 +1413,7 @@ static bool draw_group(uint8_t *lfb, const WgpuTriangleCommand *command,
     }
     static bool reported;
     if (!reported && !direct) {
-        bare_serial("Bare86: Gen8 completed WGPU opaque triangle\n");
+        bare_serial("Fenix86: Gen8 completed WGPU opaque triangle\n");
         reported = true;
     }
     return true;
@@ -1566,7 +1566,7 @@ int bare_gen8_texture_prefix(uint8_t *lfb, const WgpuTextureTriangleCommand *com
     gpu3d_flush_cpu(stage->cpu, bytes);
     if (!draw_sync(&state, vertices, n * 3)) {
         enabled = false;
-        bare_serial("Bare86: Gen8 batch failed before publication\n");
+        bare_serial("Fenix86: Gen8 batch failed before publication\n");
         return 0;
     }
     gpu3d_flush_cpu(stage->cpu, bytes);

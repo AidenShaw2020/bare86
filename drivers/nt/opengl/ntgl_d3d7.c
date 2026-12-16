@@ -207,7 +207,7 @@ static int configure_texture(const V9X_R3D_ABI_TEXTURE *texture)
 
 static v9x_u32 V9X_R3D_CALL describe(V9X_R3D_ABI_DESCRIBE *out)
 {
-    static const char renderer[] = "Bare86 WGPU NT Direct3D HAL";
+    static const char renderer[] = "Fenix86 WGPU NT Direct3D HAL";
     unsigned i;
     if (out->struct_bytes != sizeof(*out)) return V9X_R3D_RESULT_ABI;
     out->abi_version = V9X_R3D_ABI_VERSION;

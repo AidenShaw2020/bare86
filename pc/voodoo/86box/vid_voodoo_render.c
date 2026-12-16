@@ -434,7 +434,7 @@ tex_read_4(voodoo_state_t *state, voodoo_texture_state_t *texture_state, int s, 
         dat[3].u = state->tex[tmu][state->lod][s + 1 + ((t + 1) << texture_state->tex_shift)];
     }
 
-#if defined(BARE86_BUILD) && defined(__x86_64__)
+#if defined(FENIX86_BUILD) && defined(__x86_64__)
     /* Four independent 16-bit lanes. Weights sum to 256, so even white
      * sums to 65280 per channel and cannot carry into an adjacent lane. */
     uint64_t channels = 0;
@@ -915,7 +915,7 @@ int voodoo_recomp = 0;
 int voodoo_recomp = 0;
 #endif
 
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 /* Opaque TMU0 texture modulated by interpolated RGB, with chroma key,
  * biased W test and 4x4 dithering. Leave all other combinations to the
  * general pipeline. Clipping and LOD selection are shared by both. */
@@ -947,12 +947,12 @@ voodoo_w_depth(uint64_t w)
 
 static void
 voodoo_half_triangle(voodoo_t *voodoo, voodoo_params_t *params, voodoo_state_t *state, int ystart, int yend, int odd_even
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
                      , VoodooRasterCounters *counters
 #endif
                      )
 {
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     /* Each invocation owns its result until the board joins both halves. */
     VoodooRasterCounters count = {0};
     const bool modulated = modulated_w_mode(voodoo, params);
@@ -1035,7 +1035,7 @@ voodoo_half_triangle(voodoo_t *voodoo, voodoo_params_t *params, voodoo_state_t *
 
     lod_per_span_part = (params->fbzColorPath & FBZCP_TEXTURE_ENABLED) && ((params->textureMode[0] & TEXTUREMODE_TPERSP_ST) || (voodoo->dual_tmus && (params->textureMode[1] & TEXTUREMODE_TPERSP_ST)));
 
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     if (fixed_mip)
         lod_per_span_part = 0;
 #endif
@@ -1275,7 +1275,7 @@ voodoo_half_triangle(voodoo_t *voodoo, voodoo_params_t *params, voodoo_state_t *
             state->x  = x;
             state->x2 = x2;
 
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
             if (modulated) {
                 const int step = state->xdir;
                 int n = (x2 - x) * step + 1;
@@ -1824,13 +1824,13 @@ next_line:
     voodoo->texture_cache[0][params->tex_entry[0]].refcount_r[odd_even]++;
     voodoo->texture_cache[1][params->tex_entry[1]].refcount_r[odd_even]++;
 #undef RASTER_COUNTER
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     *counters = count;
 #endif
 }
 
 void
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 voodoo_triangle_counted(voodoo_t *voodoo, voodoo_params_t *params, int odd_even,
                         VoodooRasterCounters *counters)
 #else
@@ -1848,7 +1848,7 @@ voodoo_triangle(voodoo_t *voodoo, voodoo_params_t *params, int odd_even)
 
     state.dx1 = state.dx2 = 0;
 
-#ifndef BARE86_BUILD
+#ifndef FENIX86_BUILD
     voodoo->tri_count++;
 #endif
 
@@ -1964,14 +1964,14 @@ voodoo_render_log("voodoo_triangle %i %i %i : vA %f, %f  vB %f, %f  vC %f, %f f 
     state.tmu[1].lod = LOD + lodbias;
     state.stipple = params->stipple;
 
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     voodoo_half_triangle(voodoo, params, &state, vertexAy_adjusted, vertexCy_adjusted, odd_even, counters);
 #else
     voodoo_half_triangle(voodoo, params, &state, vertexAy_adjusted, vertexCy_adjusted, odd_even);
 #endif
 }
 
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 void voodoo_triangle_commit(voodoo_t *voodoo, const VoodooRasterCounters *even,
                             const VoodooRasterCounters *odd)
 {

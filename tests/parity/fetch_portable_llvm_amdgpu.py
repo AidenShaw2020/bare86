@@ -52,7 +52,7 @@ def main():
     for fname, expected_sha, wanted in PACKAGES:
         url = BASE_URL + fname
         print(f"Fetching {fname} ...")
-        req = urllib.request.Request(url, headers={"User-Agent": "Bare86-Portable-Fetch/1.0"})
+        req = urllib.request.Request(url, headers={"User-Agent": "Fenix86-Portable-Fetch/1.0"})
         data = urllib.request.urlopen(req, timeout=120).read()
         got_sha = sha256(data).hexdigest()
         if got_sha != expected_sha:

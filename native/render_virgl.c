@@ -185,7 +185,7 @@ static void report_direct_scanout(void)
 {
     if (!reported_direct_scanout) {
         reported_direct_scanout = true;
-        bare_serial("Bare86: WGPU resident frame displayed without RAM readback\n");
+        bare_serial("Fenix86: WGPU resident frame displayed without RAM readback\n");
     }
 }
 
@@ -352,7 +352,7 @@ static bool open_queue(BarePci pci)
                 goto restore;
             cpu_pause();
         }
-        bare_serial("Bare86: reclaimed headless firmware VirtIO GPU\n");
+        bare_serial("Fenix86: reclaimed headless firmware VirtIO GPU\n");
     }
     REG16(common, 22) = 0;
     const uint64_t notify_offset = (uint64_t)regs.multiplier * REG16(common, 30);
@@ -402,7 +402,7 @@ static bool open_renderer(void)
     if (!find_device(&pci))
         return false;
     if (!queue.reusable && !open_queue(pci)) {
-        bare_serial("Bare86: VirtIO GPU has no usable VirGL queue\n");
+        bare_serial("Fenix86: VirtIO GPU has no usable VirGL queue\n");
         return false;
     }
     const uintptr_t backing = (uintptr_t)pixels;
@@ -413,7 +413,7 @@ static bool open_renderer(void)
     if (command(CTX_CREATE, 1, context, 18) && command(CREATE_3D, 0, create, 12) &&
         command(CTX_ATTACH, 1, resource, 2) && command(ATTACH_BACKING, 0, attach, 6))
         return true;
-    bare_serial("Bare86: VirGL context or staging resource rejected\n");
+    bare_serial("Fenix86: VirGL context or staging resource rejected\n");
     return false;
 }
 
@@ -535,7 +535,7 @@ static bool renderer_ready(void)
             if (pixels[y * SIDE + x] != sentinel)
                 ready = false;
     if (!ready)
-        bare_serial("Bare86: VirGL clear qualification failed\n");
+        bare_serial("Fenix86: VirGL clear qualification failed\n");
     return ready;
 }
 
@@ -545,14 +545,14 @@ bool bare_virgl_fill(uint8_t *dst, uint32_t pitch, unsigned width, unsigned heig
         return false;
     if (!clear_readback(color, width, height)) {
         ready = false;
-        bare_serial("Bare86: VirGL clear failed, using WGPU CPU renderer\n");
+        bare_serial("Fenix86: VirGL clear failed, using WGPU CPU renderer\n");
         return false;
     }
     for (unsigned y = 0; y < height; ++y)
         memcpy(dst + y * pitch, pixels + y * SIDE, width * sizeof(uint32_t));
     if (!context_cache.fill_reported) {
         context_cache.fill_reported = true;
-        bare_serial("Bare86: VirGL completed WGPU color fill\n");
+        bare_serial("Fenix86: VirGL completed WGPU color fill\n");
     }
     return true;
 }
@@ -1338,7 +1338,7 @@ static bool triangle_ready(void)
                 const bool cover = i == 0 ? x + y < 3 : i == 1 ? x + y >= 3 : x >= 1 && x + y < 3;
                 if (pixels[y * SIDE + x] != (cover ? (0xff000000u | rgb) : 0)) {
                     ready = false;
-                    bare_serial("Bare86: VirGL triangle qualification pixel mismatch\n");
+                    bare_serial("Fenix86: VirGL triangle qualification pixel mismatch\n");
                     return false;
                 }
             }
@@ -1355,7 +1355,7 @@ static bool texture_ready(void)
     cached->checked = true;
     if (!init_textures()) {
         ready = false;
-        bare_serial("Bare86: VirGL texture setup rejected\n");
+        bare_serial("Fenix86: VirGL texture setup rejected\n");
         return false;
     }
     const Point vertices[] = {{0, 0}, {128, 0}, {0, 128}};
@@ -1372,7 +1372,7 @@ static bool texture_ready(void)
         const uint32_t modulation = mode ? 0x9b6ad1 : 0xffffff;
         if (!draw_texture(vertices, uv, 16384, 5, 5, 2, 2, modulation, false, mode ? 0 : upload_words)) {
             ready = false;
-            bare_serial("Bare86: VirGL texture qualification command rejected\n");
+            bare_serial("Fenix86: VirGL texture qualification command rejected\n");
             return false;
         }
         for (unsigned y = 0; y < 5; ++y)
@@ -1380,7 +1380,7 @@ static bool texture_ready(void)
                 const uint32_t expected = x + y < 7 ? expected_colors[mode][(y >= 2 ? 2 : 0) + (x >= 2)] : 0;
                 if (pixels[y * SIDE + x] != expected) {
                     ready = false;
-                    bare_serial("Bare86: VirGL texture qualification expected ");
+                    bare_serial("Fenix86: VirGL texture qualification expected ");
                     bare_serial_hex(expected);
                     bare_serial(", read ");
                     bare_serial_hex(pixels[y * SIDE + x]);
@@ -1405,7 +1405,7 @@ static bool texture_ready(void)
             }
             if (pixels[y * SIDE + x] != expected) {
                 ready = false;
-                bare_serial("Bare86: VirGL perspective qualification expected ");
+                bare_serial("Fenix86: VirGL perspective qualification expected ");
                 bare_serial_hex(expected);
                 bare_serial(", read ");
                 bare_serial_hex(pixels[y * SIDE + x]);
@@ -1434,7 +1434,7 @@ static bool texture_ready(void)
             }
             if (pixels[y * SIDE + x] != expected) {
                 ready = false;
-                bare_serial("Bare86: VirGL bilinear qualification expected ");
+                bare_serial("Fenix86: VirGL bilinear qualification expected ");
                 bare_serial_hex(expected);
                 bare_serial(", read ");
                 bare_serial_hex(pixels[y * SIDE + x]);
@@ -1612,7 +1612,7 @@ static uint32_t stage_resident_texture(const uint8_t *lfb, const WgpuTriangleTex
             static bool reported;
             if (!reported) {
                 reported = true;
-                bare_serial("Bare86: VirGL allocated a size-matched resident texture slot\n");
+                bare_serial("Fenix86: VirGL allocated a size-matched resident texture slot\n");
             }
         } else if (!ready) {
             return 0;
@@ -1633,7 +1633,7 @@ static uint32_t stage_resident_texture(const uint8_t *lfb, const WgpuTriangleTex
     static bool reported_eviction;
     if (!same && slot->last_use && !reported_eviction) {
         reported_eviction = true;
-        bare_serial("Bare86: VirGL reused a resident texture slot\n");
+        bare_serial("Fenix86: VirGL reused a resident texture slot\n");
     }
     slot->last_use = ++resident_texture_clock;
     *upload = !unchanged;
@@ -1641,7 +1641,7 @@ static uint32_t stage_resident_texture(const uint8_t *lfb, const WgpuTriangleTex
         static bool reported_hit;
         if (!reported_hit) {
             reported_hit = true;
-            bare_serial("Bare86: VirGL resident texture cache hit\n");
+            bare_serial("Fenix86: VirGL resident texture cache hit\n");
         }
         return handle;
     }
@@ -1773,7 +1773,7 @@ bool bare_virgl_triangle(uint8_t *lfb, const WgpuTriangleCommand *cmd,
     }
     if (!complete) {
         ready = false;
-        bare_serial("Bare86: VirGL triangle failed, using WGPU CPU renderer\n");
+        bare_serial("Fenix86: VirGL triangle failed, using WGPU CPU renderer\n");
         return false;
     }
     if (sampled_texture || (cmd->flags & WGPU_TRIANGLE_DEPTH_TEST)) {
@@ -1781,7 +1781,7 @@ bool bare_virgl_triangle(uint8_t *lfb, const WgpuTriangleCommand *cmd,
         static bool reported_depth;
         if (!reported_depth && (cmd->flags & WGPU_TRIANGLE_DEPTH_TEST)) {
             reported_depth = true;
-            bare_serial("Bare86: VirGL shading completed with WGPU depth composition\n");
+            bare_serial("Fenix86: VirGL shading completed with WGPU depth composition\n");
         }
     } else {
         commit_opaque(lfb, cmd, &tile, pixels, SIDE, texture ? 0 : color & 0xff000000u);
@@ -1790,25 +1790,25 @@ bool bare_virgl_triangle(uint8_t *lfb, const WgpuTriangleCommand *cmd,
     if (sampled_texture && !reported_alpha &&
         (texture->flags & (WGPU_TEXTURE_BLEND_ALPHA | WGPU_TEXTURE_SAMPLE_ALPHA))) {
         reported_alpha = true;
-        bare_serial("Bare86: VirGL sampled WGPU texture alpha\n");
+        bare_serial("Fenix86: VirGL sampled WGPU texture alpha\n");
     }
     static bool reported_linear;
     if (texture && !reported_linear && (texture->flags & WGPU_TEXTURE_FILTER_LINEAR)) {
         reported_linear = true;
-        bare_serial("Bare86: VirGL filtered WGPU texture bilinearly\n");
+        bare_serial("Fenix86: VirGL filtered WGPU texture bilinearly\n");
     }
     static bool reported_perspective;
     if (texture && !reported_perspective &&
         (texture->vertices[0].q != texture->vertices[1].q ||
          texture->vertices[0].q != texture->vertices[2].q)) {
         reported_perspective = true;
-        bare_serial("Bare86: VirGL completed WGPU perspective texture\n");
+        bare_serial("Fenix86: VirGL completed WGPU perspective texture\n");
     }
     static bool reported[2];
     if (!reported[texture != NULL]) {
         reported[texture != NULL] = true;
-        bare_serial(texture ? "Bare86: VirGL completed WGPU textured triangle\n" :
-                              "Bare86: VirGL completed WGPU flat triangle\n");
+        bare_serial(texture ? "Fenix86: VirGL completed WGPU textured triangle\n" :
+                              "Fenix86: VirGL completed WGPU flat triangle\n");
     }
     return true;
 }
@@ -1907,7 +1907,7 @@ static bool atlas_ready(void)
                 const uint32_t pixel = atlas[(rows[i] + y) * SIDE + x];
                 if (pixel != expected) {
                     ready = false;
-                    bare_serial("Bare86: VirGL texture batch expected ");
+                    bare_serial("Fenix86: VirGL texture batch expected ");
                     bare_serial_hex(expected);
                     bare_serial(", read ");
                     bare_serial_hex(pixel);
@@ -2014,14 +2014,14 @@ static bool submit_resident_draw(const uint32_t *stream, unsigned words, bool fr
         static bool reported_copy;
         if (!reported_copy) {
             reported_copy = true;
-            bare_serial("Bare86: VirGL deferred a fenced front copy\n");
+            bare_serial("Fenix86: VirGL deferred a fenced front copy\n");
         }
         return true;
     }
     static bool reported;
     if (!reported) {
         reported = true;
-        bare_serial("Bare86: VirGL submitted a resident draw without waiting\n");
+        bare_serial("Fenix86: VirGL submitted a resident draw without waiting\n");
     }
     return true;
 }
@@ -2318,7 +2318,7 @@ static void publish_front_flush(void)
     static bool reported;
     if (!reported) {
         reported = true;
-        bare_serial("Bare86: VirGL deferred a fenced front flush\n");
+        bare_serial("Fenix86: VirGL deferred a fenced front flush\n");
     }
 }
 
@@ -2341,7 +2341,7 @@ static bool initialize_menu_scanout(unsigned width, unsigned height)
         menu_pixels = malloc(size);
     if (!menu_pixels) {
         menu_setup_failed = true;
-        bare_serial("Bare86: VirGL kept firmware scanout because OSD backing was unavailable\n");
+        bare_serial("Fenix86: VirGL kept firmware scanout because OSD backing was unavailable\n");
         return false;
     }
     const uint64_t backing = (uintptr_t)menu_pixels;
@@ -2352,7 +2352,7 @@ static bool initialize_menu_scanout(unsigned width, unsigned height)
     if (!command(CREATE_3D, 0, create, 12) || !command(CTX_ATTACH, 1, ctx, 2) ||
         !command(ATTACH_BACKING, 0, attach, 6)) {
         menu_setup_failed = true;
-        bare_serial("Bare86: VirGL kept firmware scanout because OSD setup failed\n");
+        bare_serial("Fenix86: VirGL kept firmware scanout because OSD setup failed\n");
         return false;
     }
     menu_width = width;
@@ -2412,7 +2412,7 @@ static bool present_cpu_surface(const uint32_t *source, unsigned width, unsigned
     static bool reported_crop;
     if (front_cpu_valid && !reported_crop && (right - left) * (bottom - top) < width * height) {
         reported_crop = true;
-        bare_serial("Bare86: VirGL uploaded a cropped software scanout\n");
+        bare_serial("Fenix86: VirGL uploaded a cropped software scanout\n");
     }
     return front_cpu_valid;
 }
@@ -2426,7 +2426,7 @@ bool bare_virgl_present_osd(const uint32_t *source, unsigned width, unsigned hei
         return false;
     if (!menu_active) {
         menu_active = true;
-        bare_serial("Bare86: VirGL displayed alternate OSD surface\n");
+        bare_serial("Fenix86: VirGL displayed alternate OSD surface\n");
     }
     return true;
 }
@@ -2441,8 +2441,8 @@ void bare_virgl_restore_scanout(void)
     front_cpu_valid = false;
     scanout_active = copy_full_frame(FRONT_RESOURCE, BACKUP_RESOURCE) && flush_front();
     front_gpu_valid = scanout_active;
-    bare_serial(scanout_active ? "Bare86: VirGL scanout restored after OSD\n" :
-                                      "Bare86: VirGL scanout restore failed\n");
+    bare_serial(scanout_active ? "Fenix86: VirGL scanout restored after OSD\n" :
+                                      "Fenix86: VirGL scanout restore failed\n");
 }
 
 bool bare_virgl_resident_release(void *opaque)
@@ -2467,7 +2467,7 @@ bool bare_virgl_present_legacy(const uint32_t *source, unsigned width, unsigned 
         scanout_active = false;
         legacy_visible = true;
         reported_direct_scanout = false;
-        bare_serial("Bare86: VirGL restored emulated VGA scanout\n");
+        bare_serial("Fenix86: VirGL restored emulated VGA scanout\n");
     }
     return true;
 }
@@ -2497,7 +2497,7 @@ bool bare_virgl_prepare_direct_scanout(void)
                   command(CTX_ATTACH, 1, attach, 2) && submit(surface, sizeof(surface) / sizeof(*surface)) &&
                   initialize_menu_scanout(front_width, front_height);
         if (cached->available)
-            bare_serial("Bare86: VirGL direct scanout and OSD backing available\n");
+            bare_serial("Fenix86: VirGL direct scanout and OSD backing available\n");
     }
     return cached->available;
 }
@@ -2640,7 +2640,7 @@ static bool wide_sync_triangle(uint8_t *lfb, const WgpuTriangleCommand *cmd,
     static bool reported;
     if (!reported) {
         reported = true;
-        bare_serial("Bare86: VirGL completed WGPU wide synchronous triangle\n");
+        bare_serial("Fenix86: VirGL completed WGPU wide synchronous triangle\n");
     }
     return true;
 }
@@ -2877,30 +2877,30 @@ static int texture_batch(uint8_t *lfb, const WgpuTextureTriangleCommand *command
         if (additive_triangles) {
             if (!reported_additive) {
                 reported_additive = true;
-                bare_serial("Bare86: VirGL kept an additive texture resident\n");
+                bare_serial("Fenix86: VirGL kept an additive texture resident\n");
             }
         }
         static bool reported_multiply;
         if (multiply_triangles && !reported_multiply) {
             reported_multiply = true;
-            bare_serial("Bare86: VirGL kept a multiply-blended texture resident\n");
+            bare_serial("Fenix86: VirGL kept a multiply-blended texture resident\n");
         }
         static bool reported_local;
         for (unsigned i = 0; !reported_local && i < count; ++i) {
             if (local_edges[i]) {
                 reported_local = true;
-                bare_serial("Bare86: VirGL kept a local-origin bilinear texture resident\n");
+                bare_serial("Fenix86: VirGL kept a local-origin bilinear texture resident\n");
             }
         }
         static bool reported_gradient, reported;
         if (drew_gradient && !reported_gradient) {
             reported_gradient = true;
-            bare_serial("Bare86: VirGL kept an interpolated RGBA texture resident\n");
+            bare_serial("Fenix86: VirGL kept an interpolated RGBA texture resident\n");
         }
         for (unsigned i = 0; !reported && i < count; ++i) {
             if (divisors[i] > 1) {
                 reported = true;
-                bare_serial("Bare86: VirGL kept a scaled affine texture resident\n");
+                bare_serial("Fenix86: VirGL kept a scaled affine texture resident\n");
             }
         }
         return count;
@@ -2916,11 +2916,11 @@ static int texture_batch(uint8_t *lfb, const WgpuTextureTriangleCommand *command
         static bool reported_composite, reported_alpha;
         if (tested_alpha && !reported_alpha) {
             reported_alpha = true;
-            bare_serial("Bare86: VirGL alpha-tested WGPU shared color on GPU\n");
+            bare_serial("Fenix86: VirGL alpha-tested WGPU shared color on GPU\n");
         }
         if (!reported_composite) {
             reported_composite = true;
-            bare_serial("Bare86: VirGL composited WGPU batch color on GPU\n");
+            bare_serial("Fenix86: VirGL composited WGPU batch color on GPU\n");
         }
     } else {
         for (unsigned i = 0; i < count; ++i)
@@ -2930,12 +2930,12 @@ static int texture_batch(uint8_t *lfb, const WgpuTextureTriangleCommand *command
     static bool reported;
     if (!reported) {
         reported = true;
-        bare_serial("Bare86: VirGL completed WGPU texture batch\n");
+        bare_serial("Fenix86: VirGL completed WGPU texture batch\n");
     }
     static bool reported_large;
     if (count > WGPU_TEXTURE_BATCH_MAX && !reported_large) {
         reported_large = true;
-        bare_serial("Bare86: VirGL completed WGPU large texture batch\n");
+        bare_serial("Fenix86: VirGL completed WGPU large texture batch\n");
     }
     return count;
 }
@@ -3096,11 +3096,11 @@ static bool queue_resident_gradient(void *opaque, const WgpuTriangleCommand *cmd
     static bool reported, reported_mul;
     if (accepted && divisor > 1 && !reported) {
         reported = true;
-        bare_serial("Bare86: VirGL kept a scaled untextured gradient resident\n");
+        bare_serial("Fenix86: VirGL kept a scaled untextured gradient resident\n");
     }
     if (accepted && multiply && !reported_mul) {
         reported_mul = true;
-        bare_serial("Bare86: VirGL kept a multiply-blended gradient resident\n");
+        bare_serial("Fenix86: VirGL kept a multiply-blended gradient resident\n");
     }
     return accepted;
 }
@@ -3186,7 +3186,7 @@ bool bare_virgl_resident_fill(void *opaque, const WgpuRectCommand *cmd)
     static bool logged;
     if (!logged) {
         logged = true;
-        bare_serial("Bare86: VirGL kept a color fill on its resident target\n");
+        bare_serial("Fenix86: VirGL kept a color fill on its resident target\n");
     }
     return true;
 }
@@ -3242,8 +3242,8 @@ bool bare_virgl_resident_end(void *opaque)
         static bool reported;
         if (!reported) {
             reported = true;
-            bare_serial("Bare86: VirGL blended WGPU batch RGB565 on GPU\n");
-            bare_serial("Bare86: VirGL synchronized WGPU resident color window\n");
+            bare_serial("Fenix86: VirGL blended WGPU batch RGB565 on GPU\n");
+            bare_serial("Fenix86: VirGL synchronized WGPU resident color window\n");
         }
     }
     return true;
@@ -3276,14 +3276,14 @@ static bool attach_backup_backing(void)
     if (!backup_pixels)
         backup_pixels = malloc(size);
     if (!backup_pixels) {
-        bare_serial("Bare86: S3 VirGL backup allocation failed\n");
+        bare_serial("Fenix86: S3 VirGL backup allocation failed\n");
         return false;
     }
     const uint64_t address = (uintptr_t)backup_pixels;
     const uint32_t attach[] = {BACKUP_RESOURCE, 1, (uint32_t)address, (uint32_t)(address >> 32), size, 0};
     context_cache.backup_backing_attached = command(ATTACH_BACKING, 0, attach, sizeof(attach) / sizeof(*attach));
     if (!context_cache.backup_backing_attached)
-        bare_serial("Bare86: S3 VirGL backup attachment failed\n");
+        bare_serial("Fenix86: S3 VirGL backup attachment failed\n");
     return context_cache.backup_backing_attached;
 }
 
@@ -3306,7 +3306,7 @@ static bool save_image(uint32_t resource, unsigned width, unsigned height,
                        uint32_t *backing, uint8_t digest[32])
 {
     if (!backing) {
-        bare_serial("Bare86: S3 VirGL image backing missing\n");
+        bare_serial("Fenix86: S3 VirGL image backing missing\n");
         return false;
     }
     const unsigned bytes = width * height * sizeof(*backing);
@@ -3380,17 +3380,17 @@ static bool save_gpu_images(void)
         return false;
     if (s3_images.bound && !save_image(FRONT_RESOURCE, front_width, front_height, menu_pixels,
                                         s3_images.front_digest)) {
-        bare_serial("Bare86: S3 VirGL front readback failed\n");
+        bare_serial("Fenix86: S3 VirGL front readback failed\n");
         front_cpu_valid = false;
         return false;
     }
     if (s3_images.backup && !save_image(BACKUP_RESOURCE, front_width, front_height, backup_pixels,
                                          s3_images.backup_digest)) {
-        bare_serial("Bare86: S3 VirGL backup readback failed\n");
+        bare_serial("Fenix86: S3 VirGL backup readback failed\n");
         return false;
     }
     if (s3_images.required)
-        bare_serial("Bare86: S3 VirGL live images captured\n");
+        bare_serial("Fenix86: S3 VirGL live images captured\n");
     return true;
 }
 
@@ -3429,7 +3429,7 @@ static bool restore_gpu_images(void)
     front_content_width = s3_images.content_width;
     front_content_height = s3_images.content_height;
     if (s3_images.required)
-        bare_serial("Bare86: S3 VirGL live images restored and verified\n");
+        bare_serial("Fenix86: S3 VirGL live images restored and verified\n");
     return true;
 }
 
@@ -3511,7 +3511,7 @@ bool bare_virgl_s3_suspend(void)
             ready = false;
             return false;
         }
-        bare_serial("Bare86: S3 VirGL context drained\n");
+        bare_serial("Fenix86: S3 VirGL context drained\n");
         if (!save_gpu_images())
             return false;
     }
@@ -3528,7 +3528,7 @@ bool bare_virgl_s3_suspend(void)
         if (resources[i] && !command(RESOURCE_UNREF, 0, unref, sizeof(unref) / sizeof(*unref)))
             return false;
     }
-    bare_serial("Bare86: S3 VirGL resources retired\n");
+    bare_serial("Fenix86: S3 VirGL resources retired\n");
 
     s3_gpu.command = (uint16_t)bare_pci_read(queue.pci, 4);
     for (unsigned i = 0; i < sizeof(s3_gpu.bars) / sizeof(*s3_gpu.bars); ++i)
@@ -3547,8 +3547,8 @@ bool bare_virgl_s3_suspend(void)
     s3_gpu.recreate = recreate;
     s3_gpu.direct = direct;
     forget_context();
-    bare_serial(recreate ? "Bare86: S3 VirGL empty queue DMA disabled\n" :
-                          "Bare86: S3 VirGL queue reset and DMA disabled\n");
+    bare_serial(recreate ? "Fenix86: S3 VirGL empty queue DMA disabled\n" :
+                          "Fenix86: S3 VirGL queue reset and DMA disabled\n");
     return true;
 }
 
@@ -3608,7 +3608,7 @@ bool bare_virgl_s3_resume(bool primary_vga)
                     queue.restart_blocked = true;
                     return disarm_gpu_dma() && !s3_images.required;
                 }
-                bare_serial("Bare86: S3 VirGL retained empty queue verified\n");
+                bare_serial("Fenix86: S3 VirGL retained empty queue verified\n");
             }
             attempted = false;
             const bool recreated = renderer_ready() &&
@@ -3619,7 +3619,7 @@ bool bare_virgl_s3_resume(bool primary_vga)
                    Bind the existing CPU frame through VirGL when it had no front. */
                 if (primary_vga && context_cache.direct.available && !front_bound)
                     legacy_requested = true;
-                bare_serial("Bare86: S3 VirGL context recreated\n");
+                bare_serial("Fenix86: S3 VirGL context recreated\n");
                 s3_images.retiring = s3_images.required = false;
                 return true;
             }
@@ -3633,9 +3633,9 @@ bool bare_virgl_s3_resume(bool primary_vga)
         queue.restart_blocked = true;
     }
     if (s3_images.required) {
-        bare_serial("Bare86: S3 VirGL live image recovery incomplete\n");
+        bare_serial("Fenix86: S3 VirGL live image recovery incomplete\n");
         return false;
     }
-    bare_serial("Bare86: S3 VirGL context unavailable, using CPU rendering\n");
+    bare_serial("Fenix86: S3 VirGL context unavailable, using CPU rendering\n");
     return true;
 }

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_ACPI_POWER_H
-#define BARE86_ACPI_POWER_H
+#ifndef FENIX86_ACPI_POWER_H
+#define FENIX86_ACPI_POWER_H
 
 #include <stdint.h>
 

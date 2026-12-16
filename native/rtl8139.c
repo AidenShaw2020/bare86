@@ -316,7 +316,7 @@ bool bare_rtl8139_attach(BarePci pci, NE2000State *card)
     ne2000_set_host(&adapter);
     memcpy(resume_mac, mac, sizeof(resume_mac));
     bare_ethernet_set_sleep_ops(pci, &rtl8139_sleep_ops);
-    bare_serial(cplus ? "Bare86: Realtek RTL8139 Ethernet attached via C+ descriptors\n" :
-                       "Bare86: Realtek RTL8139 Ethernet attached\n");
+    bare_serial(cplus ? "Fenix86: Realtek RTL8139 Ethernet attached via C+ descriptors\n" :
+                       "Fenix86: Realtek RTL8139 Ethernet attached\n");
     return true;
 }

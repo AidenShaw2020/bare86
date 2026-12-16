@@ -7,4 +7,4 @@ _bare_logo_pixels:
 .globl bare_logo_pixels
 bare_logo_pixels:
 #endif
-.incbin "native/assets/bare86-splash.rgb"
+.incbin "native/assets/fenix86-splash.rgb"

@@ -48,6 +48,6 @@ wgpunt.sys,,,0x00000004
 wgpunt.sys=1
 
 [Strings]
-Provider="Bare86 project"
-Device="Bare86 WGPU co-processor (NT bridge)"
-Disk="Bare86 WGPU driver CD"
+Provider="Fenix86 project"
+Device="Fenix86 WGPU co-processor (NT bridge)"
+Disk="Fenix86 WGPU driver CD"

@@ -1,6 +1,6 @@
 """Independent GPU 3D Command-Stream & State-Object Spec Decoder + Negative Corruption Suite.
 
-Zero shared C code with Bare86's encoder or mock. Decodes raw hex dwords emitted by active
+Zero shared C code with Fenix86's encoder or mock. Decodes raw hex dwords emitted by active
 native/gpu_universal/gpu_3d_pipeline.c against versioned upstream hardware specifications:
   - Intel Gen 9 & Xe-HPG: Mesa gen9.xml / gen125.xml & Intel PRM Vol 2a/2b
   - AMD Polaris & RDNA 3: Linux amdgpu sid.h / gfx_8_0_d.h / Mesa radeonsi
@@ -251,6 +251,8 @@ def decode_intel(cmds: list[int], state: list[int], gen: str) -> dict:
         elif subop == 0x7809:  # 3DSTATE_VERTEX_ELEMENTS (4 elements = 9 DW; Gen4.5-5 requires DestOffset 0/4/8/12 in DW1[7:0]!)
             assert length == 9, f"Intel VE must be 9 DW (VUE Header + 3 attrs), got {length}"
             d_off = (0, 4, 8, 12) if is_gen45_5 else (0, 0, 0, 0)
+            valid = 1 << (26 if is_gen45_5 else 25)
+            assert list(pkt[1:9:2]) == [valid, valid, valid | 16, valid | 0x850020], "Intel VE valid, VB index, format or offset"
             assert pkt[2] == (0x22220000 | d_off[0]), f"Slot 0 VUE Header mismatch: {pkt[2]:#x}"
             assert pkt[4] == (0x11110000 | d_off[1]), f"Slot 1 clip.xyzw mismatch: {pkt[4]:#x}"
             assert pkt[6] == (0x11110000 | d_off[2]), f"Slot 2 color.rgba mismatch: {pkt[6]:#x}"

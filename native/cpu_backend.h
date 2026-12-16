@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_CPU_BACKEND_H
-#define BARE86_CPU_BACKEND_H
+#ifndef FENIX86_CPU_BACKEND_H
+#define FENIX86_CPU_BACKEND_H
 
 #include "x86.h"
 #include "svm.h"
@@ -57,13 +57,13 @@ static bool bare_auto_cpu(PC *pc)
     const bool svm = extended && (ext[2] & (1u << 2));
     const bool vmx = (leaf[2] & (1u << 5)) != 0;
     if (!vmx && !svm) {
-        bare_serial("Bare86: no host VMX or SVM\n");
+        bare_serial("Fenix86: no host VMX or SVM\n");
         return false;
     }
 #if UINTPTR_MAX == UINT32_MAX
     BareHostMode saved;
     if (!extended || !(ext[3] & (1u << 29)) || !bare_host_pae(&saved, leaf[3])) {
-        bare_serial("Bare86: IA-32 host paging prerequisites unavailable\n");
+        bare_serial("Fenix86: IA-32 host paging prerequisites unavailable\n");
         return false;
     }
 #endif

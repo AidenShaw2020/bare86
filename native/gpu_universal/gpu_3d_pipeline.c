@@ -263,6 +263,7 @@ static void write_intel_surface_state(BareGpuArch arch, uint32_t *ss, uint64_t a
 
 /* Intel 3D state-object encoder covering ALL 13 Intel architectures (Gen 4.5 .. Xe3). */
 static size_t encode_intel_3d(const BareGpuProfile *prof, const BareGpuTriOp *op,
+                              const BareGpuVertex3D *more, unsigned count,
                               uint32_t *out, size_t max_dwords)
 {
     if (max_dwords < 232u) return 0;
@@ -403,6 +404,14 @@ static size_t encode_intel_3d(const BareGpuProfile *prof, const BareGpuTriOp *op
     vp[15] = u32_ratio_to_f32_bits(op->height - 1u, 1u); /* Y Max ViewPort = height - 1 (float32!) */
 
     populate_vbo(st, op);
+    for (unsigned i = 1; i < count; ++i) {
+        BareGpuTriOp next = *op;
+        for (unsigned j = 0; j < 3; ++j)
+            next.v[j] = more[(i - 1u) * 3u + j];
+        if (!tri_op_valid(&next)) return 0;
+        /* Each triangle keeps its own reciprocal-W normalization. */
+        populate_vbo(st + i * (3u * VERTEX_STRIDE_BYTES / 4u), &next);
+    }
     __atomic_thread_fence(__ATOMIC_RELEASE);
 
     size_t n = 0;
@@ -775,7 +784,7 @@ static size_t encode_intel_3d(const BareGpuProfile *prof, const BareGpuTriOp *op
                (VERTEX_STRIDE_BYTES & 0xFFFu);
     out[n++] = (uint32_t)vb_gpu;
     out[n++] = addr64 ? (uint32_t)(vb_gpu >> 32) : (uint32_t)(vb_gpu + 3u * VERTEX_STRIDE_BYTES - 1u);
-    out[n++] = addr64 ? (3u * VERTEX_STRIDE_BYTES) : 0u;
+    out[n++] = addr64 ? (count * 3u * VERTEX_STRIDE_BYTES) : 0u;
 
     /* P47b/P156/P178: 3DSTATE_VERTEX_ELEMENTS (9 DW = 4 elements per Intel PRM / Mesa gen45..gen125.xml):
      *   Gen 4.5-5 require explicit Destination Element Offset in DW1[7:0] (0, 4, 8, 12 dwords); Gen 6+ MBZ!
@@ -783,12 +792,14 @@ static size_t encode_intel_3d(const BareGpuProfile *prof, const BareGpuTriOp *op
      *   Slot 1: Clip Pos   (clip.xyzw @ +0, R32G32B32A32_FLOAT = 0x11110000)
      *   Slot 2: Color      (color.rgba @ +16, R32G32B32A32_FLOAT = 0x11110000)
      *   Slot 3: Texcoord   (u,v,0,1 @ +32, R32G32_FLOAT = 0x11230000) */
+    /* Gen6+ moves Valid down one bit to make room for a 6-bit VB index. */
+    const uint32_t ve_valid = arch <= BARE_GPU_INTEL_GEN5 ? (1u << 26) : (1u << 25);
     const bool ve_dest_off = (arch <= BARE_GPU_INTEL_GEN5);
     out[n++] = (3u << 29) | (3u << 27) | (0u << 24) | (0x09u << 16) | (9u - 2u);
-    out[n++] = (1u << 26) | (INTEL_FMT_R32G32B32A32_FLOAT << 16) | 0u;  out[n++] = 0x22220000u | (ve_dest_off ? 0u  : 0u); /* Slot 0 */
-    out[n++] = (1u << 26) | (INTEL_FMT_R32G32B32A32_FLOAT << 16) | 0u;  out[n++] = 0x11110000u | (ve_dest_off ? 4u  : 0u); /* Slot 1 */
-    out[n++] = (1u << 26) | (INTEL_FMT_R32G32B32A32_FLOAT << 16) | 16u; out[n++] = 0x11110000u | (ve_dest_off ? 8u  : 0u); /* Slot 2 */
-    out[n++] = (1u << 26) | (INTEL_FMT_R32G32_FLOAT << 16)       | 32u; out[n++] = 0x11230000u | (ve_dest_off ? 12u : 0u); /* Slot 3 */
+    out[n++] = ve_valid | (INTEL_FMT_R32G32B32A32_FLOAT << 16) | 0u;  out[n++] = 0x22220000u | (ve_dest_off ? 0u  : 0u); /* Slot 0 */
+    out[n++] = ve_valid | (INTEL_FMT_R32G32B32A32_FLOAT << 16) | 0u;  out[n++] = 0x11110000u | (ve_dest_off ? 4u  : 0u); /* Slot 1 */
+    out[n++] = ve_valid | (INTEL_FMT_R32G32B32A32_FLOAT << 16) | 16u; out[n++] = 0x11110000u | (ve_dest_off ? 8u  : 0u); /* Slot 2 */
+    out[n++] = ve_valid | (INTEL_FMT_R32G32_FLOAT << 16)       | 32u; out[n++] = 0x11230000u | (ve_dest_off ? 12u : 0u); /* Slot 3 */
 
     /* 3DSTATE_DRAWING_RECTANGLE (4 DW across all Intel gens) */
     out[n++] = (3u << 29) | (3u << 27) | (1u << 24) | (0x00u << 16) | (4u - 2u);
@@ -802,7 +813,7 @@ static size_t encode_intel_3d(const BareGpuProfile *prof, const BareGpuTriOp *op
         out[n++] = 3u; out[n++] = 0u; out[n++] = 1u; out[n++] = 0u; out[n++] = 0u;
     } else {
         out[n++] = (3u << 29) | (3u << 27) | (3u << 24) | (0x00u << 16) | (7u - 2u);
-        out[n++] = 0x04u; out[n++] = 3u; out[n++] = 0u; out[n++] = 1u; out[n++] = 0u; out[n++] = 0u;
+        out[n++] = 0x04u; out[n++] = count * 3u; out[n++] = 0u; out[n++] = 1u; out[n++] = 0u; out[n++] = 0u;
     }
 
     /* PIPE_CONTROL per official Mesa gen45/gen50/gen60/gen70/gen90/gen125.xml:
@@ -1042,7 +1053,7 @@ static size_t encode_amd_3d(const BareGpuProfile *prof, const BareGpuTriOp *op,
         : 0u;
 
     /* TeraScale 1-3 ONLY (r600d.h / evergreend.h): SX_ALPHA_TEST_CONTROL (0x0104) + SX_ALPHA_REF (0x0105).
-     * On GCN 1..RDNA 4 (gfx_8_0_d.h), 0xa104 does NOT exist and 0xa105 is mmCB_BLEND_RED — NEVER write 0x0104 on GCN+!
+     * On GCN 1..RDNA 4 (gfx_8_0_d.h), 0xa104 does NOT exist and 0xa105 is mmCB_BLEND_RED â€” NEVER write 0x0104 on GCN+!
      * GCN+ passes alpha-test state & ref to the PS via SPI_SHADER_USER_DATA_PS_6..7 (0x0012) below. */
     const bool amd_atest = (op->wgpu_flags & WGPU_TRIANGLE_ALPHA_TEST) != 0u;
     const uint32_t amd_acmp = (op->wgpu_flags & WGPU_TRIANGLE_ALPHA_COMPARE_MASK) >> WGPU_TRIANGLE_ALPHA_COMPARE_SHIFT;
@@ -1678,9 +1689,21 @@ size_t bare_gpu_encode_triangle(const BareGpuProfile *prof, const BareGpuTriOp *
     if (!prof || !tri_op_valid(op) || !out_dwords || !max_dwords)
         return 0;
     switch (prof->vendor) {
-    case BARE_GPU_VENDOR_INTEL:  return encode_intel_3d(prof, op, out_dwords, max_dwords);
+    case BARE_GPU_VENDOR_INTEL:  return encode_intel_3d(prof, op, NULL, 1u, out_dwords, max_dwords);
     case BARE_GPU_VENDOR_AMD:    return encode_amd_3d(prof, op, out_dwords, max_dwords);
     case BARE_GPU_VENDOR_NVIDIA: return encode_nvidia_3d(prof, op, out_dwords, max_dwords);
     default: return 0;
     }
+}
+
+_Static_assert(STATE_VB_OFF + BARE_GEN9_TRI_LIMIT * 3u * VERTEX_STRIDE_BYTES <= 4096u,
+               "Gen9 triangle list exceeds the mapped state page");
+size_t bare_gpu_encode_gen9_list(const BareGpuProfile *prof, const BareGpuTriOp *op,
+                                 const BareGpuVertex3D *more, unsigned count,
+                                 uint32_t *out, size_t max_dwords)
+{
+    if (!prof || prof->vendor != BARE_GPU_VENDOR_INTEL || prof->arch != BARE_GPU_INTEL_GEN9 ||
+        !tri_op_valid(op) || !out || !more || count < 2u || count > BARE_GEN9_TRI_LIMIT)
+        return 0;
+    return encode_intel_3d(prof, op, more, count, out, max_dwords);
 }

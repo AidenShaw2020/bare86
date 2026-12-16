@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Hosted userspace shadow for native/x86.h used strictly by test_s3_suspend_rollback.c. */
-#ifndef BARE86_X86_H
-#define BARE86_X86_H
+#ifndef FENIX86_X86_H
+#define FENIX86_X86_H
 
 #include <stdint.h>
 

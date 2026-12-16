@@ -20,8 +20,8 @@ static void draw(void)
     osd_print(13, 5, "IPv4", OSD_ATTR_NORMAL);
     osd_print(44, 5, "DHCP", OSD_ATTR_VALUE);
     osd_print(13, 6, "Username", OSD_ATTR_NORMAL);
-    osd_print(44, 6, "bare86", OSD_ATTR_VALUE);
-    const char *labels[] = {"Temporary password", "Write to Bare86", running ? "Stop FTP" : "Start FTP", "Restart computer"};
+    osd_print(44, 6, "fenix86", OSD_ATTR_VALUE);
+    const char *labels[] = {"Temporary password", "Write to Fenix86", running ? "Stop FTP" : "Start FTP", "Restart computer"};
     for (unsigned i = 0; i < 4; ++i) {
         int y = i < 2 ? 7+i : 15+i;
         uint8_t attr = i == row ? OSD_ATTR_SELECTED : OSD_ATTR_NORMAL;
@@ -47,7 +47,7 @@ static void draw(void)
     osd_print(12, 21, "Arrows choose    Enter select    Esc restart", OSD_ATTR_HINT);
     if (confirm) {
         osd_draw_box_titled(13, 8, 54, 7, "Confirm", OSD_ATTR_NORMAL);
-        osd_print(16, 10, row == 1 ? "Allow writes to all Bare86 system partitions?" :
+        osd_print(16, 10, row == 1 ? "Allow writes to all Fenix86 system partitions?" :
                                      "Stop FTP and restart the computer?", OSD_ATTR_HIGHLIGHT);
         osd_print(16, 12, "Y  Confirm               Esc  Cancel", OSD_ATTR_NORMAL);
     }
@@ -55,12 +55,12 @@ static void draw(void)
 
 void bare_ftp_open(void)
 {
-    strcpy(cfg.user, "bare86");
+    strcpy(cfg.user, "fenix86");
     cfg.enabled = cfg.dhcp = true;
     osd_init();
     osd_show();
     draw();
-    bare_serial("Bare86: FTP panel ready\n");
+    bare_serial("Fenix86: FTP panel ready\n");
 }
 
 static void stop(void)
@@ -69,7 +69,7 @@ static void stop(void)
     running = cfg.esp_write = false;
     memset(cfg.password, 0, sizeof(cfg.password));
     length = 0;
-    bare_serial("Bare86: FTP stopped\n");
+    bare_serial("Fenix86: FTP stopped\n");
 }
 
 void bare_ftp_key(unsigned key)
@@ -103,7 +103,7 @@ void bare_ftp_key(unsigned key)
             bare_ftp_access(cfg.esp_write);
             extras_ftp_start(&cfg);
             running = true;
-            bare_serial("Bare86: FTP requested\n");
+            bare_serial("Fenix86: FTP requested\n");
         }
     }
     draw();
@@ -114,7 +114,7 @@ bool bare_ftp_step(void)
     if (running) {
         bare_net_poll();
         if (extras_ftp_poll()) {
-            if (extras_ftp_lease()) bare_serial("Bare86: FTP network ready\n");
+            if (extras_ftp_lease()) bare_serial("Fenix86: FTP network ready\n");
             draw();
         }
     }

@@ -300,8 +300,8 @@ void bare_nvme_scan(bool high_mmio, unsigned guest_drives, bool want_settings)
         read_pages[i] = (BareStoragePage){.size = ns->bytes, .data = read_data[i],
                                          .block_bytes = ns->block_bytes, .buffer_bytes = sizeof(read_data[i]),
                                          .fetch = i == 0 ? fetch_primary : fetch_secondary};
-        bare_serial(i == 0 ? "Bare86: NVMe companion attached\n" :
-                             "Bare86: NVMe games companion attached\n");
+        bare_serial(i == 0 ? "Fenix86: NVMe companion attached\n" :
+                             "Fenix86: NVMe games companion attached\n");
     }
 }
 
@@ -316,7 +316,7 @@ static bool fetch_blocks(uint32_t nsid, uint32_t block, unsigned blocks, void *o
         return false;
     if (blocks > 1 && !reported_batch) {
         reported_batch = true;
-        bare_serial("Bare86: NVMe multi-block read completed\n");
+        bare_serial("Fenix86: NVMe multi-block read completed\n");
     }
     return true;
 }
@@ -652,7 +652,7 @@ void bare_s3_nvme_abort(void)
         saved->driver->failed = true;
     }
     active = NULL;
-    bare_serial(cleared ? "Bare86: S3 nvme dma cleaned\n" : "Bare86: S3 nvme dma cleanup unconfirmed\n");
+    bare_serial(cleared ? "Fenix86: S3 nvme dma cleaned\n" : "Fenix86: S3 nvme dma cleanup unconfirmed\n");
 }
 
 static bool s3_restore_controller(const NvmeS3Controller *saved)
@@ -692,16 +692,16 @@ bool bare_s3_nvme_resume(void)
         active = saved->disk->controller;
         uint8_t identity[40];
         if (!s3_namespace_identity(saved->disk, identity) || memcmp(identity, saved->identity, sizeof(identity))) {
-            bare_serial("Bare86: S3 nvme identity rejected\n");
+            bare_serial("Fenix86: S3 nvme identity rejected\n");
             bare_s3_nvme_abort();
             return false;
         }
-        bare_serial("Bare86: S3 nvme namespace restored\n");
+        bare_serial("Fenix86: S3 nvme namespace restored\n");
     }
     for (unsigned i = 0; i < guest_count; ++i)
         read_pages[i].blocks = 0;
     active = NULL;
-    bare_serial("Bare86: S3 nvme dma restored\n");
+    bare_serial("Fenix86: S3 nvme dma restored\n");
     return true;
 }
 
@@ -725,6 +725,6 @@ bool bare_s3_nvme_suspend(void)
         }
     }
     active = NULL;
-    bare_serial("Bare86: S3 nvme dma stopped\n");
+    bare_serial("Fenix86: S3 nvme dma stopped\n");
     return true;
 }

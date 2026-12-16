@@ -290,10 +290,10 @@ def main():
                 screenshot("native")
                 result = log.read_text()
                 bus = "NVMe 1" if nvme else "AHCI 0"
-                status = "FAIL   Bare86 header mismatch" if args.broken_header else "PASS"
+                status = "FAIL   Fenix86 header mismatch" if args.broken_header else "PASS"
                 assert f"native disk test {bus}   {status}" in result, result[-600:]
                 if not args.broken_header:
-                    assert "Bare86 header OK" in result
+                    assert "Fenix86 header OK" in result
                 key("ret")
                 wait("HARDWARE TEST", 2)
                 screenshot("returned")

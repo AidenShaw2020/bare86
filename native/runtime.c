@@ -205,21 +205,21 @@ static bool bios_esp_visit_disk(BareEspBlockRead read_fn, void *read_ctx, void *
     if (st == BARE_ESP_FW_OK && buf && bytes) {
         bare_gpu_driver_set_fw_bundle((BareSpan){(uint64_t)(uintptr_t)buf, bytes});
         if (bare_gpu_driver_load_boot_fw_bundle() > 0u) {
-            bare_serial("Bare86: BIOS loaded SHA-256 verified GPUFW from ESP (");
+            bare_serial("Fenix86: BIOS loaded SHA-256 verified GPUFW from ESP (");
             bare_serial(ctx->bus_label);
             bare_serial(")\n");
             return true;
         }
         bare_gpu_driver_set_fw_bundle((BareSpan){0u, 0u});
-        bare_serial("Bare86: BIOS rejected corrupt ESP GPUFW (CPU fallback)\n");
+        bare_serial("Fenix86: BIOS rejected corrupt ESP GPUFW (CPU fallback)\n");
         return true;
     }
     if (st == BARE_ESP_FW_OVER_RAM_LIMIT) {
-        bare_serial("Bare86: BIOS skipped ESP GPUFW (insufficient RAM, CPU fallback)\n");
+        bare_serial("Fenix86: BIOS skipped ESP GPUFW (insufficient RAM, CPU fallback)\n");
         return true;
     }
     if (st == BARE_ESP_FW_BAD_HEADER || st == BARE_ESP_FW_TRUNCATED) {
-        bare_serial("Bare86: BIOS rejected invalid/truncated ESP GPUFW (CPU fallback)\n");
+        bare_serial("Fenix86: BIOS rejected invalid/truncated ESP GPUFW (CPU fallback)\n");
         return true;
     }
     return false;
@@ -328,15 +328,15 @@ _Noreturn void bare_runtime(const BareBoot *boot)
     if (!boot || boot->magic != BARE_BOOT_MAGIC || boot->version != BARE_BOOT_VERSION ||
         boot->size != sizeof(*boot) || boot->range_count > BARE_MAX_RANGES ||
         boot->cpu_bits != sizeof(uintptr_t) * 8) {
-        bare_serial("Bare86: invalid boot information\n");
+        bare_serial("Fenix86: invalid boot information\n");
         bare_halt();
     }
-    bare_serial(boot->firmware == BARE_UEFI ? "Bare86: after ExitBootServices " :
-                                             "Bare86: after BIOS handoff ");
+    bare_serial(boot->firmware == BARE_UEFI ? "Fenix86: after ExitBootServices " :
+                                             "Fenix86: after BIOS handoff ");
     bare_serial(boot->cpu_bits == 64 ? "x86-64\n" : "IA-32\n");
     uint32_t cpuid_info[4];
     cpuid(1, 0, cpuid_info);
-    bare_serial((cpuid_info[2] & (1u << 5)) ? "Bare86: host VMX=yes" : "Bare86: host VMX=no");
+    bare_serial((cpuid_info[2] & (1u << 5)) ? "Fenix86: host VMX=yes" : "Fenix86: host VMX=no");
     cpuid(0x80000000, 0, cpuid_info);
     bool long_mode = false;
     if (cpuid_info[0] >= 0x80000001) {
@@ -356,9 +356,9 @@ _Noreturn void bare_runtime(const BareBoot *boot)
     bare_timer_init(&runtime_boot);
     bare_gpu_driver_set_boot_info(&runtime_boot);
     if (bare_gpu_driver_load_boot_fw_bundle() > 0u)
-        bare_serial("Bare86: loaded SHA-256 verified GPUFW.PAK bundle\n");
+        bare_serial("Fenix86: loaded SHA-256 verified GPUFW.PAK bundle\n");
     else if (bare_gpu_driver_has_fw_bundle())
-        bare_serial("Bare86: rejected corrupt GPUFW.PAK bundle (CPU fallback)\n");
+        bare_serial("Fenix86: rejected corrupt GPUFW.PAK bundle (CPU fallback)\n");
     try_bios_esp_gpu_firmware(&runtime_boot);
     bool timer_ok = false;
     for (unsigned i = 0; i < 1000000; ++i) {
@@ -368,7 +368,7 @@ _Noreturn void bare_runtime(const BareBoot *boot)
         }
         cpu_pause();
     }
-    bare_serial(timer_ok ? "Bare86: host time advanced\n" : "Bare86: host timer unavailable\n");
+    bare_serial(timer_ok ? "Fenix86: host time advanced\n" : "Fenix86: host timer unavailable\n");
     BareFramebuffer framebuffer = boot->framebuffer;
     uint8_t native_edid[256];
     unsigned native_edid_bytes = 0;
@@ -391,29 +391,29 @@ _Noreturn void bare_runtime(const BareBoot *boot)
             mode = bare_display_i945_lvds_window(&framebuffer, boot->display_mmio,
                                                  boot->display_fb_offset);
         if (mode == BARE_DISPLAY_CHANGED) {
-            bare_serial("Bare86: native host video mode 800x600\n");
+            bare_serial("Fenix86: native host video mode 800x600\n");
         } else if (mode == BARE_DISPLAY_LOST) {
             framebuffer = (BareFramebuffer){0};
-            bare_serial("Bare86: native host video mode restore failed\n");
+            bare_serial("Fenix86: native host video mode restore failed\n");
         } else {
-            bare_serial("Bare86: retaining firmware host video mode\n");
+            bare_serial("Fenix86: retaining firmware host video mode\n");
         }
         if (boot->display_kind == BARE_DISPLAY_I945) {
             if (!i945_gtt_saved)
-                bare_serial("Bare86: Intel 945 framebuffer GTT unverified\n");
+                bare_serial("Fenix86: Intel 945 framebuffer GTT unverified\n");
             else if (bare_display_i945_gtt_retained(boot))
-                bare_serial("Bare86: Intel 945 framebuffer GTT retained\n");
+                bare_serial("Fenix86: Intel 945 framebuffer GTT retained\n");
             else
-                bare_serial("Bare86: Intel 945 framebuffer GTT changed\n");
+                bare_serial("Fenix86: Intel 945 framebuffer GTT changed\n");
         }
     }
     if (bare_framebuffer_valid(&framebuffer)) {
         paint_marker(&framebuffer);
-        bare_serial("Bare86: framebuffer written\n");
+        bare_serial("Fenix86: framebuffer written\n");
     } else if (boot->firmware == BARE_BIOS && framebuffer.format == BARE_VGA_TEXT) {
-        bare_serial("Bare86: VGA text fallback\n");
+        bare_serial("Fenix86: VGA text fallback\n");
     }
-    bare_serial("Bare86: runtime ready\n");
+    bare_serial("Fenix86: runtime ready\n");
     if (bare_framebuffer_valid(&framebuffer))
         bare_splash(&framebuffer);
     if (boot->rom.size && timer_ok) {
@@ -424,7 +424,7 @@ _Noreturn void bare_runtime(const BareBoot *boot)
             if (boot->display_kind == BARE_DISPLAY_AMD_DCE) {
                 const BareDisplayAudioRoute route = bare_display_audio_route();
                 if (route.connector.object_id) {
-                    bare_serial("Bare86: Radeon ATOM connector ");
+                    bare_serial("Fenix86: Radeon ATOM connector ");
                     bare_serial_hex(route.connector.object_id);
                     bare_serial(" DDC ");
                     bare_serial_hex(route.connector.ddc);
@@ -437,16 +437,16 @@ _Noreturn void bare_runtime(const BareBoot *boot)
                 have_edid = bytes && guest_edid_set(native_edid, bytes);
                 if (have_edid)
                     bare_serial(source == BARE_DISPLAY_LINK_HDMI ?
-                                "Bare86: guest monitor EDID from Radeon HDMI DDC\n" :
-                                "Bare86: guest monitor EDID from Radeon DisplayPort AUX\n");
+                                "Fenix86: guest monitor EDID from Radeon HDMI DDC\n" :
+                                "Fenix86: guest monitor EDID from Radeon DisplayPort AUX\n");
             } else {
                 BareDisplayLink source;
                 const unsigned bytes = bare_display_ddi_edid(native_edid, &source);
                 have_edid = bytes && guest_edid_set(native_edid, bytes);
                 if (have_edid)
                     bare_serial(source == BARE_DISPLAY_LINK_HDMI ?
-                                "Bare86: guest monitor EDID from Intel HDMI DDC\n" :
-                                "Bare86: guest monitor EDID from Intel DisplayPort AUX\n");
+                                "Fenix86: guest monitor EDID from Intel HDMI DDC\n" :
+                                "Fenix86: guest monitor EDID from Intel DisplayPort AUX\n");
             }
         }
         if (!have_edid && boot->edid_bytes <= sizeof(boot->edid))
@@ -454,11 +454,11 @@ _Noreturn void bare_runtime(const BareBoot *boot)
         if (!have_edid && native_edid_bytes) {
             have_edid = guest_edid_set(native_edid, native_edid_bytes);
             if (have_edid)
-                bare_serial(edid_source == BARE_I945_LVDS ? "Bare86: guest monitor EDID from Intel LVDS DDC\n" :
-                                                           "Bare86: guest monitor EDID from Intel VGA DDC\n");
+                bare_serial(edid_source == BARE_I945_LVDS ? "Fenix86: guest monitor EDID from Intel LVDS DDC\n" :
+                                                           "Fenix86: guest monitor EDID from Intel VGA DDC\n");
         }
         if (have_edid)
-            bare_serial("Bare86: guest monitor EDID available\n");
+            bare_serial("Fenix86: guest monitor EDID available\n");
         bare_guest(&runtime_boot, &framebuffer);
     }
 #if UINTPTR_MAX > UINT32_MAX

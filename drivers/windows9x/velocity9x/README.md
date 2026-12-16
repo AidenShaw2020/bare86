@@ -1,6 +1,6 @@
-# Velocity9x for Bare86
+# Velocity9x for Fenix86
 
-The Windows 98 driver applies the Bare86 patch to the **Velocity9x 0.44.0**
+The Windows 98 driver applies the Fenix86 patch to the **Velocity9x 0.44.0**
 wyseDOS fork, wysedos-g5k. It uses the virtual WGPU render channel.
 The display remains the emulated VGA/VBE adapter.
 
@@ -30,20 +30,20 @@ been checked; universal API compatibility and a sustained 30 FPS are not
 claimed. Benchmark recordings document their actual settings and measurement
 method separately from capture frame rate.
 
-## Bare86 portable WGPU development build
+## Fenix86 portable WGPU development build
 
 Set `WATCOM` to an Open Watcom v2 snapshot directory and run
-`build-bare86-wgpu.ps1 -WorkDir <new directory>` with PowerShell and Git.
-The script applies `bare86-wgpu.patch` to the supplied source archive,
-uses Bare86's WGPU wire header and builds `velocity9x/build/ddraw-hal/v9xhal.dll`
+`build-fenix86-wgpu.ps1 -WorkDir <new directory>` with PowerShell and Git.
+The script applies `fenix86-wgpu.patch` to the supplied source archive,
+uses Fenix86's WGPU wire header and builds `velocity9x/build/ddraw-hal/v9xhal.dll`
 inside the chosen directory. This is the 32-bit DirectDraw HAL component.
 Test it with the matching existing driver components in a disposable Windows
-98 image with Bare86's `--render-rectangles` payload option. The renderer
+98 image with Fenix86's `--render-rectangles` payload option. The renderer
 uses the capabilities reported by the selected backend. Unsupported draws
 use the existing software rasterizer.
 
 When the backend advertises direct resident presentation, the HAL can
-present an exclusive RGB565 flip chain from the GPU. Bare86 offers this mode only after preparing the OSD and software scanout
+present an exclusive RGB565 flip chain from the GPU. Fenix86 offers this mode only after preparing the OSD and software scanout
 resources. If setup fails, the driver continues to use firmware scanout.
 
 The HAL negotiates synchronous completion on private RAM backends. It
@@ -155,7 +155,7 @@ for the previous draws.
 
 ## Completed presentations
 
-The Bare86 WGPU driver publishes a 32-bit completed primary-flip counter at
+The Fenix86 WGPU driver publishes a 32-bit completed primary-flip counter at
 aperture byte offset `0x095c`. Read it together with the following DWORD
 at `0x0960` and require the `VFC1` signature (`0x31434656`). The counter
 advances once when the scanout confirms a pending flip or when the driver
@@ -175,7 +175,7 @@ presentation measurement.
 Use `native/tests/measure_velocity_flips.py` with the exact QEMU name and
 the physical address of the RAM backing the WGPU aperture.
 
-The optional `bare86-present-probe.patch` adds `/fps` to the bundled
+The optional `fenix86-present-probe.patch` adds `/fps` to the bundled
 Velocity9x Direct3D diagnostic. Apply it from the extracted `velocity9x`
 directory and run `scripts/build-d3d32-probe.ps1` with Open Watcom configured.
 Copy the resulting `build/d3d32-probe/V9XD32.EXE` to a read-only test ISO.

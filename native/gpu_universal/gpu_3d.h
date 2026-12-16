@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_GPU_3D_H
-#define BARE86_GPU_3D_H
+#ifndef FENIX86_GPU_3D_H
+#define FENIX86_GPU_3D_H
 
 #include "gpu_arch.h"
 
@@ -55,5 +55,12 @@ uint32_t bare_gpu_nv_3d_class(BareGpuArch arch);
  * Returns number of 32-bit dwords written, or 0 on invalid/unsupported arguments. */
 size_t bare_gpu_encode_triangle(const BareGpuProfile *prof, const BareGpuTriOp *op,
                                 uint32_t *out_dwords, size_t max_dwords);
+
+/* The 4 KiB state page holds one list of up to 29 triangles, each with three 40-byte vertices
+ * starting at byte 512. The first triangle is supplied by op. */
+#define BARE_GEN9_TRI_LIMIT 29u
+size_t bare_gpu_encode_gen9_list(const BareGpuProfile *prof, const BareGpuTriOp *op,
+                                 const BareGpuVertex3D *more, unsigned count,
+                                 uint32_t *out, size_t max_dwords);
 
 #endif

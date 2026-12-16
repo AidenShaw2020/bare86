@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_IOMMU_AMDVI_H
-#define BARE86_IOMMU_AMDVI_H
+#ifndef FENIX86_IOMMU_AMDVI_H
+#define FENIX86_IOMMU_AMDVI_H
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -9,7 +9,7 @@
 
 typedef enum {
     BARE_AMDVI_MODE_NONE = 0,       /* No dedicated unclaimed AMD-Vi IVHD (or shared IVHD with IommuEn=0 left untouched) */
-    BARE_AMDVI_MODE_OWNED,          /* Bare86 owns a dedicated single-endpoint GPU IVHD (IommuEn 0->1, isolated DTE) */
+    BARE_AMDVI_MODE_OWNED,          /* Fenix86 owns a dedicated single-endpoint GPU IVHD (IommuEn 0->1, isolated DTE) */
     BARE_AMDVI_MODE_BLOCKED,        /* Foreign active AMD-Vi (IommuEn=1, even with IVMD), malformed IVRS, or cmd timeout */
 } BareIommuAmdViMode;
 
@@ -33,4 +33,4 @@ void bare_iommu_amdvi_detach(void);
 
 BareIommuAmdViMode bare_iommu_amdvi_mode(void);
 
-#endif /* BARE86_IOMMU_AMDVI_H */
+#endif /* FENIX86_IOMMU_AMDVI_H */

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_DP_TRAIN_H
-#define BARE86_DP_TRAIN_H
+#ifndef FENIX86_DP_TRAIN_H
+#define FENIX86_DP_TRAIN_H
 
 #include <stdbool.h>
 #include <stdint.h>

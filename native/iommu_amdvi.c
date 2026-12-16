@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Bare-metal AMD-Vi (ACPI IVRS) IOMMU manager for Bare86 universal GPU driver.
+/* Bare-metal AMD-Vi (ACPI IVRS) IOMMU manager for Fenix86 universal GPU driver.
  * References: AMD I/O Virtualization Technology (IOMMU) Specification Rev 3.09 (48882)
  * and Linux drivers/iommu/amd/{init.c,iommu.c,amd_iommu_types.h}.
  *

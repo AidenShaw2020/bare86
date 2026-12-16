@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests/parity'))
 import host_build as b
 
-patch = (ROOT / 'drivers/windows9x/velocity9x/bare86-wgpu.patch').read_text()
+patch = (ROOT / 'drivers/windows9x/velocity9x/fenix86-wgpu.patch').read_text()
 start = patch.index('+static int v9x_d3d_soft_portable_packet(')
 end = patch.index('+/* A Win9x callback', start)
 pack = '\n'.join(line[1:] for line in patch[start:end].splitlines())

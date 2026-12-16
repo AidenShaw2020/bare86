@@ -9,7 +9,7 @@
 // The model publishes ring pointers between "cores" with __dmb(); on x86 stores
 // are ordered already, a compiler barrier plus mfence keeps the intent.
 #ifndef __dmb
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 #define __dmb() __atomic_thread_fence(__ATOMIC_SEQ_CST)
 #else
 #define __dmb() __asm__ __volatile__("mfence" ::: "memory")
@@ -26,7 +26,7 @@ int32_t __fast_mul(int32_t a, int32_t b);
 
 uint32_t get_uticks(void);
 
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
 uint32_t get_uticks_fast(void);
 #else
 // TSC ticks -> microseconds as 32.32 fixed point, set up by hal.c

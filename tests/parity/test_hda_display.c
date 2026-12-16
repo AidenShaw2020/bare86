@@ -153,5 +153,19 @@ void start(void)
     if (!bare_hda_amd_display_setup(mock_verb, 5, 2)) fail(36);
     if (!bare_hda_amd_display_enabled(mock_verb, 5)) fail(37);
 
+    static uint8_t cta[128] = {2, 3, 10, 0, 0x41, 1, 0x23, 9, 7, 7};
+    if (!bare_hda_cta_stereo(cta)) fail(38);
+    cta[7] = 8;
+    if (bare_hda_cta_stereo(cta)) fail(39);
+    cta[7] = 9; cta[8] = 3;
+    if (bare_hda_cta_stereo(cta)) fail(40);
+    cta[8] = 4; cta[9] = 6;
+    if (bare_hda_cta_stereo(cta)) fail(41);
+    cta[9] = 1; cta[2] = 9;
+    if (bare_hda_cta_stereo(cta)) fail(42);
+    cta[2] = 11; cta[10] = 0x3f;
+    if (bare_hda_cta_stereo(cta)) fail(43);
+    cta[2] = 128;
+    if (bare_hda_cta_stereo(cta)) fail(44);
     ExitProcess(0);
 }

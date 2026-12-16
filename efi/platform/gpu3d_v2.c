@@ -17,12 +17,12 @@
  * genxml/gen80.xml (3DSTATE_CONSTANT_BODY, PS, PS_EXTRA, buffer surfaces as
  * isl_buffer_fill_state).
  */
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
 #include "gpu3d.h"
 #include "gen8_asm.h"
 #include "igt/gen8_render.h"
 #include "../../pc/voodoo2_gpu.h"
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 #include "../../pc/voodoo2.h"
 #endif
 #include "../../pc/voodoo/voodoo_port.h"
@@ -31,7 +31,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 #include "../../native/boot.h"
 #define wyse_ticks_us bare_time_us
 #else
@@ -59,7 +59,7 @@ typedef struct {
     struct { unsigned id; uint32_t offset; } kcache[KERNEL_SLOTS];
     unsigned kcount;
     uint32_t fb_gpu, fb_bytes;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     uint8_t *private_textures;
     uint16_t *private_fragments;
     uint32_t fragment_gpu, fragment_bytes;
@@ -79,7 +79,7 @@ typedef struct {
     bool broken;
 } V2Hw;
 
-#ifndef BARE86_BUILD
+#ifndef FENIX86_BUILD
 static V2Hw *contexts[4];
 #endif
 /* "gpu v2serial 1": a barrier before every draw (diagnosis) */
@@ -169,7 +169,7 @@ static uint32_t binding_table(V2Hw *h, const V2gDraw *d)
         case V2G_BT_DATA:
             surface_buffer(ss, h->batch_gpu + DATA_START, SURFACEFORMAT_R32_UINT, (BATCH_BYTES - DATA_START) / 4, 4);
             break;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
         case V2G_BT_FRAGMENT:
             surface_2d(ss, h->fragment_gpu, SURFACEFORMAT_R16_UINT, d->row_width / 2, d->rows, d->row_width);
             break;
@@ -365,7 +365,7 @@ static uint32_t *hw_alloc_data(void *ctx, unsigned dwords, unsigned align, uint3
 static uint32_t hw_tex_index(void *ctx, unsigned tmu, unsigned entry)
 {
     V2Hw *h = ctx;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     if (tmu >= 2 || entry >= TEX_CACHE_MAX || !h->dev->texture_cache[tmu][entry].data) {
         h->textures_valid = false;
         return 0;
@@ -461,7 +461,7 @@ static void hw_finish(void *ctx)
     gpu3d_flush_cpu(h->batch + CMD_START, h->cmd - CMD_START);
     gpu3d_flush_cpu(h->batch + DYN_START, h->dyn - DYN_START);
     gpu3d_flush_cpu(h->batch + DATA_START, h->data);
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     const uint32_t timeout_us = 200000;
 #else
     const uint32_t timeout_us = 2000000;
@@ -469,14 +469,14 @@ static void hw_finish(void *ctx)
     if (!gpu3d_execute(h->batch_gpu + CMD_START, seqno, timeout_us)) {
         printf("gpu v2: batch of %llu draws did not finish; GPU back end off\n", (unsigned long long)h->draws);
         h->broken = true;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
         /* The device may still own its private mappings. Never read or reuse
          * them again. The frontend completes this triangle on the CPU. */
         return;
 #endif
     }
     /* the CPU must not keep stale copies of what the GPU wrote */
-#ifndef BARE86_BUILD
+#ifndef FENIX86_BUILD
     flush_fb(h, h->written_lo, h->written_hi);
 #endif
     h->written_lo = h->written_hi = 0;
@@ -489,7 +489,7 @@ static void hw_finish(void *ctx)
     h->busy_us += wyse_ticks_us() - t0;
 }
 
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 static void discard_draw(void *opaque)
 {
     V2Hw *h = opaque;
@@ -758,5 +758,5 @@ void gpu3d_v2_report(void)
     }
 }
 
-#endif /* BARE86_BUILD */
+#endif /* FENIX86_BUILD */
 #endif

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Create a dedicated Bare86 settings disk image."""
+"""Create a dedicated Fenix86 settings disk image."""
 import argparse
 from pathlib import Path
 

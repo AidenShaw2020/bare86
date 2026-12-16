@@ -318,7 +318,7 @@ uint8_t insertdisk(uint8_t drivenum, bool is_fdd, bool is_cd, const char *pathna
      */
     const int native = !strcmp(pathname, "host:emmc");
     const int from_host = native || strncmp(pathname, "usb:", 4) == 0;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     const FSIZE_t file_disk_limit = 2ULL << 40; /* Native backing uses 32-bit sector indices. */
 #else
     const FSIZE_t file_disk_limit = 1023ULL * 255 * 63 * 512; /* Legacy image CHS limit. */

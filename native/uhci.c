@@ -330,7 +330,7 @@ static bool configure_hid(Controller *host, unsigned root, unsigned device, bool
             control_speed(host, root, device, low, packet, 0x0b21, 1, hid.interface, NULL, 0) == 0;
         if (report_mode) {
             length = mouse.length;
-            bare_serial("Bare86: UHCI relative mouse wheel enabled\n");
+            bare_serial("Fenix86: UHCI relative mouse wheel enabled\n");
         } else {
             mouse = (BareUsbMouseLayout){0};
             if (control_speed(host, root, device, low, packet, 0x0b21, 0, hid.interface, NULL, 0) != 0)
@@ -344,10 +344,10 @@ static bool configure_hid(Controller *host, unsigned root, unsigned device, bool
             ++input->level;
         arm(host, slot);
         if (depth)
-            bare_serial(protocol == KEYBOARD ? "Bare86: UHCI keyboard behind hub ready\n" :
-                                               "Bare86: UHCI mouse behind hub ready\n");
-        bare_serial(protocol == KEYBOARD ? "Bare86: UHCI boot keyboard ready\n" :
-                                           "Bare86: UHCI boot mouse ready\n");
+            bare_serial(protocol == KEYBOARD ? "Fenix86: UHCI keyboard behind hub ready\n" :
+                                               "Fenix86: UHCI mouse behind hub ready\n");
+        bare_serial(protocol == KEYBOARD ? "Fenix86: UHCI boot keyboard ready\n" :
+                                           "Fenix86: UHCI boot mouse ready\n");
     }
     const bool active = host->input[0].device == device || host->input[1].device == device;
     if (active)
@@ -430,7 +430,7 @@ static void start_controllers(void)
         host->dma = &schedules[controller_count];
         host->bulk = &bulk_schedules[controller_count++];
         if (start_controller(host, pci, base))
-            bare_serial("Bare86: UHCI frame schedule ready\n");
+            bare_serial("Fenix86: UHCI frame schedule ready\n");
         else
             host->io = 0;
     }
@@ -683,8 +683,8 @@ bool bare_uhci_storage_start(unsigned target, bool floppy)
                 storage_on_root(host, root) || host->ports[root].child)
                 continue;
             if (attach_storage(disk, host, root, floppy)) {
-                bare_serial(disk->depth ? "Bare86: UHCI USB disk behind hub ready\n" :
-                                          "Bare86: UHCI USB disk ready\n");
+                bare_serial(disk->depth ? "Fenix86: UHCI USB disk behind hub ready\n" :
+                                          "Fenix86: UHCI USB disk ready\n");
                 return true;
             }
             out16(reg, PORT_CHANGES);
@@ -711,7 +711,7 @@ static bool storage_ready(unsigned target, bool refresh)
     Controller *host = disk->host;
     if (!host->io || in16(host->io + STATUS) & (HALTED | HOST_ERRORS) ||
         (in16(port_reg(host, disk->root)) & (ENABLED | CONNECTED | CONNECTION_CHANGE)) != (ENABLED | CONNECTED)) {
-        bare_serial("Bare86: UHCI storage root port or controller unavailable\n");
+        bare_serial("Fenix86: UHCI storage root port or controller unavailable\n");
         disk->failed = true;
         return false;
     }
@@ -728,12 +728,12 @@ static bool storage_ready(unsigned target, bool refresh)
             if ((disk->hub_status_fallback & fallback) &&
                 !hub_status(host, disk->root, hub, &status, &change) &&
                 !hub_status(host, disk->root, hub, &status, &change)) {
-                bare_serial("Bare86: UHCI hub port status transfer failed\n");
+                bare_serial("Fenix86: UHCI hub port status transfer failed\n");
                 disk->failed = true;
                 return false;
             }
             if (!hub_port_present(status, change)) {
-                bare_serial("Bare86: UHCI storage hub path disconnected\n");
+                bare_serial("Fenix86: UHCI storage hub path disconnected\n");
                 disk->failed = true;
                 return false;
             }
@@ -807,7 +807,7 @@ bool bare_uhci_cbi_status(unsigned target, uint8_t *status)
            false, sizeof(dma->cbi_status), dma->cbi_status);
     const int result = wait_packet(host, disk->root, queue, &dma->cbi_td, 250000);
     if (result != (int)sizeof(dma->cbi_status)) {
-        bare_serial("Bare86: UHCI CBI interrupt completion failed\n");
+        bare_serial("Fenix86: UHCI CBI interrupt completion failed\n");
         disk->failed = true;
         return false;
     }
@@ -1006,7 +1006,7 @@ error:
     const bool reusable = stopped && !(in16(host->io + STATUS) & HOST_ERRORS);
     if (reusable)
         out16(host->io + COMMAND, RUN | CONFIGURED | MAX_PACKET);
-    bare_serial("Bare86: UHCI bulk TD did not complete, status=");
+    bare_serial("Fenix86: UHCI bulk TD did not complete, status=");
     bare_serial_hex(status);
     bare_serial(receiving ? " IN bytes=" : " OUT bytes=");
     bare_serial_hex(bytes);
@@ -1207,7 +1207,7 @@ static void poll_root(Controller *host, unsigned root, uint32_t now)
         ++port->retries;
         port->visited = false;
         port->since = (uint32_t)bare_time_us();
-        bare_serial("Bare86: retrying UHCI root enumeration\n");
+        bare_serial("Fenix86: retrying UHCI root enumeration\n");
     }
 }
 
@@ -1232,7 +1232,7 @@ static void poll_controller(Controller *host)
         for (unsigned slot = 0; slot < INPUTS; ++slot)
             detach(host, slot);
         host->io = 0;
-        bare_serial("Bare86: UHCI controller halted\n");
+        bare_serial("Fenix86: UHCI controller halted\n");
         return;
     }
     uint64_t now = bare_time_us();
@@ -1403,8 +1403,8 @@ void bare_s3_uhci_abort(void)
         clean &= suspend_halt(&controllers[i], &suspended[i]);
     }
     if (touched)
-        bare_serial(clean ? "Bare86: S3 uhci dma cleaned\n" :
-                            "Bare86: S3 uhci dma cleanup unconfirmed\n");
+        bare_serial(clean ? "Fenix86: S3 uhci dma cleaned\n" :
+                            "Fenix86: S3 uhci dma cleanup unconfirmed\n");
 }
 
 bool bare_s3_uhci_suspend(void)
@@ -1440,7 +1440,7 @@ bool bare_s3_uhci_suspend(void)
             bare_s3_uhci_abort();
             bare_halt();
         }
-        bare_serial("Bare86: S3 uhci dma stopped\n");
+        bare_serial("Fenix86: S3 uhci dma stopped\n");
     }
     return true;
 }
@@ -1486,7 +1486,7 @@ bool bare_s3_uhci_resume(void)
     }
     for (unsigned i = 0; i < controller_count; ++i) {
         if (suspended[i].touched)
-            bare_serial("Bare86: S3 uhci dma restored\n");
+            bare_serial("Fenix86: S3 uhci dma restored\n");
     }
     return true;
 }

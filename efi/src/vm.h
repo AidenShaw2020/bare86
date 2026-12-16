@@ -4,7 +4,7 @@
 
 #include "vmx.h"
 #include "x87_store.h"
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 #include "i386.h"
 typedef struct {
     uint32_t base, size;
@@ -17,7 +17,7 @@ typedef struct {
     uint64_t ram_size;
     guest_regs_t regs;
     bool launched;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     bool blocked, halted, a20_enabled, interrupted_event;
     bool chain_window;
     GuestVideoWindow video[2]; /* VGA framebuffer and WGPU RAM */
@@ -73,7 +73,7 @@ void vm_x87_store_commit(const WyseFxState *next);
 
 // Advance guest RIP past the exiting instruction.
 void vm_skip_instr(vm_t *vm);
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 /* Scalar device I/O only; string instructions remain on the device emulator. */
 bool bare_vmx_scalar_io(vm_t *vm, const CPU_CB *bus);
 /* Bind the PC CPU model that owns the A20 gate and configured CPU profile. */

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_SCALAR_IO_H
-#define BARE86_SCALAR_IO_H
+#ifndef FENIX86_SCALAR_IO_H
+#define FENIX86_SCALAR_IO_H
 
 #include "i386.h"
 

@@ -17,8 +17,8 @@ body:
   - type: input
     id: build
     attributes:
-      label: Bare86 release or commit
-      placeholder: v0.1.0-alpha.2
+      label: Fenix86 release or commit
+      placeholder: v0.1.0-alpha.3
     validations:
       required: true
   - type: dropdown

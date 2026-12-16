@@ -174,7 +174,7 @@ void bare_x86_profile_report(CPUI386 *cpu, uint64_t now)
         return;
 
     uint32_t cycle = (uint32_t)cpu->cycle;
-    printf("Bare86: x86 profile %u ms ip=%08x decoded=%u translated=%u blocks=%u",
+    printf("Fenix86: x86 profile %u ms ip=%08x decoded=%u translated=%u blocks=%u",
            (unsigned)((now - previous_time) / 1000), (unsigned)cpu->ip,
            cycle - previous_cycle, translated_instructions, translated_blocks);
     printf(" ram=%u linear=%08x mode=%u cr0=%08x cpl=%u",
@@ -229,7 +229,7 @@ void bare_x86_profile_report(CPUI386 *cpu, uint64_t now)
             ready += cache[slot].length != 0;
             rejected += !cache[slot].length && cache[slot].checked_bytes != 0;
         }
-        printf("Bare86: x86 cache calls=%u short=%u new=%u evicted=%u window=%u "
+        printf("Fenix86: x86 cache calls=%u short=%u new=%u evicted=%u window=%u "
                "scans=%u rescans=%u rejected=%u negative=%u budget=%u run=%u reused=%u "
                "slots=%u/%u/%u\n",
                block_profile.calls, block_profile.too_short, block_profile.new_key,
@@ -480,8 +480,8 @@ unsigned bare_x86_translate(CPUI386 *cpu, const uint8_t *source, uint32_t physic
     static bool announced[2];
     if (!announced[cpu->code16]) {
         announced[cpu->code16] = true;
-        bare_serial(cpu->code16 ? "Bare86: translated 16-bit guest x86 block executed\n" :
-                                  "Bare86: translated 32-bit guest x86 block executed\n");
+        bare_serial(cpu->code16 ? "Fenix86: translated 16-bit guest x86 block executed\n" :
+                                  "Fenix86: translated 32-bit guest x86 block executed\n");
     }
     if (profiling) {
         translated_instructions += block->instructions;

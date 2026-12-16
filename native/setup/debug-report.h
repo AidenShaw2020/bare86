@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_DEBUG_REPORT_H
-#define BARE86_DEBUG_REPORT_H
+#ifndef FENIX86_DEBUG_REPORT_H
+#define FENIX86_DEBUG_REPORT_H
 #include <stdint.h>
 /* Separate from the setup disk and inventory mailbox. No guest pointers. */
 enum { DEBUG_ADDR = 0x54000, DBG_CLOCK = 0x42430000, DBG_EVENTS, DBG_STOP,

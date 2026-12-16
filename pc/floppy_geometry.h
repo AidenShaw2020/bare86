@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_FLOPPY_GEOMETRY_H
-#define BARE86_FLOPPY_GEOMETRY_H
+#ifndef FENIX86_FLOPPY_GEOMETRY_H
+#define FENIX86_FLOPPY_GEOMETRY_H
 
 #include <stdint.h>
 

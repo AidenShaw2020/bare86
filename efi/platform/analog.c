@@ -51,7 +51,7 @@ static inline uint32_t pci_read(int bus, int dev, int fn, int reg) {
     return v;
 }
 
-#ifndef BARE86_BUILD
+#ifndef FENIX86_BUILD
 static inline void pci_write(int bus, int dev, int fn, int reg, uint32_t v) {
     uint32_t addr = 0x80000000u | (bus << 16) | (dev << 11) | (fn << 8) | (reg & 0xfc);
     __asm__ volatile("outl %0, %1" :: "a"(addr), "Nd"((uint16_t)0xcf8));
@@ -242,7 +242,7 @@ static bool codec_init(void) {
 #define LPE_CFG     0x91528000u     // the LPE's PCI configuration space, ACPI mode
 
 static void ssp_init(void) {
-#ifndef BARE86_BUILD
+#ifndef FENIX86_BUILD
     // the LPE hides from PCI in ACPI mode; its config space is memory mapped:
     // power it to D0 and let it decode memory before touching SSP or SHIM
     printf("analog: lpe cfg id %08x cmd %08x bar0 %08x bar1 %08x pmcsr %08x\n", r32(LPE_CFG), r32(LPE_CFG + 4),
@@ -256,7 +256,7 @@ static void ssp_init(void) {
         if (id != 0xffffffff) printf("analog: pci 00:%02x.0 %08x class %08x\n", d, id, pci_read(0, d, 0, 8));
     }
 #endif
-#ifndef BARE86_BUILD
+#ifndef FENIX86_BUILD
     // still a visible PCI function at this stage of the firmware, with memory
     // decoding off: D0, then memory space and bus mastering on
     pci_write(0, 0x15, 0, 0x84, pci_read(0, 0x15, 0, 0x84) & ~3u);
@@ -405,7 +405,7 @@ static void analog_feed_locked(void) {
  * Serialize the SSP writes and the private half-frame/last-sample state. */
 static unsigned feeder_busy;
 
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 /* SSP2 is fed via its FIFO. Only gate a successfully opened stream with
  * the feeder parked. Preserve the codec and all format bits for rollback. */
 bool analog_power_gate(bool enable)
@@ -448,7 +448,7 @@ void analog_set_volume(int step) {
 
 bool analog_owns_core(void) { return analog_core; }
 
-#ifndef BARE86_BUILD
+#ifndef FENIX86_BUILD
 void mp_hang_watch(void);
 extern volatile uint64_t g_core_heartbeat[4];
 int gmsynth_step(void);
@@ -482,7 +482,7 @@ void analog_start(void) {
 #endif
 
 bool analog_init(void) {
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     /* The PCI function is hidden after ExitBootServices. Only use the
      * ACPI aperture once firmware has placed this board in D0 with
      * memory decoding enabled. No writes to hidden PCI configuration. */
@@ -508,7 +508,7 @@ bool analog_init(void) {
     printf("analog: headphone route HPMIX %04x (DAC1 via HPVOL, direct bypass muted)\n", hp_mix);
     printf("analog: codec ready (glb %04x pll %04x anlg1 %04x), ssp2 cr0 %08x cr1 %08x sr %08x\n", glb, pll, pa,
            r32(SSP2_BASE + SSCR0), r32(SSP2_BASE + SSCR1), r32(SSP2_BASE + SSSR));
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     if ((hp_mix & 0xe00f) != 0xa00a || !(r32(SSP2_BASE + SSCR0) & 0x80))
         return false;
 #endif

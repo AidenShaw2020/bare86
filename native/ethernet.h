@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_ETHERNET_H
-#define BARE86_ETHERNET_H
+#ifndef FENIX86_ETHERNET_H
+#define FENIX86_ETHERNET_H
 #include "ne2000.h"
 #include "pci_host.h"
 

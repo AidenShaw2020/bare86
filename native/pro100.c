@@ -368,6 +368,6 @@ bool bare_pro100_attach(BarePci pci, NE2000State *card)
     ne2000_set_mac(card, station);
     ne2000_set_host(&adapter);
     bare_ethernet_set_sleep_ops(pci, &pro100_sleep_ops);
-    bare_serial("Bare86: Intel PRO/100 Ethernet attached\n");
+    bare_serial("Fenix86: Intel PRO/100 Ethernet attached\n");
     return true;
 }

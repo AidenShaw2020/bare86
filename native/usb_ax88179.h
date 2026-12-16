@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_USB_AX88179_H
-#define BARE86_USB_AX88179_H
+#ifndef FENIX86_USB_AX88179_H
+#define FENIX86_USB_AX88179_H
 
 #include "usb_net.h"
 #include <stdbool.h>

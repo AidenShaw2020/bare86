@@ -295,7 +295,7 @@ void cmos_set_floppy_types(CMOS *c, uint8_t type_a, uint8_t type_b) {
     c->data[0x10] = ((type_a & 0xF) << 4) | (type_b & 0xF);
 }
 
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
 /* SeaBIOS's QEMU boot order uses three four-bit device priorities. */
 uint16_t cmos_exchange_boot_order(CMOS *c, uint16_t order)
 {
@@ -417,7 +417,7 @@ void u8250_reg_write(U8250 *uart, int off, uint8_t val)
 			do {
 				r = write(uart->out_fd, &val, 1);
 			} while (r == -1 && errno == EINTR);
-#elif defined(DEBUG_ENABLED) || defined(BARE86_BUILD)
+#elif defined(DEBUG_ENABLED) || defined(FENIX86_BUILD)
 			putchar(val);
 #endif
 		}

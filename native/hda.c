@@ -50,13 +50,13 @@ typedef struct {
     Widget path[ROUTE_DEPTH];
     unsigned codec, group, length, pin_caps;
     HdaDisplay link;
-    bool amd, headphones;
+    bool amd, headphones, ddi_pcm;
 } HdaRoute;
 
 typedef struct HdaController {
     struct HdaController *next;
     volatile uint8_t *mmio;
-    uint32_t pci_address, codec_ids[15];
+    uint32_t pci_address, codec_ids[15], subsystem;
     unsigned stream, codec, played, refill_margin, codecs;
     uint64_t next_bsp_poll;
     volatile uint32_t *dma_position;
@@ -372,6 +372,8 @@ static bool setup_route(unsigned group, const Widget path[], unsigned count, uns
 
 static bool route_present(const HdaRoute *route, unsigned pin)
 {
+    if (route->ddi_pcm)
+        return bare_display_ddi_pcm_active(pin - 4);
     return route->amd ? bare_hda_amd_display_present(verb, pin) : bare_hda_display_present(verb, pin);
 }
 
@@ -385,8 +387,11 @@ static void disable_display_route(const HdaRoute *route, unsigned pin)
     if (route->amd) {
         bare_display_dce_pcm_stop(command->pci_address, pin);
         verb(pin, 0x707, 0, NULL);
-    } else
+    } else {
         bare_hda_display_disable(verb, pin);
+        if (route->ddi_pcm)
+            bare_display_ddi_pcm_stop(pin - 4);
+    }
 }
 
 static bool quiet_display_output(void)
@@ -439,8 +444,8 @@ static bool switch_analog_route(const HdaRoute *route)
                     HDA_NO_DISPLAY, false, same_converter)) {
         command->route = *route;
         __atomic_store_n(&analog_muted, false, __ATOMIC_RELEASE);
-        bare_serial(was_muted ? "Bare86: HDA analog output resumed\n" :
-                                "Bare86: HDA analog output switched\n");
+        bare_serial(was_muted ? "Fenix86: HDA analog output resumed\n" :
+                                "Fenix86: HDA analog output switched\n");
         return true;
     }
     if (!command->command_failed) {
@@ -504,7 +509,7 @@ static bool intel_enable_display_widgets(void)
     if (!verb(VENDOR_WIDGET, SET_CONTROL, control | ALL_WIDGETS, NULL) ||
         !verb(VENDOR_WIDGET, GET_CONTROL, 0, &checked) || checked != (control | ALL_WIDGETS))
         return false;
-    bare_serial("Bare86: Intel HDA display widgets enabled\n");
+    bare_serial("Fenix86: Intel HDA display widgets enabled\n");
     return true;
 }
 
@@ -514,10 +519,24 @@ enum {
     PIN_EXTERNAL = 0, PIN_UNCONNECTED = 1, PIN_FIXED = 2,
 };
 
+/* HP EliteBook 840 G3: firmware can describe the side dock line out
+ * as disconnected. Match the Conexant codec and board from the Linux
+ * HDA CXT_FIXUP_HP_DOCK table. Only change the local output description.
+ * Detection and converter checks still apply. Leave input pins alone. */
+static bool output_pin_config(unsigned node, uint32_t *config)
+{
+    if (!verb(node, 0xf1c, 0, config) || *config == UINT32_MAX)
+        return false;
+    if (node == 0x16 && command->subsystem == 0x8079103cu &&
+        command->codec_ids[command->codec] == 0x14f150f4u)
+        *config = 0x21011020u;
+    return true;
+}
+
 static unsigned analog_pin_priority(unsigned node, unsigned pin_caps, BareHdaAnalogPreference preference)
 {
     uint32_t config;
-    if (pin_caps == UINT32_MAX || !verb(node, 0xf1c, 0, &config) || config == UINT32_MAX)
+    if (pin_caps == UINT32_MAX || !output_pin_config(node, &config))
         return ANALOG_SKIP;
     const unsigned connection = config >> 30, device = (config >> 20) & 15;
     if (connection == PIN_UNCONNECTED || device > 2)
@@ -582,7 +601,8 @@ static bool codec_output(bool digital, bool live, HdaRoute *amd_candidate,
                 if (!power_d0(group, true) || ((caps & (1u << 10)) && !power_d0(node, true)))
                     continue;
                 link = display_sink(node, pin_caps);
-                if (!link && command->capable)
+                if (!link && command->capable && !(display.gpu_route.link == BARE_DISPLAY_LINK_DP &&
+                    node == display.gpu_route.port + 4 && command == display.intel_display_controller))
                     continue;
             } else if (analog_pin_priority(node, pin_caps, preference) != analog_priority) {
                 continue;
@@ -590,7 +610,7 @@ static bool codec_output(bool digital, bool live, HdaRoute *amd_candidate,
             HdaRoute route = {.codec = command->codec, .group = group, .pin_caps = pin_caps,
                               .link = link, .amd = amd_candidate != NULL};
             uint32_t pin_config;
-            route.headphones = !digital && verb(node, 0xf1c, 0, &pin_config) &&
+            route.headphones = !digital && output_pin_config(node, &pin_config) &&
                                ((pin_config >> 20) & 15) == 2;
             route.length = find_converter(group, node, route.path, 0, digital);
             if (!route.length)
@@ -625,8 +645,21 @@ static bool codec_output(bool digital, bool live, HdaRoute *amd_candidate,
                 *amd_candidate = route;
                 continue;
             }
+            /* Some Skylake firmware leaves the DP audio pin disabled. Use
+             * the actual sink EDID only on the matching Intel codec/port,
+             * and never override a firmware-provided ELD or S3 handoff. */
+            if (!link && !display.s3_port && display.gpu_route.link == BARE_DISPLAY_LINK_DP &&
+                command == display.intel_display_controller && !display.gpu_route.audio_pci &&
+                command->codec_ids[command->codec] == 0x80862809 && (pin_caps & (1u << 24)) &&
+                node == display.gpu_route.port + 4 && !bare_hda_display_present(verb, node) &&
+                bare_display_ddi_pcm_start(display.gpu_route.port)) {
+                route.ddi_pcm = true;
+                route.link = link = HDA_DISPLAYPORT;
+            }
             if (link && switch_display_route(&route, live))
                 return true;
+            if (route.ddi_pcm)
+                bare_display_ddi_pcm_stop(node - 4);
             command->codec = route.codec;
         }
     }
@@ -678,6 +711,16 @@ uintptr_t bare_hda_base(BarePci device, bool high_mmio)
 
 static bool prepare_controller(BarePci dev)
 {
+    /* Firmware may assign a BAR but leave Memory Space disabled.
+     * Enable register access only. Bus mastering is requested after
+     * controller reset and codec discovery below. */
+    const uint32_t pci_command = bare_pci_read(dev, 4);
+    if (pci_command == UINT32_MAX) return false;
+    if (!(pci_command & 2u)) {
+        bare_pci_set_command(dev, (uint16_t)pci_command | 2u);
+        const uint32_t checked = bare_pci_read(dev, 4);
+        if (checked == UINT32_MAX || !(checked & 2u)) return false;
+    }
     REG32(HDA_INTCTL) = 0;
     if (!stop_command_dma())
         return false;
@@ -759,6 +802,7 @@ static void read_display_codecs(BarePci device)
 {
     command->intel_display_codecs = 0;
     command->intel_widget_refusals = 0;
+    command->subsystem = bare_pci_read(device, 0x2c);
     command->amd_display_codecs = 0;
     const unsigned vendor = (uint16_t)bare_pci_read(device, 0);
     const bool intel = device.address == 0x8000fb00u && vendor == 0x8086u;
@@ -825,8 +869,8 @@ uint32_t bare_hda_codec_id(BarePci device, unsigned address)
 
 static void report_transport(void)
 {
-    bare_serial(command->use_rings ? "Bare86: HDA codec configured through CORB/RIRB\n" :
-                                   "Bare86: HDA codec configured through immediate commands\n");
+    bare_serial(command->use_rings ? "Fenix86: HDA codec configured through CORB/RIRB\n" :
+                                   "Fenix86: HDA codec configured through immediate commands\n");
 }
 
 static bool configure_pcm(void)
@@ -916,7 +960,7 @@ static void scan_analog_jacks(void)
                     (pin_caps & (PIN_DETECT | PIN_TRIGGER)) != PIN_DETECT)
                     continue;
                 uint32_t config = 0;
-                if (!verb(node, 0xf1c, 0, &config) || config == UINT32_MAX)
+                if (!output_pin_config(node, &config))
                     continue;
                 if ((config >> 30) != PIN_EXTERNAL || ((config >> 20) & 15) > 2 || (config & PIN_NO_DETECT))
                     continue;
@@ -995,10 +1039,10 @@ static bool start_pcm(PC *pc, bool digital)
         scan_analog_jacks();
     }
     if (old)
-        bare_serial("Bare86: HDA PCI controller switched\n");
-    bare_serial(target->route.link == HDA_HDMI ? "Bare86: HDA HDMI PCM started\n" :
-                target->route.link == HDA_DISPLAYPORT ? "Bare86: HDA DisplayPort PCM started\n" :
-                                                        "Bare86: HDA analog PCM started\n");
+        bare_serial("Fenix86: HDA PCI controller switched\n");
+    bare_serial(target->route.link == HDA_HDMI ? "Fenix86: HDA HDMI PCM started\n" :
+                target->route.link == HDA_DISPLAYPORT ? "Fenix86: HDA DisplayPort PCM started\n" :
+                                                        "Fenix86: HDA analog PCM started\n");
     return true;
 
 fail:
@@ -1009,8 +1053,8 @@ disable_target:
             if (!quiet_display_output()) {
                 pcm_handoff_uncertain = true;
                 bare_serial(display.s3_link == BARE_DISPLAY_LINK_HDMI ?
-                            "Bare86: S3 HDMI HDA mute could not be verified\n" :
-                            "Bare86: S3 DisplayPort HDA mute could not be verified\n");
+                            "Fenix86: S3 HDMI HDA mute could not be verified\n" :
+                            "Fenix86: S3 DisplayPort HDA mute could not be verified\n");
             }
         } else {
             command->codec = command->route.codec;
@@ -1041,12 +1085,12 @@ static bool select_output(PC *pc, bool digital, bool *capable)
 {
     if (!digital && analog_preference != BARE_HDA_ANALOG_AUTO) {
         if (select_controller_output(pc, false, capable, analog_preference)) {
-            bare_serial("Bare86: HDA preferred analog output selected\n");
+            bare_serial("Fenix86: HDA preferred analog output selected\n");
             return true;
         }
         if (pcm_handoff_uncertain)
             return false;
-        bare_serial("Bare86: HDA preferred analog output unavailable; using automatic selection\n");
+        bare_serial("Fenix86: HDA preferred analog output unavailable; using automatic selection\n");
     }
     return select_controller_output(pc, digital, capable, BARE_HDA_ANALOG_AUTO);
 }
@@ -1072,7 +1116,7 @@ static bool bare_hda_start(PC *pc, bool high_mmio, bool digital, const uint8_t *
         return true;
     if (wait_for_display && capable) {
         display.next_poll = bare_time_us() + DISPLAY_POLL_US;
-        bare_serial("Bare86: HDA waiting for a compatible display sink\n");
+        bare_serial("Fenix86: HDA waiting for a compatible display sink\n");
     }
     return false;
 }
@@ -1083,7 +1127,7 @@ static void mute_display(const HdaRoute *route, unsigned pin)
     __atomic_store_n(&display_muted, true, __ATOMIC_RELEASE);
     if (!was_muted) {
         disable_display_route(route, pin);
-        bare_serial("Bare86: HDA display audio muted\n");
+        bare_serial("Fenix86: HDA display audio muted\n");
     }
 }
 
@@ -1101,8 +1145,8 @@ static void poll_amd_display(const HdaRoute *old, unsigned pin, bool muted, bool
     mute_display(old, pin);
     if (selected && switch_display_route(&next, true)) {
         __atomic_store_n(&display_muted, false, __ATOMIC_RELEASE);
-        bare_serial(next.link == HDA_HDMI ? "Bare86: HDA HDMI audio resumed\n" :
-                                          "Bare86: HDA DisplayPort audio resumed\n");
+        bare_serial(next.link == HDA_HDMI ? "Fenix86: HDA HDMI audio resumed\n" :
+                                          "Fenix86: HDA DisplayPort audio resumed\n");
     }
 }
 
@@ -1116,7 +1160,7 @@ static void mute_analog(void)
             verb(command->route.path[0].node, 0x707, 0, NULL);
             verb(command->route.path[command->route.length - 1].node, 0x706, 0, NULL);
         }
-        bare_serial("Bare86: HDA analog output muted\n");
+        bare_serial("Fenix86: HDA analog output muted\n");
     }
 }
 
@@ -1210,8 +1254,8 @@ BareAudioPollResult bare_audio_poll(PC *pc, uint64_t now)
         const bool resumed = select_output(pc, true, NULL);
         if (resumed && display.s3_port) {
             display.s3_port = 0;
-            bare_serial(display.s3_link == BARE_DISPLAY_LINK_HDMI ? "Bare86: S3 HDMI HDA PCM reselected\n" :
-                                                                   "Bare86: S3 DisplayPort HDA PCM reselected\n");
+            bare_serial(display.s3_link == BARE_DISPLAY_LINK_HDMI ? "Fenix86: S3 HDMI HDA PCM reselected\n" :
+                                                                   "Fenix86: S3 DisplayPort HDA PCM reselected\n");
             return BARE_AUDIO_S3_HANDOFF;
         }
         return resumed ? BARE_AUDIO_HANDOFF : BARE_AUDIO_NO_HANDOFF;
@@ -1226,7 +1270,18 @@ BareAudioPollResult bare_audio_poll(PC *pc, uint64_t now)
         return BARE_AUDIO_NO_HANDOFF;
     }
     HdaDisplay link = HDA_NO_DISPLAY;
-    if (bare_hda_display_present(verb, pin)) {
+    if (route.ddi_pcm) {
+        if (!muted && !link_changed && route_present(&route, pin)) {
+            if (now < display.next_eld)
+                return BARE_AUDIO_NO_HANDOFF;
+            display.next_eld = now + DISPLAY_ELD_US;
+            uint8_t edid[256];
+            BareDisplayLink source;
+            if (bare_display_ddi_edid(edid, &source) == 256 && source == BARE_DISPLAY_LINK_DP &&
+                bare_hda_cta_stereo(edid + 128) && bare_hda_display_enabled(verb, pin))
+                return BARE_AUDIO_NO_HANDOFF;
+        }
+    } else if (bare_hda_display_present(verb, pin)) {
         if (!muted && !link_changed && now < display.next_eld)
             return BARE_AUDIO_NO_HANDOFF;
         display.next_eld = now + DISPLAY_ELD_US;
@@ -1240,15 +1295,15 @@ BareAudioPollResult bare_audio_poll(PC *pc, uint64_t now)
     if ((!link || !switch_display_route(&route, true)) &&
         !find_codec_output(command->codecs, true, true, BARE_HDA_ANALOG_AUTO)) {
         if (select_output(pc, true, NULL))
-            bare_serial(output->route.link == HDA_HDMI ? "Bare86: HDA HDMI audio resumed\n" :
-                                                        "Bare86: HDA DisplayPort audio resumed\n");
+            bare_serial(output->route.link == HDA_HDMI ? "Fenix86: HDA HDMI audio resumed\n" :
+                                                        "Fenix86: HDA DisplayPort audio resumed\n");
         return BARE_AUDIO_NO_HANDOFF;
     }
 
     display.next_eld = now + DISPLAY_ELD_US;
     __atomic_store_n(&display_muted, false, __ATOMIC_RELEASE);
-    bare_serial(command->route.link == HDA_HDMI ? "Bare86: HDA HDMI audio resumed\n" :
-                                                 "Bare86: HDA DisplayPort audio resumed\n");
+    bare_serial(command->route.link == HDA_HDMI ? "Fenix86: HDA HDMI audio resumed\n" :
+                                                 "Fenix86: HDA DisplayPort audio resumed\n");
     return BARE_AUDIO_NO_HANDOFF;
 }
 
@@ -1466,20 +1521,20 @@ bool bare_audio_start(PC *pc, bool high_mmio, uint32_t flags, BareHdaAnalogPrefe
     if (digital && bare_hda_start(pc, high_mmio, true, monitor_id, !analog))
         return true;
     if (digital && !display.next_poll)
-        bare_serial("Bare86: compatible HDMI/DisplayPort audio endpoint unavailable\n");
+        bare_serial("Fenix86: compatible HDMI/DisplayPort audio endpoint unavailable\n");
     if (!analog)
         return false;
     const unsigned usb_class = bare_xhci_audio_class();
     if (usb_class) {
         bare_audio_bind(pc);
         usb_audio_selected = true;
-        bare_serial(usb_class == 2 ? "Bare86: USB Audio Class 2 analog PCM started\n" :
-                                    "Bare86: USB Audio Class 1 analog PCM started\n");
+        bare_serial(usb_class == 2 ? "Fenix86: USB Audio Class 2 analog PCM started\n" :
+                                    "Fenix86: USB Audio Class 1 analog PCM started\n");
         return true;
     }
     if (bare_hda_start(pc, high_mmio, false, NULL, false) || bare_ac97_start(pc))
         return true;
-    bare_serial("Bare86: supported analog output unavailable\n");
+    bare_serial("Fenix86: supported analog output unavailable\n");
     return digital && bare_hda_start(pc, high_mmio, true, monitor_id, true);
 }
 
@@ -1503,10 +1558,10 @@ bool bare_audio_setup(PC *pc, const BareBoot *boot, BareHdaAnalogPreference pref
     if (analog && uefi && bare_board_ssp_ready() && !usb)
         use_ssp = analog_init();
     if (use_lpe || use_ssp) {
-        bare_serial(use_lpe ? "Bare86: LPE digital PCM started\n" : "Bare86: no LPE digital PCM\n");
+        bare_serial(use_lpe ? "Fenix86: LPE digital PCM started\n" : "Fenix86: no LPE digital PCM\n");
         if (use_ssp) {
             bare_settings_ssp_start();
-            bare_serial("Bare86: RT5672 headphones started\n");
+            bare_serial("Fenix86: RT5672 headphones started\n");
         }
         bare_audio_bind(pc);
         copy_usb = use_lpe && usb;
@@ -1640,7 +1695,7 @@ bool bare_s5_audio_stop(unsigned display_port)
     if (use_lpe && !lpe_power_gate(false)) return false;
     if (use_ssp && !analog_power_gate(false)) {
         if (use_lpe && !lpe_power_gate(true))
-            bare_serial("Bare86: S5 digital audio rollback failed\n");
+            bare_serial("Fenix86: S5 digital audio rollback failed\n");
         return false;
     }
     return true;
@@ -1676,12 +1731,12 @@ static bool restore_codec_output(void)
 {
     if (command->route.link == HDA_NO_DISPLAY && analog_preference != BARE_HDA_ANALOG_AUTO) {
         if (find_codec_output(command->codecs, false, false, analog_preference)) {
-            bare_serial("Bare86: S3 HDA preferred analog output selected\n");
+            bare_serial("Fenix86: S3 HDA preferred analog output selected\n");
             return true;
         }
         if (command->command_failed)
             return false;
-        bare_serial("Bare86: S3 HDA preferred analog output unavailable; using automatic selection\n");
+        bare_serial("Fenix86: S3 HDA preferred analog output unavailable; using automatic selection\n");
     }
     return find_codec_output(command->codecs, false, false, BARE_HDA_ANALOG_AUTO);
 }
@@ -1745,7 +1800,7 @@ bool bare_s3_audio_resume(void)
                 } else {
                     __atomic_store_n(&analog_muted, false, __ATOMIC_RELEASE);
                     scan_analog_jacks();
-                    bare_serial("Bare86: S3 hda dma restored\n");
+                    bare_serial("Fenix86: S3 hda dma restored\n");
                 }
             } else if (!command->command_failed && command->route.link == HDA_NO_DISPLAY) {
                 scan_analog_jacks();
@@ -1757,7 +1812,7 @@ bool bare_s3_audio_resume(void)
                     output = NULL;
                 } else {
                     __atomic_store_n(&analog_muted, true, __ATOMIC_RELEASE);
-                    bare_serial("Bare86: S3 HDA analog output muted\n");
+                    bare_serial("Fenix86: S3 HDA analog output muted\n");
                 }
             } else {
                 ok = false;
@@ -1776,8 +1831,8 @@ bool bare_s3_audio_resume(void)
         display.next_poll = bare_time_us() + DISPLAY_POLL_US;
         display.next_eld = 0;
         __atomic_store_n(&display_muted, true, __ATOMIC_RELEASE);
-        bare_serial(suspend_display_link == BARE_DISPLAY_LINK_HDMI ? "Bare86: S3 HDMI HDA waiting for qualified sink\n" :
-                                                                     "Bare86: S3 DisplayPort HDA waiting for qualified sink\n");
+        bare_serial(suspend_display_link == BARE_DISPLAY_LINK_HDMI ? "Fenix86: S3 HDMI HDA waiting for qualified sink\n" :
+                                                                     "Fenix86: S3 DisplayPort HDA waiting for qualified sink\n");
     }
     suspend_display_port = 0;
     const unsigned staged = __atomic_load_n(&staged_write, __ATOMIC_RELAXED);
@@ -1839,9 +1894,9 @@ bool bare_s3_audio_suspend(unsigned display_port)
     output_unlock();
     if (ok) {
         if (output)
-            bare_serial("Bare86: S3 hda dma stopped\n");
+            bare_serial("Fenix86: S3 hda dma stopped\n");
     } else if (!bare_s3_audio_resume()) {
-        bare_serial("Bare86: S3 audio rollback failed\n");
+        bare_serial("Fenix86: S3 audio rollback failed\n");
         bare_halt();
     }
     return ok;

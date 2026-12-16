@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Bare86 Production Intel VT-d (DMAR) Bare-Metal IOMMU Manager (P75 Security-Hardened)
+/* Fenix86 Production Intel VT-d (DMAR) Bare-Metal IOMMU Manager (P75 Security-Hardened)
  *
  * Strictly follows Intel VT-d 4.0 Architecture Specification (Chapters 8, 9, 10) & Linux drivers/iommu/intel/:
  *  1. Foreign active VT-d (GSTS.TES == 1) on ANY DRHD covering the GPU ALWAYS fails closed
  *     (BARE_VTD_MODE_BLOCKED). ACPI DMAR RMRR does NOT prove that foreign active page tables currently
- *     map those ranges with R/W permissions, and Bare86 NEVER overwrites foreign RTADDR_REG or disables GCMD.TE.
+ *     map those ranges with R/W permissions, and Fenix86 NEVER overwrites foreign RTADDR_REG or disables GCMD.TE.
  *  2. Shared DRHD (INCLUDE_PCI_ALL == 1, multiple device scopes, or PCI-PCI bridge scope) with GSTS.TES == 0
  *     is NEVER claimed by the GPU-only VT-d manager (claiming it with a GPU-only Context Table would break DMA
  *     for AHCI/NVMe/USB/NIC/HDA on the same DRHD). It is left untouched (BARE_VTD_MODE_NONE).
@@ -16,6 +16,7 @@
 
 #include "iommu_vtd.h"
 #include "acpi.h"
+#include "display.h"
 #include "x86.h"
 #include <stdlib.h>
 
@@ -49,6 +50,7 @@ static uint32_t vtd_iotlb_off;
 static uint8_t vtd_target_bus;
 static uint8_t vtd_target_devfn;
 static uint32_t vtd_target_pci_addr;
+static uint32_t display_pages;
 static bool vtd_use_4level;
 static bool vtd_needs_wbf; /* CAP_REG.RWBF (bit 4): Required Write-Buffer Flushing */
 #if UINTPTR_MAX > UINT32_MAX
@@ -352,7 +354,8 @@ static void vtd_ops_unmap_dma(void *ctx, uint64_t handle)
     const uint32_t pages  = (uint32_t)(handle >> 32);
     if (raw_lo == 0u || pages == 0u || pages > 256u) return;
     const uint32_t start_pg = raw_lo - 1u;
-    if (start_pg >= VTD_IOVA_MAX_PAGES || pages > VTD_IOVA_MAX_PAGES - start_pg) return;
+    if (start_pg >= VTD_IOVA_MAX_PAGES || pages > VTD_IOVA_MAX_PAGES - start_pg ||
+        start_pg + pages > VTD_IOVA_MAX_PAGES - display_pages) return;
     for (uint32_t j = 0u; j < pages; ++j) {
         const uint32_t pg = start_pg + j;
         const uint32_t pd_i = pg >> 9, pt_i = pg & 0x1FFu;
@@ -377,8 +380,90 @@ static BareGpuDmaOps vtd_dma_ops = {
 void bare_iommu_vtd_set_mmio_hooks(const BareGpuMmioHooks *hooks) { vtd_mmio_hooks = hooks; }
 BareIommuVtdMode bare_iommu_vtd_mode(void) { return vtd_mode; }
 
+/* A Skylake display shares its requester with rendering. Reserve private
+ * pages at the top of our IOVA window for the lifetime of the console.
+ * Never grant access to stolen RAM or firmware page tables. */
+static void *display_allocation;
+static const BareBoot *display_owner;
+
+static bool vtd_display_valid(const BareBoot *boot)
+{
+    const BareFramebuffer *fb = &boot->framebuffer;
+    const uint64_t bytes = (uint64_t)fb->stride_bytes * fb->height;
+    return boot->display_kind == BARE_DISPLAY_INTEL_DDI &&
+           boot->display_ddi_ggtt && boot->display_mmio &&
+           (boot->display_fb_offset & 4095u) == 0 &&
+           bytes && bytes <= fb->span.size && bytes <= (32u << 20) &&
+           boot->display_fb_offset <= (32u << 20) - bytes &&
+           bare_display_ddi_ggtt_capture(boot, fb);
+}
+
+static bool vtd_prepare_display(const BareBoot *boot)
+{
+    const BareFramebuffer *fb = &boot->framebuffer;
+    const size_t bytes = (size_t)fb->stride_bytes * fb->height;
+    const unsigned pages = (unsigned)((bytes + 4095u) >> 12);
+    display_allocation = malloc((pages + 1u) * 4096u);
+    if (!display_allocation) return false;
+    uint8_t *base = (void *)(((uintptr_t)display_allocation + 4095u) & ~(uintptr_t)4095u);
+    vtd_zero(base, pages * 4096u);
+    vtd_clflush(base, pages * 4096u);
+    for (unsigned j = 0; j < pages; ++j) {
+        const unsigned pg = VTD_IOVA_MAX_PAGES - pages + j;
+        uint64_t phys;
+        if (!vtd_cpu_to_phys(base + j * 4096u, &phys) || (phys & 4095u) ||
+            !vtd_ensure_pt_slot(pg >> 9)) return false;
+        uint64_t *pte = &vtd_pt_aligned[pg >> 9][pg & 511u];
+        *pte = phys | 3ull;
+        vtd_clflush(pte, sizeof(*pte));
+    }
+    display_pages = pages;
+    return true;
+}
+
+static void vtd_activate_display(const BareBoot *boot)
+{
+    volatile uint64_t *ggtt = (volatile uint64_t *)(uintptr_t)boot->display_ddi_ggtt;
+    const unsigned first = boot->display_fb_offset >> 12;
+    const uint64_t addr = VTD_IOVA_BASE + (VTD_IOVA_MAX_PAGES - display_pages) * 4096ull;
+    for (unsigned j = 0; j < display_pages; ++j)
+        ggtt[first + j] = (addr + j * 4096ull) | 1ull;
+    (void)ggtt[first + display_pages - 1u];
+    *(volatile uint32_t *)((uintptr_t)boot->display_mmio + 0x101008u) = 1u;
+    display_owner = boot;
+    (void)bare_display_ddi_ggtt_capture(boot, &boot->framebuffer);
+}
+
+static bool display_domain_owned(void)
+{
+    uint64_t root;
+    return vtd_mode == BARE_VTD_MODE_OWNED && vtd_reg_base &&
+           (vtd_r32(VTD_GSTS_REG) & VTD_GSTS_TES) &&
+           vtd_cpu_to_phys(vtd_root_tbl, &root) && vtd_r64(VTD_RTADDR_REG) == root;
+}
+
 void bare_iommu_vtd_detach(void)
 {
+    if (display_owner) {
+        /* Resume may have replaced the translation root. Never issue
+         * commands against a domain we can no longer identify. */
+        if (!display_domain_owned()) {
+            vtd_mode = BARE_VTD_MODE_BLOCKED;
+            return;
+        }
+        /* Detach the renderer, keeping only the dedicated console pages. */
+        for (unsigned i = 0; i < VTD_IOVA_PD_SLOTS; ++i) {
+            if (!vtd_pt_aligned[i]) continue;
+            for (unsigned j = 0; j < 512u && i * 512u + j < VTD_IOVA_MAX_PAGES - display_pages; ++j)
+                vtd_pt_aligned[i][j] = 0;
+            vtd_clflush(vtd_pt_aligned[i], 4096u);
+        }
+        if (!vtd_invalidate_iotlb_global()) vtd_mode = BARE_VTD_MODE_BLOCKED;
+        return;
+    }
+    if (display_allocation) free(display_allocation);
+    display_allocation = NULL;
+    display_pages = 0;
     vtd_init_aligned_tables();
     if (vtd_mode == BARE_VTD_MODE_OWNED && vtd_reg_base != 0u) {
         vtd_ctx_tbl[(uint32_t)vtd_target_devfn * 2u + 0u] = 0ull;
@@ -410,8 +495,16 @@ void bare_iommu_vtd_detach(void)
 
 bool bare_iommu_vtd_attach(const BareBoot *boot, uint32_t pci_address, const BareGpuDmaOps **out_ops)
 {
-    bare_iommu_vtd_detach();
     if (out_ops) *out_ops = NULL;
+    if (display_owner) {
+        if (boot != display_owner || pci_address != vtd_target_pci_addr ||
+            !display_domain_owned() || !bare_display_ddi_ggtt_retained(boot)) return false;
+        bare_iommu_vtd_detach();
+        if (vtd_mode != BARE_VTD_MODE_OWNED) return false;
+        if (out_ops) *out_ops = &vtd_dma_ops;
+        return true;
+    }
+    bare_iommu_vtd_detach();
 #if UINTPTR_MAX > UINT32_MAX
     vtd_boot = boot;
 #endif
@@ -479,6 +572,13 @@ bool bare_iommu_vtd_attach(const BareBoot *boot, uint32_t pci_address, const Bar
         return true;
     }
 
+    const bool display = boot->framebuffer.span.size &&
+                         (!boot->display_pci || boot->display_pci == pci_address);
+    if (display && (!boot->display_pci || !vtd_display_valid(boot))) {
+        vtd_mode = BARE_VTD_MODE_BLOCKED;
+        return false;
+    }
+
     /* Rule 3: Claim ONLY the dedicated single-endpoint GPU DRHD (TES=0 -> TES=1). */
     vtd_reg_base = (uintptr_t)dedicated_gpu_drhd;
     const uint64_t cap  = vtd_r64(VTD_CAP_REG);
@@ -514,6 +614,11 @@ bool bare_iommu_vtd_attach(const BareBoot *boot, uint32_t pci_address, const Bar
     vtd_ctx_tbl[(uint32_t)vtd_target_devfn * 2u + 0u] = (slptptr & ~0xFFFull) | 1ull;
     vtd_ctx_tbl[(uint32_t)vtd_target_devfn * 2u + 1u] = (1ull << 8) | aw_bits;
 
+    if (display && !vtd_prepare_display(boot)) {
+        bare_iommu_vtd_detach();
+        vtd_mode = BARE_VTD_MODE_BLOCKED;
+        return false;
+    }
     vtd_clflush(vtd_pd_tbl, 4096u);
     vtd_clflush(vtd_pdpt_tbl, 4096u);
     vtd_clflush(vtd_pml4_tbl, 4096u);
@@ -536,6 +641,7 @@ bool bare_iommu_vtd_attach(const BareBoot *boot, uint32_t pci_address, const Bar
         return false;
     }
 
+    if (display) vtd_activate_display(boot);
     vtd_mode = BARE_VTD_MODE_OWNED;
     vtd_dma_ops.max_dma_addr = 0xFFFFFFFFull;
     if (out_ops) *out_ops = &vtd_dma_ops;

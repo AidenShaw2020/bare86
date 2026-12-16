@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_GPU_SHADERS_H
-#define BARE86_GPU_SHADERS_H
+#ifndef FENIX86_GPU_SHADERS_H
+#define FENIX86_GPU_SHADERS_H
 
 #include "gpu_arch.h"
 

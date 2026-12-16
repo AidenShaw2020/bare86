@@ -1,4 +1,4 @@
-"""Prepare verified Bare86 release downloads in a new directory (Python 3.11+)."""
+"""Prepare verified Fenix86 release downloads in a new directory (Python 3.11+)."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -6,8 +6,8 @@ import shutil
 import zipfile
 
 
-IMAGES = ("bare86-installer-universal.img", "bare86-live-usb.img", "bare86-drivers.iso")
-NOTICES = "bare86-notices.zip"
+IMAGES = ("fenix86-installer-universal.img", "fenix86-live-usb.img", "fenix86-drivers.iso")
+NOTICES = "fenix86-notices.zip"
 
 
 def sha256(stream):

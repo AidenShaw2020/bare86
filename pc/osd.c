@@ -47,25 +47,25 @@ static uint32_t backdrop_w, backdrop_h;
  */
 static const uint32_t palette[16] = {
     0x000000,  /* black        - transparent, see cell_is_backdrop() */
-    0x1e2634,  /* blue         - the panel surface */
-    0x3fb27f,  /* green        - success */
-    0x7fc4d8,  /* cyan         - secondary text */
-    0xe05c5c,  /* red          - the title bar, and warnings */
-    0xb07fd0,  /* magenta */
-    0xc79a4a,  /* brown        - values that differ from what is saved */
-    0xc9d4e3,  /* light gray   - ordinary text */
-    0x69748a,  /* dark gray    - disabled text */
-    0x3b6ea5,  /* light blue   - the selection bar */
-    0x86d6a4,  /* light green */
-    0x8fd3e8,  /* light cyan   - values */
-    0xff8a80,  /* light red */
-    0xd9a7ef,  /* light magenta */
-    0xf2c66d,  /* yellow       - headings and keys */
+    0x281a16,  /* blue         - the panel surface */
+    0x4cbd7e,  /* green        - success */
+    0xf8ae60,  /* cyan         - secondary text */
+    0xe6523a,  /* red          - the title bar, and warnings */
+    0xd36a49,  /* magenta */
+    0xe69836,  /* brown        - values that differ from what is saved */
+    0xf6e5c4,  /* light gray   - ordinary text */
+    0xaa9483,  /* dark gray    - disabled text */
+    0xad3b0d,  /* light blue   - the selection bar */
+    0x91de9b,  /* light green */
+    0xffc079,  /* light cyan   - values */
+    0xff8370,  /* light red */
+    0xff9656,  /* light magenta */
+    0xffcf64,  /* yellow       - headings and keys */
     0xffffff,  /* white        - emphasis */
 };
 
 #define PANEL_BG      palette[OSD_BLUE]
-#define PANEL_EDGE    0x39435a
+#define PANEL_EDGE    0x71402b
 #define PANEL_RADIUS  7
 #define SHADOW_DROP   6
 /* How far the menu is lifted off centre to clear the wordmark below it. */
@@ -219,7 +219,7 @@ static void paint_backdrop(uint8_t *surface, uint32_t pitch,
         const unsigned shade = (unsigned)((y * 40u) / (height ? height : 1u));
         for (uint32_t x = 0; x < width; x++) {
             const uint32_t frame = src ? src[x] & 0xffffffu : 0u;
-            uint32_t c = blend(frame, 0x121722, 200u);
+            uint32_t c = blend(frame, 0x160d09, 200u);
             c = blend(c, 0x000000, shade);
             dst[x] = c;
         }
@@ -334,8 +334,8 @@ static void draw_glyph_2x(uint8_t *surface, uint32_t pitch,
 static void draw_wordmark(uint8_t *surface, uint32_t pitch,
                           uint32_t width, uint32_t height, int y)
 {
-#if defined(BARE86_BUILD)
-    static const char left[] = "Bare";
+#if defined(FENIX86_BUILD)
+    static const char left[] = "Fenix";
     static const char right[] = "86";
 #elif defined(WYSE_BUILD)
     static const char left[] = "wyse";
@@ -482,7 +482,7 @@ static void scrim(uint8_t *surface, uint32_t pitch, uint32_t width, uint32_t hei
     for (uint32_t y = 0; y < height; y++) {
         uint32_t *dst = (uint32_t *)(surface + (size_t)y * pitch);
         for (uint32_t x = 0; x < width; x++)
-            dst[x] = blend(dst[x] & 0xffffffu, 0x0b0e14, 130u);
+            dst[x] = blend(dst[x] & 0xffffffu, 0x100906, 130u);
     }
 }
 

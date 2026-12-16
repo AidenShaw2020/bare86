@@ -299,7 +299,7 @@ struct SB16State {
 #define AUDIO_BUF_LEN 4096
     uint8_t audio_buf[AUDIO_BUF_LEN];
     unsigned int audio_p, audio_q;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     uint32_t dma_playback_bytes;
 #endif
     uint32_t silent_tick, silent_fraction;
@@ -2169,7 +2169,7 @@ counted:
         sb16_last_fill_us = now;
         g_sb16_refills++;
         g_sb16_refill_bytes += (uint32_t)net;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
         s->dma_playback_bytes += (uint32_t)net;
 #endif
         if (gap > g_sb16_gap_max_us) g_sb16_gap_max_us = gap;
@@ -2888,7 +2888,7 @@ static inline void sb16_out(int16_t l, int16_t r, int *r_v, int *l_v)
     *r_v += sb16_dc_block(1, r);
 }
 
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 uint32_t sb16_dma_playback_progress(const SB16State *s)
 {
     return s->dma_playback_bytes;

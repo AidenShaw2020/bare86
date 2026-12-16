@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include "pc.h"
 void acpi_reset(PC *pc);
-#ifdef BARE86_LAPTOP_ACPI
+#ifdef FENIX86_LAPTOP_ACPI
 /* Select the guest ACPI tables before the guest BIOS reads fw_cfg. */
 void acpi_select_laptop_profile(bool enabled);
 /* Before the first guest instruction, an initially present lid is already

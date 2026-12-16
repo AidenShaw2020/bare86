@@ -249,7 +249,7 @@ void start(void)
     if (f_read(&f, NULL, 16, &done) != FR_INVALID_PARAMETER) fail(25);
     if (f_write(&f, NULL, 16, &done) != FR_INVALID_PARAMETER) fail(26);
 
-    static const uint8_t pat[17] = "BARE86-MEDIA-OK!";
+    static const uint8_t pat[17] = "FENIX86-MEDIA-OK!";
     if (f_write(&f, pat, 16, &done) != FR_OK || done != 16) fail(27);
     if (f_lseek(&f, 0) != FR_OK) fail(28);
     uint8_t out[16] = {0};

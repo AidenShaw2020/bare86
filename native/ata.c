@@ -203,7 +203,7 @@ bool bare_ata_read_run(const BareAta *ata, uint32_t lba, unsigned sectors, uint8
         return false;
     if (sectors > 1 && !reported_batch) {
         reported_batch = true;
-        bare_serial("Bare86: PATA multi-sector read completed\n");
+        bare_serial("Fenix86: PATA multi-sector read completed\n");
     }
     return true;
 }
@@ -440,7 +440,7 @@ bool bare_atapi_s3_fingerprint(const void *context, BareAtapiReceive receive,
     if (!expected_sectors || !atapi_s3_ready(context, receive))
         return false;
     if (!bare_atapi_media_event_unchanged(context, receive)) {
-        bare_serial("Bare86: S3 ATAPI medium change reported\n");
+        bare_serial("Fenix86: S3 ATAPI medium change reported\n");
         return false;
     }
     const uint8_t read_capacity[16] = {0x25};

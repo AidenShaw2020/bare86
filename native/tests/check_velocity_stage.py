@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT / 'tests/parity'))
 import host_build as b
 
 DRIVER = ROOT / 'drivers/windows9x/velocity9x'
-src = (DRIVER / 'bare86-wgpu.patch').read_text()
+src = (DRIVER / 'fenix86-wgpu.patch').read_text()
 start = src.index('+static int v9x_d3d_stage_visible')
 end = src.index('\n+}', start) + 3
 code = '\n'.join(line[1:] for line in src[start:end].splitlines())
@@ -155,7 +155,7 @@ with tempfile.TemporaryDirectory() as temp:
     target.parent.mkdir(parents=True)
     target.write_bytes(original.read_bytes())
     subprocess.run(['git', 'apply', '--include=src/display32/r3d/r3d_clip.c',
-                    str(DRIVER / 'bare86-wgpu.patch')], cwd=directory, check=True)
+                    str(DRIVER / 'fenix86-wgpu.patch')], cwd=directory, check=True)
     target.rename(directory / 'r3d_clip.c')
     source = directory / 'test.c'
     source.write_text(test)

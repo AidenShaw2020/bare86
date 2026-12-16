@@ -19,7 +19,7 @@ code = r'''
 #include <stdint.h>
 #include <assert.h>
 #include <stdio.h>
-#define BARE86_BUILD 1
+#define FENIX86_BUILD 1
 typedef uint8_t u8;
 typedef unsigned uword;
 typedef struct {unsigned ip,code16,burst,burst_quiet_max; u8 bytes[4];} CPUI386;

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_EMMC_H
-#define BARE86_EMMC_H
+#ifndef FENIX86_EMMC_H
+#define FENIX86_EMMC_H
 #include "boot.h"
 
 /* Firmware leaves the eMMC selected. The native driver reads only the

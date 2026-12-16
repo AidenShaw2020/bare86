@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Build a raw legacy BIOS test disk image from the Bare86 runtime and an optional payload."""
+"""Build a raw legacy BIOS test disk image from the Fenix86 runtime and an optional payload."""
 
 import argparse
 import struct

@@ -7,9 +7,9 @@ SHA-256: 5326acf8927cc6e8e5d0274223e493617bddc67da7803a84608967e2206bdc01
 
 Maintained by Albert Pool, Martin Mares and other volunteers of the
 PCI ID Project. The upstream header offers GPL-2.0-or-later OR BSD-3-Clause.
-Bare86 uses the BSD-3-Clause option for the database and its offline index.
+Fenix86 uses the BSD-3-Clause option for the database and its offline index.
 The underlying facts are distinct from the compilation and formatting.
-The following notice applies to this data, not the Bare86 program.
+The following notice applies to this data, not the Fenix86 program.
 
 BSD 3-Clause License
 

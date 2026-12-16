@@ -14,7 +14,7 @@
 #include "../include/efi.h"
 #include "lpe_clock.h"
 
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 #include "boot.h"
 #include "pci_host.h"
 uintptr_t bare_lpe_mmio;
@@ -71,7 +71,7 @@ static uint32_t clock_read(void *ctx, uint32_t reg) {
 }
 static uint64_t clock_time(void *ctx) {
     (void)ctx;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     return bare_time_us();
 #else
     extern uint64_t wyse_ticks_us(void);
@@ -93,7 +93,7 @@ static void prog_bd(int i) {
 static bool alloc_bufs(void) {
     for (int i = 0; i < NBUF; i++) {
         if (!bufs[i]) {
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
             static _Alignas(4096) int16_t blocks[NBUF][2048];
             if ((uintptr_t)blocks > UINT32_MAX - sizeof(blocks)) return false;
             bufs[i] = blocks[i];
@@ -158,7 +158,7 @@ bool lpe_init(uint32_t sample_rate) {
     uint32_t id = pci_read(0, 2, 0, 0);
     uint64_t bar = pci_read(0, 2, 0, 0x10) & ~0xfULL;
     bar |= (uint64_t)pci_read(0, 2, 0, 0x14) << 32;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     const BarePci gpu = {0x80001000u};
     if ((id & 0xfffcffffu) != 0x22b08086u || !bare_lpe_mmio || bar != bare_lpe_mmio ||
         bar != bare_pci_mmio32(gpu, 0x10, 4u << 20) || (bare_pci_read(gpu, 4) & 6) != 6)
@@ -262,7 +262,7 @@ static bool begin_pump(void) {
     return false;
 }
 
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 /* S5 runs with workers parked. Keep the queue and buffer addresses intact
  * until the firmware has accepted power-off. A failed S5 can restart it. */
 bool lpe_power_gate(bool enable)

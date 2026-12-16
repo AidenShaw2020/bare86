@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_LAPTOP_SERVICE_H
-#define BARE86_LAPTOP_SERVICE_H
+#ifndef FENIX86_LAPTOP_SERVICE_H
+#define FENIX86_LAPTOP_SERVICE_H
 
 #include "../boot.h"
 #include "laptop_power.h"
 
-#ifdef BARE86_LAPTOP_ACPI
+#ifdef FENIX86_LAPTOP_ACPI
 bool bare_laptop_start(const BareBoot *boot, const BareFramebuffer *framebuffer);
 struct PC;
 /* Return the fresh host lid sample also delivered to guest ACPI. */

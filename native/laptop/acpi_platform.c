@@ -233,7 +233,7 @@ uacpi_status uacpi_kernel_handle_firmware_request(uacpi_firmware_request *reques
 {
     if (request->type == UACPI_FIRMWARE_REQUEST_TYPE_BREAKPOINT)
         return UACPI_STATUS_OK;
-    bare_serial("Bare86: ACPI firmware reported a fatal request\n");
+    bare_serial("Fenix86: ACPI firmware reported a fatal request\n");
     return UACPI_STATUS_INTERNAL_ERROR;
 }
 

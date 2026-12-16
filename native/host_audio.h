@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_HOST_AUDIO_H
-#define BARE86_HOST_AUDIO_H
+#ifndef FENIX86_HOST_AUDIO_H
+#define FENIX86_HOST_AUDIO_H
 #include "pc.h"
 #include "boot.h"
 #include "settings.h"

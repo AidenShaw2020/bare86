@@ -250,7 +250,7 @@ static bool discovery_link(volatile uint32_t *port)
         return id_failure("link", status);
     if (REG(port, CI) || REG(port, SACT) || !wait_clear(&REG(port, CMD), 0xf0000000u, 100000))
         return id_failure("wake busy", REG(port, CMD));
-    bare_serial("Bare86: requesting active SATA link\n");
+    bare_serial("Fenix86: requesting active SATA link\n");
     REG(port, CMD) = (REG(port, CMD) & 0x03ffffffu) | (1u << 28);
     uint64_t until = bare_time_us() + 500000;
     do {
@@ -318,7 +318,7 @@ static uint64_t probe_disk(Disk *disk)
         return blocks;
     if (!stop_port(port) || (REG(port, IS) & PORT_LINK_CHANGED) || !start_port(disk))
         return 0;
-    bare_serial("Bare86: retrying incomplete AHCI IDENTIFY once\n");
+    bare_serial("Fenix86: retrying incomplete AHCI IDENTIFY once\n");
     return identify(disk);
 }
 
@@ -366,14 +366,14 @@ static bool ahci_name83_eq(const uint8_t ent[11], const char want[11])
 }
 
 /* Read-only fail-closed check whether a candidate AHCI disk (512B or 4Kn) is
- * Bare86's own boot, installed, live, or installer media (single MBR type-0xEF
- * ESP containing BARE86.PAK, INSTALL.PAK, or INST4K.PAK in its FAT16/FAT32 root
+ * Fenix86's own boot, installed, live, or installer media (single MBR type-0xEF
+ * ESP containing FENIX86.PAK, INSTALL.PAK, or INST4K.PAK in its FAT16/FAT32 root
  * directory). Assumes LBA 0 is already loaded in disk->dma->sector and never
  * writes to the disk. Returns false only when the disk is proven NOT to be
- * Bare86 self-media (either non-0xEF MBR or complete error-free FAT root scan
+ * Fenix86 self-media (either non-0xEF MBR or complete error-free FAT root scan
  * reaching end-of-directory / EOC without a match). Any read failure, address
  * overflow, corrupt BPB/FAT chain, or incomplete traversal fails closed (true). */
-static bool is_bare86_self_media(Disk *disk)
+static bool is_fenix86_self_media(Disk *disk)
 {
     if (!disk || !disk->dma || disk->block_bytes < 512u ||
         disk->block_bytes > sizeof(disk->dma->sector))
@@ -430,7 +430,8 @@ static bool is_bare86_self_media(Disk *disk)
                     const uint8_t attr = dir[off + 11u];
                     if (attr == 0x0Fu || (attr & 0x18u) != 0u)
                         continue;
-                    if (ahci_name83_eq(dir + off, "BARE86  PAK") ||
+                    if (ahci_name83_eq(dir + off, "FENIX86 PAK") ||
+                        ahci_name83_eq(dir + off, "BARE86  PAK") ||
                         ahci_name83_eq(dir + off, "INSTALL PAK") ||
                         ahci_name83_eq(dir + off, "INST4K  PAK"))
                         return true;
@@ -476,7 +477,8 @@ static bool is_bare86_self_media(Disk *disk)
                 const uint8_t attr = dir[off + 11u];
                 if (attr == 0x0Fu || (attr & 0x18u) != 0u)
                     continue;
-                if (ahci_name83_eq(dir + off, "BARE86  PAK") ||
+                if (ahci_name83_eq(dir + off, "FENIX86 PAK") ||
+                    ahci_name83_eq(dir + off, "BARE86  PAK") ||
                     ahci_name83_eq(dir + off, "INSTALL PAK") ||
                     ahci_name83_eq(dir + off, "INST4K  PAK"))
                     return true;
@@ -502,7 +504,7 @@ void bare_ahci_scan(unsigned guest_drives, bool want_settings)
             continue;
         uint32_t ports = port_map(device, controller);
         if (local_id) {
-            bare_serial("Bare86: AHCI ABAR ");
+            bare_serial("Fenix86: AHCI ABAR ");
             bare_serial_hex(address);
             bare_serial(" PI ");
             bare_serial_hex(ports);
@@ -527,14 +529,14 @@ void bare_ahci_scan(unsigned guest_drives, bool want_settings)
             if (local_id)
                 bare_disk_progress(candidate.blocks ? BARE_SECTOR : BARE_IDENTIFY,
                                    "AHCI", i, address, REG(port, TFD));
-            /* Exclude both marked settings disks and Bare86's own boot/installed/installer media (512B & 4Kn). */
+            /* Exclude both marked settings disks and Fenix86's own boot/installed/installer media (512B & 4Kn). */
             const bool small = candidate.blocks * candidate.block_bytes == BARE_SETTINGS_SECTORS * UINT64_C(512);
             const bool lba0_ok = candidate.blocks && send_command(&candidate, READ_DMA_EXT, 0, 1);
             const bool settings = small && lba0_ok &&
                                   bare_settings_block_identity(candidate.dma->sector, candidate.block_bytes);
             const bool self_media = !settings && lba0_ok && (local_id ?
                 !bare_disk_check(candidate.dma->sector, candidate.block_bytes, candidate.blocks - 1,
-                                 ftp_only ? volume_word(candidate.dma->sector + 440) : local_id, "AHCI", i, address) : is_bare86_self_media(&candidate));
+                                 ftp_only ? volume_word(candidate.dma->sector + 440) : local_id, "AHCI", i, address) : is_fenix86_self_media(&candidate));
             if (want_settings && small && !lba0_ok)
                 settings_count = 2;
             if (settings && want_settings) {
@@ -549,13 +551,13 @@ void bare_ahci_scan(unsigned guest_drives, bool want_settings)
                        !candidate.removed && candidate.blocks) {
                 guest_disks[attached++] = candidate;
                 ++reserved;
-                bare_serial(local_id ? "Bare86: AHCI system partition candidate\n" : attached == 1 ? "Bare86: AHCI companion attached\n" :
-                                            "Bare86: AHCI games companion attached\n");
+                bare_serial(local_id ? "Fenix86: AHCI system partition candidate\n" : attached == 1 ? "Fenix86: AHCI companion attached\n" :
+                                            "Fenix86: AHCI games companion attached\n");
                 if (attached == guest_drives && !want_settings)
                     return;
                 continue;
             } else if (self_media && !local_id) {
-                bare_serial("Bare86: AHCI skipped Bare86 system media\n");
+                bare_serial("Fenix86: AHCI skipped Fenix86 system media\n");
             }
             if (!stop_port(port))
                 return; /* The probe DMA storage may still be in use. */
@@ -743,7 +745,7 @@ bool bare_ahci_read(uint32_t lba, unsigned sectors, uint8_t *output)
         return false;
     if (sectors > 1 && !reported_batch) {
         reported_batch = true;
-        bare_serial("Bare86: AHCI batched read completed\n");
+        bare_serial("Fenix86: AHCI batched read completed\n");
     }
     return true;
 }
@@ -916,7 +918,7 @@ static bool s3_record_port(Disk *disk, bool optical)
         valid |= port->serial[i] != 0 && port->serial[i] != ' ';
     port->verified = valid && (!optical || s3_check_cd(port, false));
     if (optical && !port->verified) {
-        bare_serial("Bare86: S3 ahci optical unavailable\n");
+        bare_serial("Fenix86: S3 ahci optical unavailable\n");
         return quiesce_optical();
     }
     return port->verified;
@@ -983,7 +985,7 @@ static void s3_disable_failed_set(void)
     }
     for (unsigned i = 0; i < s3_port_count; ++i)
         s3_ports[i].disk->removed = true;
-    bare_serial(cleared ? "Bare86: S3 ahci dma cleaned\n" : "Bare86: S3 ahci dma cleanup unconfirmed\n");
+    bare_serial(cleared ? "Fenix86: S3 ahci dma cleaned\n" : "Fenix86: S3 ahci dma cleanup unconfirmed\n");
 }
 
 static bool s3_restore_controller(S3Controller *controller)
@@ -1033,11 +1035,11 @@ static bool s3_restore_port(S3Port *port)
                                       identify(disk) == port->blocks && disk->block_bytes == port->block_bytes;
     if (!ready || memcmp(port->serial, disk->dma->sector + 20, sizeof(port->serial)) ||
         (port->optical && !s3_check_cd(port, true))) {
-        bare_serial(port->optical ? "Bare86: S3 ahci optical identity rejected\n" :
-                                   "Bare86: S3 ahci identity rejected\n");
+        bare_serial(port->optical ? "Fenix86: S3 ahci optical identity rejected\n" :
+                                   "Fenix86: S3 ahci identity rejected\n");
         return false;
     }
-    bare_serial(port->optical ? "Bare86: S3 ahci optical restored\n" : "Bare86: S3 ahci disk restored\n");
+    bare_serial(port->optical ? "Fenix86: S3 ahci optical restored\n" : "Fenix86: S3 ahci disk restored\n");
     return true;
 }
 
@@ -1063,7 +1065,7 @@ bool bare_s3_ahci_resume(void)
             return false;
         }
         port->verified = false;
-        bare_serial("Bare86: S3 ahci optical unavailable\n");
+        bare_serial("Fenix86: S3 ahci optical unavailable\n");
     }
     for (unsigned i = 0; i < s3_controller_count; ++i) {
         S3Controller *controller = &s3_controllers[i];
@@ -1073,11 +1075,11 @@ bool bare_s3_ahci_resume(void)
             s3_disable_failed_set();
             return false;
         }
-        bare_serial("Bare86: S3 ahci idle controller dma disabled\n");
+        bare_serial("Fenix86: S3 ahci idle controller dma disabled\n");
     }
     for (unsigned i = 0; i < s3_controller_count; ++i)
         s3_controllers[i].touched = false;
-    bare_serial("Bare86: S3 ahci dma restored\n");
+    bare_serial("Fenix86: S3 ahci dma restored\n");
     return true;
 }
 
@@ -1103,6 +1105,6 @@ bool bare_s3_ahci_suspend(void)
             return false;
         }
     }
-    bare_serial("Bare86: S3 ahci dma stopped\n");
+    bare_serial("Fenix86: S3 ahci dma stopped\n");
     return true;
 }

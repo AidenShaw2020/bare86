@@ -11,7 +11,7 @@
 #include "cpu_profile.h"
 #include "uikeys.h"
 #include "config_save.h"
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
 #include "../native/settings.h"
 #endif
 #include "osd.h"
@@ -72,7 +72,7 @@ static const int mouse_speed_options[] = { 25, 50, 75, 100, 125, 150, 200, 300, 
 static const int cpu_options[] = {
     PC_CPU_386, PC_CPU_486, PC_CPU_PENTIUM, PC_CPU_PENTIUM_II, PC_CPU_PENTIUM_III
 };
-#if !defined(BARE86_BUILD)
+#if !defined(FENIX86_BUILD)
 static const int power_restore_options[] = { POWER_RESTORE_OFF, POWER_RESTORE_ON, POWER_RESTORE_LAST };
 static const int power_button_options[] = { 0, 1 };
 #endif
@@ -112,7 +112,7 @@ static const Row templates[] = {
 #if WYSE_BUILD
     { ROW_CHOICE,  "Display output",       config_get_display_output, display_output_preview,
                                            display_options, sizeof display_options / sizeof *display_options, EFFECT_NOW },
-#elif defined(BARE86_BUILD)
+#elif defined(FENIX86_BUILD)
     { ROW_TOGGLE,  "Display output",       bare_mirror_get, bare_mirror_set, 0, 0, EFFECT_NOW },
 #endif
     { ROW_HEADING, "Voodoo2 3D card",      0, 0, 0, 0, EFFECT_NOW },
@@ -121,7 +121,7 @@ static const Row templates[] = {
     { ROW_CHOICE,  "Voodoo2 memory",       config_get_voodoo2_mem, config_set_voodoo2_mem,
                                            0, 0, EFFECT_RESTART },
     { ROW_HEADING, "Windows 3D",            0, 0, 0, 0, EFFECT_NOW },
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
     { ROW_TOGGLE,  "Windows 3D accelerator", bare_3d_get, bare_3d_set, 0, 0, EFFECT_RESTART },
     { ROW_CHOICE,  "Windows 3D memory", bare_3d_memory, bare_settings_wgpu_set, 0, 0, EFFECT_RESTART },
 #else
@@ -150,7 +150,7 @@ static const Row templates[] = {
     { ROW_VOLUME,  "Tandy",                config_get_mix_tandy, config_set_mix_tandy, 0, 0, EFFECT_NOW },
     { ROW_VOLUME,  "Covox / Sound Source", config_get_mix_covox, config_set_mix_covox, 0, 0, EFFECT_NOW },
 
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
     { ROW_HEADING, "Audio output",         0, 0, 0, 0, EFFECT_NOW },
     { ROW_CHOICE,  "HDA analog output",    bare_settings_hda_analog_get, bare_settings_hda_analog_set,
                                             0, 0, EFFECT_NOW },
@@ -159,7 +159,7 @@ static const Row templates[] = {
 #endif
 
     { ROW_TAB,     "INPUT",                0, 0, 0, 0, EFFECT_NOW },
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
     { ROW_HEADING, "Devices",              0, 0, 0, 0, EFFECT_NOW },
 #endif
     { ROW_TOGGLE,  "Mouse",                config_get_mouse, config_set_mouse, 0, 0, EFFECT_DEVICE },
@@ -168,7 +168,7 @@ static const Row templates[] = {
     { ROW_TOGGLE,  "Invert mouse Y",       config_get_mouse_invert_y, config_set_mouse_invert_y, 0, 0, EFFECT_NOW },
     { ROW_TOGGLE,  "Joystick",             config_get_joystick, config_set_joystick, 0, 0, EFFECT_DEVICE },
 
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
     { ROW_HEADING, "Key mapping", 0, 0, 0, 0, EFFECT_NOW },
     { ROW_BIND, "Volume down", 0, 0, 0, BIND_VOLUME_DOWN, EFFECT_NOW },
     { ROW_BIND, "Volume up", 0, 0, 0, BIND_VOLUME_UP, EFFECT_NOW },
@@ -179,7 +179,7 @@ static const Row templates[] = {
     { ROW_BIND, "Disk manager", 0, 0, 0, BIND_DISKS, EFFECT_NOW },
 #endif
     { ROW_TAB,     "POWER",                0, 0, 0, 0, EFFECT_NOW },
-#if !defined(BARE86_BUILD)
+#if !defined(FENIX86_BUILD)
     { ROW_CHOICE,  "When power returns",   config_get_power_restore, config_set_power_restore,
                                            power_restore_options, 3, EFFECT_NOW },
     { ROW_CHOICE,  "Power button",         config_get_power_button, config_set_power_button,
@@ -190,7 +190,7 @@ static const Row templates[] = {
 #endif
 };
 #define ALL_ROWS ((int)(sizeof templates / sizeof templates[0]))
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
 /* Allow a spacer before each heading except the first one on a page. */
 static Row rows[2 * ALL_ROWS];
 static int row_count;
@@ -275,7 +275,7 @@ static void draw(void);
 
 void settingsui_init(void)
 {
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
     prepare_pages();
 #endif
     state = STATE_CLOSED;
@@ -284,7 +284,7 @@ void settingsui_init(void)
 
 bool settingsui_is_open(void) { return state != STATE_CLOSED; }
 
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 void settingsui_redraw(void)
 {
     draw();
@@ -295,7 +295,7 @@ void settingsui_open(void)
 {
     if (state != STATE_CLOSED) return;
     state = STATE_MAIN;
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
     capturing = false;
     binding_error = NULL;
     panel_changed = false;
@@ -309,7 +309,7 @@ void settingsui_open(void)
 
 void settingsui_close(void)
 {
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
     bare_settings_revert_boot_changes();
     config_clear_changes();
 #endif
@@ -337,7 +337,7 @@ static const char *row_label(const Row *r)
 static const int *row_options(const Row *r, int *count)
 {
     if (r->options) { *count = r->option_count; return r->options; }
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
     if (r->set == config_set_mem_size_mb) return bare_machine_ram_options(count);
     if (r->set == config_set_vga_mem_kb) return bare_machine_vga_options(count);
     if (r->set == bare_settings_wgpu_set) {
@@ -362,7 +362,7 @@ static int fpu_is_fixed(const Row *r)
 
 static bool row_locked(const Row *r)
 {
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
     if (fpu_is_fixed(r)) return true;
     if (r->get == bare_settings_audio_get && bare_audio_live()) return false;
     if (r->get == bare_mirror_get) return !bare_mirror_available();
@@ -387,7 +387,7 @@ static bool row_locked(const Row *r)
 static void format_value(const Row *r, char *out, size_t cap)
 {
     const int v = r->get ? r->get() : 0;
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
     if (r->kind == ROW_BIND) {
         unsigned key = bare_binding(r->option_count);
         if (capturing && r == rows + cursor) snprintf(out, cap, "Press a key...");
@@ -421,7 +421,7 @@ static void format_value(const Row *r, char *out, size_t cap)
         break;
     }
     case ROW_CHOICE:
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
         if (r->set == bare_settings_audio_set) {
             const char *route = v == BARE_AUDIO_ANALOG ? "analog" :
                 v == BARE_AUDIO_DIGITAL ? "digital" : v == BARE_AUDIO_BOTH ? "digital + analog" : v == BARE_AUDIO_OFF ? "off" : "automatic";
@@ -462,7 +462,7 @@ static void format_value(const Row *r, char *out, size_t cap)
             snprintf(out, cap, "%s", v == DISPLAY_MONITOR_1 ? "monitor 1 only" :
                                      v == DISPLAY_MONITOR_2 ? "monitor 2 only" :
                                      v == DISPLAY_MIRROR ? "mirror" : "automatic");
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
         else if (r->set == config_set_picture)
             snprintf(out, cap, "%s", v == PICTURE_FILL ? "fill screen" :
                                     v == PICTURE_SHARP_2X ? "native pixels" : "4:3");
@@ -550,7 +550,7 @@ static void draw(void)
         osd_print(vx, y, value, value_attr);
 
         bool show_arrows = selected;
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
         show_arrows = show_arrows && r->kind != ROW_BIND && !row_locked(r);
 #endif
         if (show_arrows) {
@@ -558,7 +558,7 @@ static void draw(void)
             osd_putchar(PANEL_X + PANEL_W - 3, y, '\x10', value_attr);
         }
         if (r->effect == EFFECT_RESTART
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
             && !(r->get == bare_settings_audio_get && bare_audio_live())
 #endif
             )
@@ -567,7 +567,7 @@ static void draw(void)
     }
 
     const int footer = PANEL_Y + PANEL_H - 2;
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
     if (rows[cursor].kind == ROW_BIND) {
         const char *note = binding_error ? binding_error : capturing ?
             "Key or Win + key    Esc cancel" : "Space assign    Del clear    Enter save";
@@ -581,7 +581,7 @@ static void draw(void)
         const char *note = fpu_is_fixed(&rows[cursor]) ? "Included in this processor" :
             !bare_settings_available() ? "A settings disk is required to change this" :
             row_locked(&rows[cursor]) ? "Fixed by the selected hardware profile" :
-            "\x07 takes effect when Bare86 restarts";
+            "\x07 takes effect when Fenix86 restarts";
         osd_print(x, footer - 2, note, OSD_ATTR(OSD_BROWN, OSD_BLUE));
     }
     if (bare_settings_available() && (panel_changed || config_has_changes() || bare_settings_dirty()))
@@ -623,7 +623,7 @@ static void draw(void)
         const int w = 34, h = 3;
         const int dx = (OSD_COLS - w) / 2, dy = 10;
         osd_draw_box(dx, dy, w, h, OSD_ATTR(OSD_WHITE, OSD_GREEN));
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
         osd_print_center(dy + 1, state == STATE_SAVED ? "Settings saved" : "Could not save settings",
 #else
         osd_print_center(dy + 1, "Saved to 386/config.ini",
@@ -726,12 +726,12 @@ static void change(int delta)
     default:
         break;
     }
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
     if (r->get() != v) panel_changed = true;
 #endif
 }
 
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
 /* Receive raw Set 1 slots before menu navigation translates the arrows. */
 bool settingsui_binding_key(unsigned slot, bool win, bool modified)
 {
@@ -784,7 +784,7 @@ bool settingsui_handle_key(int keycode, bool is_down)
         return true;
     }
 
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
     if (capturing) return true;
     if (rows[cursor].kind == ROW_BIND && (keycode == KEY_SPACE || keycode == KEY_DELETE)) {
         capturing = keycode == KEY_SPACE;
@@ -804,7 +804,7 @@ bool settingsui_handle_key(int keycode, bool is_down)
     case KEY_RIGHT: change(+1); draw(); break;
     case KEY_SPACE: change(+1); draw(); break;
     case KEY_ENTER:
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
         if (bare_settings_available()) {
             state = bare_settings_save() ? STATE_SAVED : STATE_SAVE_FAILED;
             if (state == STATE_SAVED) panel_changed = false;

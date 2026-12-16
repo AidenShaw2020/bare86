@@ -11,7 +11,7 @@ void i8259_ioport_write(PicState2 *s, uint32_t addr, uint32_t val);
 int i8259_read_irq(PicState2 *s);
 void i8259_set_irq(PicState2 *s, int irq, int level);
 uint32_t i8259_debug_master(PicState2 *s);
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
 bool i8259_irq_pending(const PicState2 *s);
 #endif
 

@@ -639,6 +639,6 @@ mode_limit: .word 0
 mode_candidate: .word 0
 mode_selected: .word -1
 mode_rank: .long 0
-cpu_message: .asciz "The CPU cannot run this Bare86 image."
-memory_message: .asciz "Bare86 could not reserve the required memory."
-media_message: .asciz "Bare86 detected an invalid boot image or disk read error."
+cpu_message: .asciz "The CPU cannot run this Fenix86 image."
+memory_message: .asciz "Fenix86 could not reserve the required memory."
+media_message: .asciz "Fenix86 detected an invalid boot image or disk read error."

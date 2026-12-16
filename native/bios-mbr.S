@@ -63,7 +63,7 @@ stop:
     jmp 1b
 
 #include "bios-disk.inc"
-disk_error_text: .asciz "Bare86 could not read stage 2."
+disk_error_text: .asciz "Fenix86 could not read stage 2."
 #ifdef BIOS_SLOT_BOOT
 .org BIOS_SLOT_OFFSET
     .long BIOS_SLOT_MAGIC

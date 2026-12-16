@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_DISK_REPORT_H
-#define BARE86_DISK_REPORT_H
+#ifndef FENIX86_DISK_REPORT_H
+#define FENIX86_DISK_REPORT_H
 #include <stdint.h>
 /* Reserved conventional memory of the bundled diagnostics floppy only. */
 enum { REPORT_ADDR = 0x50000, REPORT_REQUEST = 0x4449534b, REPORT_READY = 0x52454144,

@@ -13,7 +13,7 @@ and Direct3D HAL.
 When the adapter advertises synchronous submission and the CPU supports
 store fences, the driver checks the descriptor acknowledgement and the
 completion counter in the command aperture. The guest requests an uncached
-mapping. With VMX, Bare86 applies write-back caching only to the private
+mapping. With VMX, Fenix86 applies write-back caching only to the private
 RAM that stores these commands. Register access and device-backed memory
 keep their existing mappings. A missing or mismatched
 completion stops the request without replaying it. Other adapters use the

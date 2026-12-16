@@ -125,6 +125,16 @@ struct Voodoo2State {
     V2gState *gpu;
     /* Optional VirGL/WGPU 3D offload callback (voodoo2_set_virgl_submit) */
     Voodoo2VirglSubmitFn virgl_submit;
+    /* Texture writes and reset invalidate every entry. The palette
+     * is compared separately because it can change independently. */
+    struct {
+        uint32_t base, w, h, shift, key, format, unit;
+        rgba_u palette[256];
+        uint16_t *pixels;
+        unsigned decision;
+    } ck_cache[16];
+    unsigned ck_valid;
+    void (*buffer_notify)(uint8_t *, size_t);
     uint32_t virgl_offloaded;
     Voodoo2VirglScratch virgl_scratch;
     /* P211/P213/P215: Reusable color/depth bounding-box rollback, Z-stipple & post-Pass-1 depth buffers */
@@ -137,11 +147,11 @@ struct Voodoo2State {
      * through the LFB, where the CPU renderer's exact pixels and counters are
      * what it checks (the DOS Glide game crashed at start with the GPU on) */
     bool gpu_wait_swap;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     bool gpu_start_after_swap;
 #endif
     int gpu_from_frame;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     VoodooRasterCounters *helper_counters;
 #endif
 };
@@ -301,6 +311,12 @@ void voodoo_port_render_idle(voodoo_t *device)
 {
     Voodoo2State *state = device->priv;
     if (state && state->gpu) voodoo2_gpu_finish(state->gpu, device);
+}
+
+void voodoo_port_texture_written(voodoo_t *device)
+{
+    Voodoo2State *state = device->priv;
+    if (state) state->ck_valid = 0;
 }
 
 void voodoo_port_texture_decoded(voodoo_t *device, int tmu, int entry, uint32_t first, uint32_t end)
@@ -1622,6 +1638,22 @@ static bool voodoo2_try_virgl_triangle(Voodoo2State *state, voodoo_t *device, vo
     const bool use_tex = (params->fbzColorPath & FBZCP_TEXTURE_ENABLED) != 0u;
     const bool raw_chromakey = (params->fbzMode & FBZ_CHROMAKEY) != 0u;
     bool use_chromakey = raw_chromakey;
+    /* Voodoo compares C_OTHER before combining colours. A single
+     * constant component different from the key proves no rejection. */
+    if (use_chromakey && !use_tex) {
+        const unsigned source = params->fbzColorPath & 3u;
+        if (source == CC_LOCALSELECT_COLOR1) {
+            if (((params->color1 >> 16) & 255u) != (unsigned)params->chromaKey_r ||
+                ((params->color1 >> 8) & 255u) != (unsigned)params->chromaKey_g ||
+                (params->color1 & 255u) != (unsigned)params->chromaKey_b)
+                use_chromakey = false;
+        } else if (source == CC_LOCALSELECT_ITER_RGB &&
+                   ((!params->dRdX && !params->dRdY && CLAMP((int32_t)params->startR >> 12) != params->chromaKey_r) ||
+                    (!params->dGdX && !params->dGdY && CLAMP((int32_t)params->startG >> 12) != params->chromaKey_g) ||
+                    (!params->dBdX && !params->dBdY && CLAMP((int32_t)params->startB >> 12) != params->chromaKey_b))) {
+            use_chromakey = false;
+        }
+    }
     const bool raw_stipple = (params->fbzMode & FBZ_STIPPLE) != 0u;
     if (raw_stipple && params->stipple == 0u) {
         Voodoo2VirglCounts sc0;
@@ -1839,16 +1871,58 @@ static bool voodoo2_try_virgl_triangle(Voodoo2State *state, voodoo_t *device, vo
         }
         pass1_bilinear = (params->textureMode[pass1_tmu] & 0x06u) != 0u;
         if (use_chromakey && pass1_bilinear) {
-            /* P201/P208: Exact bilinear chromakey analysis against 86Box >> 8 filter. */
-            if (!voodoo2_stage_tmu_texture(state, device, params, pass1_tmu, pass1_lod, false,
-                                           &tex_w, &tex_h, &staged_fmt_flags))
-                return false;
-            const Voodoo2BilinearCkKind ck_kind = voodoo2_analyze_bilinear_ck(
-                (const uint16_t *)(device->fb_mem + VOODOO2_TEX_STAGE_OFFSET),
-                tex_w * tex_h, staged_fmt_flags,
-                (uint8_t)params->chromaKey_r,
-                (uint8_t)params->chromaKey_g,
-                (uint8_t)params->chromaKey_b);
+            const unsigned unit = (unsigned)pass1_tmu, lod = pass1_lod;
+            const uint32_t base = params->tex_base[unit][lod];
+            const unsigned slot = ((base >> 12) ^ (base >> 16) ^ (base >> 19) ^ lod ^ unit) & 15u;
+            const uint32_t fmt = params->tformat[unit];
+            const uint32_t key = ((uint32_t)(uint8_t)params->chromaKey_r << 16) |
+                                 ((uint32_t)(uint8_t)params->chromaKey_g << 8) |
+                                 (uint8_t)params->chromaKey_b;
+            const uint32_t w = params->tex_w_mask[unit][lod], h = params->tex_h_mask[unit][lod];
+            const uint32_t shift = params->tex_shift[unit][lod];
+            const bool cacheable = fmt == 0x0au || fmt == TEX_PAL8 || fmt == TEX_RGB332 || fmt == TEX_I8;
+            if (voodoo2_format_has_alpha(fmt)) return false;
+            Voodoo2BilinearCkKind ck_kind;
+            if (cacheable && (state->ck_valid & (1u << slot)) &&
+                state->ck_cache[slot].base == base && state->ck_cache[slot].unit == unit &&
+                state->ck_cache[slot].key == key && state->ck_cache[slot].format == fmt &&
+                state->ck_cache[slot].w == w && state->ck_cache[slot].h == h &&
+                state->ck_cache[slot].shift == shift &&
+                (fmt != TEX_PAL8 || !memcmp(state->ck_cache[slot].palette, device->palette[unit],
+                                            sizeof(state->ck_cache[slot].palette)))) {
+                ck_kind = state->ck_cache[slot].decision;
+                if (ck_kind == V2_CK_INTERIOR_CPU) return false;
+                tex_w = w + 1u;
+                tex_h = h + 1u;
+                staged_fmt_flags = 0;
+                memcpy(device->fb_mem + VOODOO2_TEX_STAGE_OFFSET,
+                       state->ck_cache[slot].pixels, tex_w * tex_h * 2u);
+            } else {
+                if (!voodoo2_stage_tmu_texture(state, device, params, pass1_tmu, pass1_lod, false,
+                                               &tex_w, &tex_h, &staged_fmt_flags))
+                    return false;
+                const uint16_t *src = (const uint16_t *)(device->fb_mem + VOODOO2_TEX_STAGE_OFFSET);
+                ck_kind = voodoo2_analyze_bilinear_ck(src, tex_w * tex_h, staged_fmt_flags,
+                    (uint8_t)params->chromaKey_r, (uint8_t)params->chromaKey_g, (uint8_t)params->chromaKey_b);
+                if (cacheable && ck_kind != V2_CK_INTERIOR_CPU && !state->ck_cache[slot].pixels)
+                    state->ck_cache[slot].pixels = malloc(VOODOO2_TEX_STAGE_BYTES);
+                if (cacheable && (ck_kind == V2_CK_INTERIOR_CPU || state->ck_cache[slot].pixels)) {
+                    if (ck_kind != V2_CK_INTERIOR_CPU)
+                        memcpy(state->ck_cache[slot].pixels, src, tex_w * tex_h * 2u);
+                    state->ck_cache[slot].decision = ck_kind;
+                    state->ck_cache[slot].base = base;
+                    state->ck_cache[slot].unit = unit;
+                    state->ck_cache[slot].key = key;
+                    state->ck_cache[slot].format = fmt;
+                    state->ck_cache[slot].w = w;
+                    state->ck_cache[slot].h = h;
+                    state->ck_cache[slot].shift = shift;
+                    if (fmt == TEX_PAL8)
+                        memcpy(state->ck_cache[slot].palette, device->palette[unit],
+                               sizeof(state->ck_cache[slot].palette));
+                    state->ck_valid |= 1u << slot;
+                }
+            }
             if (ck_kind == V2_CK_ALL_KEY) {
                 Voodoo2VirglCounts ck_c;
                 voodoo2_virgl_count_fragments(device, params, y_flip, true, pass1_tmu, pass1_lod,
@@ -2825,7 +2899,7 @@ void voodoo_port_triangle(voodoo_t *device, voodoo_params_t *params)
     Voodoo2State *state = device->priv;
     const bool rotates = !(params->fbzMode & FBZ_STIPPLE_PATT);
     const uint32_t before = device->fbiPixelsIn;
-#ifndef BARE86_BUILD
+#ifndef FENIX86_BUILD
     const uint32_t cpu_before = (uint32_t)device->pixel_count[0] + (uint32_t)device->pixel_count[1];
 #endif
     uint32_t pixels;
@@ -2858,7 +2932,7 @@ void voodoo_port_triangle(voodoo_t *device, voodoo_params_t *params)
         for (unsigned tmu = 0; tmu < 2; ++tmu)
             device->texture_cache[tmu][params->tex_entry[tmu]].refcount_r[1]++;
     } else {
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
         VoodooRasterCounters even, odd;
 #else
         /* voodoo_triangle counts every half, from both cores */
@@ -2867,12 +2941,12 @@ void voodoo_port_triangle(voodoo_t *device, voodoo_params_t *params)
         bool offered = state->helper_online;
         if (offered) {
             state->helper_params = params;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
             state->helper_counters = &odd;
 #endif
             __atomic_store_n(&state->helper_job, 1, __ATOMIC_RELEASE);
         }
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
         voodoo_triangle_counted(device, params, 0, &even);
 #else
         voodoo_triangle(device, params, 0);
@@ -2880,7 +2954,7 @@ void voodoo_port_triangle(voodoo_t *device, voodoo_params_t *params)
         int expected = 1;
         if (!offered || __atomic_compare_exchange_n(&state->helper_job, &expected, 0, false,
                                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
             voodoo_triangle_counted(device, params, 1, &odd);
 #else
             voodoo_triangle(device, params, 1);
@@ -2892,13 +2966,13 @@ void voodoo_port_triangle(voodoo_t *device, voodoo_params_t *params)
             __atomic_store_n(&state->helper_job, 0, __ATOMIC_RELEASE);
             state->split_helped++;
         }
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
         voodoo_triangle_commit(device, &even, &odd);
 #else
         device->tri_count = counted + 1;
 #endif
     }
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     pixels = device->fbiPixelsIn - before;
 #else
     pixels = (uint32_t)device->pixel_count[0] + (uint32_t)device->pixel_count[1] - cpu_before;
@@ -2919,7 +2993,7 @@ bool voodoo2_helper_poll(Voodoo2State *state)
     if (!__atomic_compare_exchange_n(&state->helper_job, &expected, 2, false,
                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
         return false;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     voodoo_triangle_counted(&state->device, state->helper_params, 1, state->helper_counters);
 #else
     voodoo_triangle(&state->device, state->helper_params, 1);
@@ -3567,6 +3641,8 @@ void voodoo2_free(Voodoo2State *state)
     free(state->rollback_depth);
     free(state->rollback_post_depth);
     free(state->ring);
+    if (state->buffer_notify) state->buffer_notify(state->fb, 0);
+    for (unsigned i = 0; i < 16; ++i) free(state->ck_cache[i].pixels);
     free(state->fb_block);
     free(state);
 }
@@ -3634,6 +3710,7 @@ bool voodoo2_reset(Voodoo2State *state)
             state->device.texture_cache[tmu][entry].data = textures[tmu][entry];
         memset(state->tex[tmu], 0, VOODOO2_TEX_SIZE);
     }
+    state->ck_valid = 0;
     memset(state->fb, 0, FB_BYTES);
     memset(&state->stats, 0, sizeof(state->stats));
     state->guest_reads = state->guest_writes = state->ring_full_waits = 0;
@@ -3646,7 +3723,7 @@ bool voodoo2_reset(Voodoo2State *state)
     }
     state->fifo_fault = state->packet_fault = false;
     initialize_device(state);
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     state->gpu_wait_swap = state->gpu_start_after_swap;
     state->gpu_from_frame = state->device.frame_count;
 #endif
@@ -3873,7 +3950,7 @@ bool voodoo2_set_gpu_after_swap(Voodoo2State *state, V2gState *gpu)
 {
     if (!voodoo2_set_gpu(state, gpu)) return false;
     state->gpu_wait_swap = gpu != NULL;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     state->gpu_start_after_swap = state->gpu_wait_swap;
 #endif
     return true;
@@ -3886,7 +3963,7 @@ bool voodoo2_set_gpu(Voodoo2State *state, V2gState *gpu)
     voodoo_port_render_idle(&state->device);
     state->gpu = gpu;
     state->gpu_wait_swap = false;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     state->gpu_start_after_swap = false;
 #endif
     state->gpu_from_frame = state->device.frame_count;
@@ -3894,6 +3971,14 @@ bool voodoo2_set_gpu(Voodoo2State *state, V2gState *gpu)
     state->reconvert = true;
     unlock(state);
     return true;
+}
+
+void voodoo2_track_buffer(Voodoo2State *state, void (*notify)(uint8_t *, size_t))
+{
+    if (!state) return;
+    if (state->buffer_notify) state->buffer_notify(state->fb, 0);
+    state->buffer_notify = notify;
+    if (notify) notify(state->fb, VOODOO2_FB_SIZE + VOODOO2_TEX_STAGE_BYTES);
 }
 
 void voodoo2_set_virgl_submit(Voodoo2State *state, Voodoo2VirglSubmitFn fn)

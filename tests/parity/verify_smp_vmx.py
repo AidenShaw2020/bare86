@@ -20,7 +20,7 @@ def main():
     prior = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(prior)
 
-    includes = ["-DBARE86_BUILD", "-nostdlibinc", "-I", str(ROOT / "efi/libc/include"), "-I", str(ROOT / "native"), "-I", str(ROOT / "pc"), "-I", str(ROOT / "pc/i386")]
+    includes = ["-DFENIX86_BUILD", "-nostdlibinc", "-I", str(ROOT / "efi/libc/include"), "-I", str(ROOT / "native"), "-I", str(ROOT / "pc"), "-I", str(ROOT / "pc/i386")]
 
     results = {}
     with TemporaryDirectory(prefix="smp-vmx-", dir=HERE) as folder:

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_INFO_REPORT_H
-#define BARE86_INFO_REPORT_H
+#ifndef FENIX86_INFO_REPORT_H
+#define FENIX86_INFO_REPORT_H
 #include "disk-report.h"
 
 enum { REPORT_INFO = 0x494e464f, INFO_LINES = 156 };

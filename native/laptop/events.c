@@ -71,7 +71,7 @@ static uacpi_iteration_decision subscribe(void *context, uacpi_namespace_node *n
             d->nodes[d->count] = node;
         ++d->count;
         if (uacpi_install_notify_handler(node, notify, (void *)(uintptr_t)d->change) != UACPI_STATUS_OK)
-            bare_serial("Bare86: ACPI Notify subscription failed\n");
+            bare_serial("Fenix86: ACPI Notify subscription failed\n");
     }
     return UACPI_ITERATION_DECISION_CONTINUE;
 }
@@ -237,8 +237,8 @@ static bool setup_route(void)
 void bare_events_start(bool hardware_guest)
 {
     active = !hardware_guest && setup_route();
-    bare_serial(active ? "Bare86: ACPI SCI events armed\n" :
-                         "Bare86: no supported host SCI route, initial power snapshot only\n");
+    bare_serial(active ? "Fenix86: ACPI SCI events armed\n" :
+                         "Fenix86: no supported host SCI route, initial power snapshot only\n");
 }
 
 void bare_events_resume(void)
@@ -300,7 +300,7 @@ static void dispatch(void)
             out8(port, mask);
         if (!ok) {
             enabled &= ~bit;
-            bare_serial("Bare86: failed host GPE masked\n");
+            bare_serial("Fenix86: failed host GPE masked\n");
         }
     }
     enable_bank(enabled);
@@ -323,7 +323,7 @@ unsigned bare_events_take(void)
             if (++bursts > 128) {
                 out8(0xa1, 0xff);
                 active = false;
-                bare_serial("Bare86: host SCI storm, IRQ masked\n");
+                bare_serial("Fenix86: host SCI storm, IRQ masked\n");
             } else if (irq == 1) {
                 ++counters.interrupts;
                 dispatch();

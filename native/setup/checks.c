@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Bare86 diagnostic floppy. All I/O below runs in the virtual PC. */
+/* Fenix86 diagnostic floppy. All I/O below runs in the virtual PC. */
 #include <stdint.h>
 #include <stdbool.h>
 #include "font8x16.h"
@@ -18,7 +18,7 @@ static void vbe(uint16_t index, uint16_t value)
     __asm__ volatile("outw %0,%1" :: "a"(value), "d"((uint16_t)0x1cf));
 }
 
-/* The diagnostic guest has Bare86's PCI VGA with the Bochs VBE registers. */
+/* The diagnostic guest has Fenix86's PCI VGA with the Bochs VBE registers. */
 static bool screen(void)
 {
     unsigned addr = 0x80000000;
@@ -162,14 +162,14 @@ static void panel(int x, int y, int h, const char *title)
 static void backdrop(void)
 {
     fill(0,0,640,480,BASE);
-    for (unsigned i = 0; i < 6; ++i) {
-        const uint8_t *glyph = font_8x16 + 16*(unsigned)"Bare86"[i];
+    for (unsigned i = 0; i < 7; ++i) {
+        const uint8_t *glyph = font_8x16 + 16*(unsigned)"Fenix86"[i];
         for (int j = 0; j < 16; ++j)
             for (int k = 0; k < 8; ++k)
-                if (glyph[j] & (1u<<k)) fill(272+16*i+2*k,444+2*j,2,2,i<4 ? LIGHT : 11);
+                if (glyph[j] & (1u<<k)) fill(264+16*i+2*k,444+2*j,2,2,i<5 ? LIGHT : 11);
     }
     for (int i = 0; i < 96; ++i)
-        vga[460*640+254-i] = vga[460*640+386+i] = 192+i/2;
+        vga[460*640+246-i] = vga[460*640+394+i] = 192+i/2;
 }
 
 static void hud(const char *title)
@@ -679,7 +679,7 @@ static unsigned storage_report(unsigned request)
     label(308, 103, "First", LIGHT);
     label(374, 103, "Middle", LIGHT);
     label(440, 103, "Last", LIGHT);
-    if (disk) label(496, 103, "Bare86", LIGHT);
+    if (disk) label(496, 103, "Fenix86", LIGHT);
     label(560, 103, "Result", LIGHT);
     pill(230, 388, 180, 30, BLUE);
     center(395, "Back", WHITE);
@@ -708,7 +708,7 @@ static unsigned storage_report(unsigned request)
                 if (!disk && !r->reads && !r->reason[0])
                     center(335, "No readable medium or drive available", AMBER);
                 else center(335, r->reason[0] ? r->reason : r->installed ?
-                       "Bare86 header verified" : "Disk read completed", r->reason[0] ? AMBER : GREEN);
+                       "Fenix86 header verified" : "Disk read completed", r->reason[0] ? AMBER : GREEN);
                 if (n > 8) center(357, "More drives available", LIGHT);
             }
             if (painted == ~0u) log_line(disk ? "native disk table ready" : floppy ? "floppy table ready" : "CD table ready");
@@ -1050,8 +1050,8 @@ void diagnostic_main(void)
         log_line("VBE framebuffer unavailable");
         for (;;) __asm__ volatile("hlt");
     }
-    const uint8_t colors[][3] = {{3,4,6},{7,9,13},{14,17,22},{36,53,58},{50,53,57},
-                                 {60,49,27},{56,23,23},{15,27,41},{63,63,63},{33,53,41},{10,12,16},{63,34,32},{26,29,34}};
+    const uint8_t colors[][3] = {{3,2,2},{10,6,5},{28,16,11},{63,48,30},{61,57,49},
+                                 {63,52,25},{63,24,21},{43,15,3},{63,63,63},{36,55,38},{16,9,6},{63,30,0},{42,37,33}};
     out(0x3c8, 0);
     for (unsigned i = 0; i < sizeof(colors); ++i)
         out(0x3c9, ((const uint8_t *)colors)[i]);

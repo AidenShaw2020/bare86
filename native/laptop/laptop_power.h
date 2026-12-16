@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_LAPTOP_POWER_H
-#define BARE86_LAPTOP_POWER_H
+#ifndef FENIX86_LAPTOP_POWER_H
+#define FENIX86_LAPTOP_POWER_H
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -35,7 +35,7 @@ typedef struct {
     BareBattery battery[BARE_LAPTOP_MAX_BATTERIES];
 } BareLaptopPower;
 
-#ifdef BARE86_LAPTOP_ACPI
+#ifdef FENIX86_LAPTOP_ACPI
 enum {
     BARE_BATTERY_INFO_UNIT = 0,
     BARE_BATTERY_INFO_FULL = 2,

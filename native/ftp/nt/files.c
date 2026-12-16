@@ -26,7 +26,7 @@ int ntfs_log_redirect(const char *fn, const char *src, int line, u32 level, void
     if (level & (NTFS_LOG_LEVEL_ERROR | NTFS_LOG_LEVEL_PERROR)) {
         extern void bare_serial(const char *);
         char where[128];
-        snprintf(where, sizeof(where), "Bare86: NTFS %s line %d errno %d\n", fn, line, errno);
+        snprintf(where, sizeof(where), "Fenix86: NTFS %s line %d errno %d\n", fn, line, errno);
         bare_serial(where);
     }
     return 0;

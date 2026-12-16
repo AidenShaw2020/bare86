@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Build one Bare86 disk image for BIOS and for both UEFI architectures."""
+"""Build one Fenix86 disk image for BIOS and for both UEFI architectures."""
 
 import argparse
 import os
@@ -27,11 +27,11 @@ SPLASH = UPDATE_STAGE - 200
 
 def vga_splash():
     """Scale the normal 640x424 RGB artwork into the top of four padded VGA planes."""
-    colors = (0x00071d, 0x39435a, 0xc9d4e3, 0x8fd3e8, 0xffffff, 0xf2c66d,
-              0x1e2634, 0x2b3341, 0x3b6ea5, 0x16458b, 0x207cbd, 0x53ffff,
-              0x471750, 0x962671, 0xfc2784, 0xff646e)
+    colors = (0x0d0908, 0x71402b, 0xf6e5c4, 0xffc079, 0xffffff, 0xffcf64,
+              0x281a16, 0x40251a, 0xad3b0d, 0x531504, 0x932102, 0xfff1d2,
+              0x2f0e03, 0xc73500, 0xff7800, 0xff6356)
     palette = [c.to_bytes(3, 'big') for c in colors]
-    rgb = (ROOT / 'native/assets/bare86-splash.rgb').read_bytes()
+    rgb = (ROOT / 'native/assets/fenix86-splash.rgb').read_bytes()
     if len(rgb) != 640 * 424 * 3:
         raise ValueError('unexpected splash dimensions')
     planes = bytearray(4 * 25600)
@@ -293,7 +293,7 @@ def main():
     if args.bios_upgrade:
         if args.payload or args.upgrade or args.installer or args.bios_arch or uefi_only or universal:
             parser.error("--bios-upgrade packages both BIOS runtimes without a payload")
-        with tempfile.TemporaryDirectory(prefix="bare86-update-", dir=output.parent) as temp:
+        with tempfile.TemporaryDirectory(prefix="fenix86-update-", dir=output.parent) as temp:
             image = Path(temp) / "update.img"
             pack_bios_updater(image, args.build_dir.resolve())
             if os.name == "nt":
@@ -320,7 +320,7 @@ def main():
             if extra_path.is_file():
                 extra_esp_fw.append((extra_path, f"GPUFW/{extra_name}"))
     build_dir = args.build_dir.resolve()
-    with tempfile.TemporaryDirectory(prefix="bare86-image-", dir=output.parent) as temp:
+    with tempfile.TemporaryDirectory(prefix="fenix86-image-", dir=output.parent) as temp:
         work = Path(temp)
         legacy = work / "bios.img"
         image = work / "combined.img"
@@ -364,7 +364,7 @@ def main():
         esp_entries = [
             f"{build_dir / 'bootx64.efi'}=EFI/BOOT/BOOTX64.EFI",
             f"{build_dir / 'bootia32.efi'}=EFI/BOOT/BOOTIA32.EFI",
-            f"{payload}=BARE86.PAK",
+            f"{payload}=FENIX86.PAK",
         ]
         if gpu_fw:
             esp_entries.append(f"{gpu_fw}=GPUFW.PAK")
@@ -380,12 +380,12 @@ def main():
                 header = f.read(24)
             local = header[:4] == b"B8D3" and bool(struct.unpack_from("<I", header, 20)[0] & (1 << 14))
             installer_bundle(image, bundle, sector_size, local)
-            marker = work / "BARE86.ID"
+            marker = work / "FENIX86.ID"
             marker.write_bytes(b"B86LOG01" + os.urandom(24))
             diag = diagnostics(work, args.llvm, marker)
             inst_entries = [
                 f"{diag}=DIAG.PAK",
-                f"{marker}=LOGS/BARE86.ID",
+                f"{marker}=LOGS/FENIX86.ID",
                 f"{ROOT / 'LICENSES' / 'pci.ids.txt'}=PCI-IDS.TXT",
                 f"{build_dir / 'installx64.efi'}=EFI/BOOT/BOOTX64.EFI",
                 f"{build_dir / 'installia32.efi'}=EFI/BOOT/BOOTIA32.EFI",

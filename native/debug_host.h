@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_DEBUG_HOST_H
-#define BARE86_DEBUG_HOST_H
+#ifndef FENIX86_DEBUG_HOST_H
+#define FENIX86_DEBUG_HOST_H
 #include "setup/debug-report.h"
 #include <string.h>
 #include <stdio.h>
@@ -52,7 +52,7 @@ static void save_debug_log(DebugReport *r, unsigned selection, bool high)
     }
 #undef LINE
     if (used) r->saved = bare_export_log(high, log_marker, text, r->result);
-    bare_serial(r->saved ? "Bare86: debug log verified\n" : "Bare86: debug log not saved\n");
+    bare_serial(r->saved ? "Fenix86: debug log verified\n" : "Fenix86: debug log not saved\n");
 }
 
 static void service_debug(PC *pc, bool high)
@@ -82,7 +82,7 @@ static void service_debug(PC *pc, bool high)
             prev = now;
         }
         snapshot.elapsed = (unsigned)(prev - first);
-        bare_serial("Bare86: debug timer sampled\n");
+        bare_serial("Fenix86: debug timer sampled\n");
     } else if (cmd == DBG_STOP) {
         bare_debug_measuring = false;
         phase = 0;

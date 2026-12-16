@@ -8,7 +8,7 @@
 -    void uacpi_release_global_lock_to_firmware(void)
 -)
 +#ifdef UACPI_REDUCED_HARDWARE
-+/* Bare86 polls PM1 for the hardware handshake while uACPI serializes AML. */
++/* Fenix86 polls PM1 for the hardware handshake while uACPI serializes AML. */
 +uacpi_status bare_laptop_acpi_acquire_firmware_lock(void);
 +void bare_laptop_acpi_release_firmware_lock(void);
 +

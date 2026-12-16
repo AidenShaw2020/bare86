@@ -146,7 +146,7 @@ struct FBDevice {
 struct VGAState {
     FBDevice *fb_dev;
     int graphic_mode;
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
     uint32_t planar_start, planar_palette;
     bool planar_pending;
 #endif
@@ -178,7 +178,7 @@ struct VGAState {
     /* A native CPU can write the linear framebuffer without a model callback.
      * The renderer must compare rows even if g_vram_writes did not change. */
     bool direct_vram;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     bool setup_display;
 #endif
     /* wyseDOS: the DAC writes of a display period, each with the time since
@@ -264,7 +264,7 @@ struct VGAState {
     uint16_t vbe_regs[VBE_DISPI_INDEX_NB];
     uint32_t vbe_start_addr;
     uint32_t vbe_line_offset;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     uint32_t vbe_page_seq;
 #endif
 

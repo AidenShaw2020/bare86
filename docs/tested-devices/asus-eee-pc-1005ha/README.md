@@ -2,7 +2,7 @@
 
 [Tested devices](../) · [Hardware test guide](../../hardware-testing.md) · [Documentation](../../index.md)
 
-**Verdict.** Bare86 boots and runs DOS on this single-core Atom. With
+**Verdict.** Fenix86 boots and runs DOS on this single-core Atom. With
 software CPU emulation, Doom was too slow for practical play. Tyrian also showed
 uneven scrolling.
 
@@ -10,31 +10,33 @@ uneven scrolling.
 |---|---|
 | Host | ASUS Eee PC 1005HA-BLK078X · Intel Atom N270 at 1.60 GHz |
 | Graphics and sound | Intel 945GSE · Realtek ALC269 |
-| Boot | Legacy BIOS · IA-32 Bare86 loaded over PXE |
+| Boot | Legacy BIOS · IA-32 Fenix86 loaded over PXE |
 | Guest | MS-DOS 6.22 on a RAM disk · software x86 emulation · 128 MiB RAM |
 | Virtual devices | 8 MiB VGA · 12 MiB Voodoo2 · Sound Blaster 16 and OPL3 |
 | Capture | VGA to HDMI · 1280 × 720 at 60 fps · AAC at 48 kHz |
 
 ## DOS videos
 
-Play each full recording here or open the original MP4 below it.
+For offline playback open [the gallery](../../media/index.html) in a local checkout.
+
+Select a preview to open the full MP4.
 Each recording runs at the speed
 observed on the device. The grabber captures 60 frames per second, including
 repeated frames when the game renders more slowly.
 
 | Doom 1.2 | Tyrian 2000 |
 |:---:|:---:|
-| https://github.com/user-attachments/assets/786fdbb7-966d-46b8-ab25-0c9d1079c361 | https://github.com/user-attachments/assets/f439a860-28cd-46c4-95c3-fe54b6e60c28 |
+| [![Play doom full speed](video/01-doom-full-speed.jpg)](video/01-doom-full-speed.mp4) | [![Play tyrian full speed](video/04-tyrian-full-speed.jpg)](video/04-tyrian-full-speed.mp4) |
 | [Original MP4 · Doom · 22 s](video/01-doom-full-speed.mp4) | [Original MP4 · Tyrian · 16 s](video/04-tyrian-full-speed.mp4) |
 
 | Prince of Persia | Jill of the Jungle |
 |:---:|:---:|
-| https://github.com/user-attachments/assets/0d476338-08e1-40bc-9cd3-2d589398db36 | https://github.com/user-attachments/assets/bf0a756f-9db6-4022-bf3d-4f0c3e12c559 |
+| [![Play prince of persia](video/05-prince-of-persia.jpg)](video/05-prince-of-persia.mp4) | [![Play jill of the jungle](video/06-jill-of-the-jungle.jpg)](video/06-jill-of-the-jungle.mp4) |
 | [Original MP4 · Prince of Persia · 12 s](video/05-prince-of-persia.mp4) | [Original MP4 · Jill of the Jungle · 16 s](video/06-jill-of-the-jungle.mp4) |
 
 | Prehistorik | Summer Challenge |
 |:---:|:---:|
-| https://github.com/user-attachments/assets/ef20613e-7a47-41c4-a6e6-5326cc496dc0 | https://github.com/user-attachments/assets/e3145731-1352-4afe-a1be-ff1947472f2d |
+| [![Play prehistorik](video/07-prehistorik.jpg)](video/07-prehistorik.mp4) | [![Play summer challenge](video/08-summer-challenge.jpg)](video/08-summer-challenge.mp4) |
 | [Original MP4 · Prehistorik · 16 s](video/07-prehistorik.mp4) | [Original MP4 · Summer Challenge intro · 39 s](video/08-summer-challenge.mp4) |
 
 ## Measurements

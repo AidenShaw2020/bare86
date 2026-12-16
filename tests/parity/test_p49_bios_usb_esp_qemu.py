@@ -27,10 +27,10 @@ LLVM = Path("C:/Program Files/LLVM/bin")
 QEMU = Path("C:/Program Files/qemu")
 OUT_JSON = ROOT / "tests/parity/verified-p49-bios-usb-esp.json"
 
-M_USB = "Bare86: BIOS loaded SHA-256 verified GPUFW from ESP (USB)"
-M_CORRUPT = "Bare86: BIOS rejected corrupt ESP GPUFW (CPU fallback)"
-M_RAM = "Bare86: BIOS skipped ESP GPUFW (insufficient RAM, CPU fallback)"
-M_READY = "Bare86: runtime ready"
+M_USB = "Fenix86: BIOS loaded SHA-256 verified GPUFW from ESP (USB)"
+M_CORRUPT = "Fenix86: BIOS rejected corrupt ESP GPUFW (CPU fallback)"
+M_RAM = "Fenix86: BIOS skipped ESP GPUFW (insufficient RAM, CPU fallback)"
+M_READY = "Fenix86: runtime ready"
 
 
 def build_bios_esp_only_disk(out_img: Path, payload: Path, esp_pak: Path, mkusb: Path) -> None:
@@ -46,7 +46,7 @@ def build_bios_esp_only_disk(out_img: Path, payload: Path, esp_pak: Path, mkusb:
             str(mkusb), str(out_img), "--esp-start", str(first), "--sector-size", "512",
             f"{REL / 'bootx64.efi'}=EFI/BOOT/BOOTX64.EFI",
             f"{REL / 'bootia32.efi'}=EFI/BOOT/BOOTIA32.EFI",
-            f"{payload}=BARE86.PAK",
+            f"{payload}=FENIX86.PAK",
             f"{esp_pak}=GPUFW.PAK",
         ], check=True)
         with legacy.open("rb") as bios, out_img.open("r+b") as target:

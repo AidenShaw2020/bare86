@@ -27,9 +27,9 @@ FW_UP = ROOT / "work/wysedos-parity/firmware-upstream"
 UNIVERSAL_PAK = FW_UP / "GPUFW-bios-universal.pak"
 OUT_JSON = ROOT / "tests/parity/verified-universal-gpufw-media-qemu.json"
 
-M_LOADED = "Bare86: loaded SHA-256 verified GPUFW.PAK bundle"
-M_CORRUPT = "Bare86: rejected corrupt GPUFW.PAK bundle (CPU fallback)"
-M_READY = "Bare86: runtime ready"
+M_LOADED = "Fenix86: loaded SHA-256 verified GPUFW.PAK bundle"
+M_CORRUPT = "Fenix86: rejected corrupt GPUFW.PAK bundle (CPU fallback)"
+M_READY = "Fenix86: runtime ready"
 
 
 def run_disk_case(firmware: str, arch: str, label: str, disk_img: Path,

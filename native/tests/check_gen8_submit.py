@@ -110,7 +110,7 @@ with tempfile.TemporaryDirectory() as temp:
     for arch, (machine, *flags) in b.ARCHES.items():
         obj = b.compile(source, directory / 'submit.obj', *flags, '-O2', '-ffreestanding',
                         '-nostdlibinc', '-Iefi/libc/include', '-Inative', '-Ipc', '-Iefi/platform',
-                        '-DBARE86_BUILD=1', '-ffunction-sections', '-fno-builtin')
+                        '-DFENIX86_BUILD=1', '-ffunction-sections', '-fno-builtin')
         exe = directory / 'submit.exe'
         b.run('lld-link.exe', '-machine:' + machine, '-entry:start', '-nodefaultlib',
               '-subsystem:console', '-opt:ref', '-out:' + str(exe), obj, b.SDK / machine / 'kernel32.lib')

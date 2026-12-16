@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_VOODOO2_VIRGL_H
-#define BARE86_VOODOO2_VIRGL_H
+#ifndef FENIX86_VOODOO2_VIRGL_H
+#define FENIX86_VOODOO2_VIRGL_H
 
 #include "wgpu_triangle.h"
 #include <stdbool.h>

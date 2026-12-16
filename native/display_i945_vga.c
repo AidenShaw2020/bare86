@@ -302,7 +302,7 @@ bool bare_display_i945_vga_s3_resume(const BareBoot *boot)
         return false;
     saved_vga.valid = false;
     if (!bare_display_i945_gtt_retained(boot)) {
-        bare_serial("Bare86: S3 Intel 945 framebuffer mapping unavailable\n");
+        bare_serial("Fenix86: S3 Intel 945 framebuffer mapping unavailable\n");
         return false;
     }
 
@@ -312,7 +312,7 @@ bool bare_display_i945_vga_s3_resume(const BareBoot *boot)
     const VgaMode current = snapshot(mmio, route);
     if (!memcmp(&current, mode, sizeof(current)) && same_live_mode(mmio, route, mode) &&
         bare_display_i945_gtt_retained(boot)) {
-        bare_serial("Bare86: S3 Intel 945 VGA mode retained\n");
+        bare_serial("Fenix86: S3 Intel 945 VGA mode retained\n");
         return true;
     }
 
@@ -321,7 +321,7 @@ bool bare_display_i945_vga_s3_resume(const BareBoot *boot)
     if (!stopped_mode(mmio, route) || line == UINT32_MAX || !delay(500) ||
         line != vga_read(mmio, route->scanline) || !stopped_mode(mmio, route) ||
         !bare_display_i945_gtt_retained(boot)) {
-        bare_serial("Bare86: S3 Intel 945 VGA state changed\n");
+        bare_serial("Fenix86: S3 Intel 945 VGA state changed\n");
         return false;
     }
 
@@ -329,14 +329,14 @@ bool bare_display_i945_vga_s3_resume(const BareBoot *boot)
     if (vga_read(mmio, ADPA) == (mode->dac & ~ENABLED) &&
         apply_mode(mmio, route, mode) && same_live_mode(mmio, route, mode) &&
         bare_display_i945_gtt_retained(boot)) {
-        bare_serial("Bare86: S3 Intel 945 VGA mode restored\n");
+        bare_serial("Fenix86: S3 Intel 945 VGA mode restored\n");
         return true;
     }
     if (bare_display_i945_gtt_retained(boot)) {
         const VgaMode partial = snapshot(mmio, route);
         (void)quiesce(mmio, route, &partial);
     }
-    bare_serial("Bare86: S3 Intel 945 VGA restore unverified\n");
+    bare_serial("Fenix86: S3 Intel 945 VGA restore unverified\n");
     return false;
 }
 
@@ -357,7 +357,7 @@ BareDisplayResult bare_display_i945_vga_mode(BareFramebuffer *framebuffer, uintp
     const VgaRoute *route = &selected;
     const VgaMode original = snapshot(mmio, route);
     if (!owns_scanout(mmio, route, &original, framebuffer, offset)) {
-        bare_serial("Bare86: Intel 945 VGA scanout ownership unverified\n");
+        bare_serial("Fenix86: Intel 945 VGA scanout ownership unverified\n");
         return BARE_DISPLAY_UNCHANGED;
     }
 
@@ -387,16 +387,16 @@ BareDisplayResult bare_display_i945_vga_mode(BareFramebuffer *framebuffer, uintp
     if (quiesce(mmio, route, &original) && apply_mode(mmio, route, &target)) {
         framebuffer->width = VGA_WIDTH;
         framebuffer->height = VGA_HEIGHT;
-        bare_serial(route->dac_select ? "Bare86: Intel 945 native VGA programmed at 40 MHz on pipe B\n" :
-                                        "Bare86: Intel 945 native VGA programmed at 40 MHz on pipe A\n");
+        bare_serial(route->dac_select ? "Fenix86: Intel 945 native VGA programmed at 40 MHz on pipe B\n" :
+                                        "Fenix86: Intel 945 native VGA programmed at 40 MHz on pipe A\n");
         return BARE_DISPLAY_CHANGED;
     }
 
     const VgaMode partial = snapshot(mmio, route);
     if (quiesce(mmio, route, &partial) && apply_mode(mmio, route, &original)) {
-        bare_serial("Bare86: Intel 945 VGA restored firmware mode\n");
+        bare_serial("Fenix86: Intel 945 VGA restored firmware mode\n");
         return BARE_DISPLAY_UNCHANGED;
     }
-    bare_serial("Bare86: Intel 945 VGA could not verify restored mode\n");
+    bare_serial("Fenix86: Intel 945 VGA could not verify restored mode\n");
     return BARE_DISPLAY_LOST;
 }

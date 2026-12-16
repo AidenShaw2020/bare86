@@ -27,7 +27,7 @@ def main():
     for rel, expected_sha, wanted in ARCHIVES:
         url = BASE + rel
         print(f"Fetching {rel} ...")
-        req = urllib.request.Request(url, headers={"User-Agent": "Bare86-Portable-Fetch/1.0"})
+        req = urllib.request.Request(url, headers={"User-Agent": "Fenix86-Portable-Fetch/1.0"})
         data = urllib.request.urlopen(req, timeout=240).read()
         got = sha256(data).hexdigest()
         if got != expected_sha:

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_BIOS_INSTALL_IO_H
-#define BARE86_BIOS_INSTALL_IO_H
+#ifndef FENIX86_BIOS_INSTALL_IO_H
+#define FENIX86_BIOS_INSTALL_IO_H
 
 #include "install-copy.h"
 

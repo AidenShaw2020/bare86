@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$WorkDir,
-    [string]$BuildId = 'bare86-wgpu-dev'
+    [string]$BuildId = 'fenix86-wgpu-dev'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,7 +13,7 @@ if (-not $env:WATCOM) {
 }
 
 $archive = Join-Path $PSScriptRoot 'velocity9x-wysedos-g5k-src.zip'
-$patch = Join-Path $PSScriptRoot 'bare86-wgpu.patch'
+$patch = Join-Path $PSScriptRoot 'fenix86-wgpu.patch'
 $wireHeaders = 'wgpu_triangle.h', 'wgpu_rect.h'
 Expand-Archive -LiteralPath $archive -DestinationPath $WorkDir
 $source = (Resolve-Path -LiteralPath (Join-Path $WorkDir 'velocity9x')).Path
@@ -21,9 +21,9 @@ $source = (Resolve-Path -LiteralPath (Join-Path $WorkDir 'velocity9x')).Path
 Push-Location -LiteralPath $source
 try {
     & git apply --check $patch
-    if ($LASTEXITCODE -ne 0) { throw 'The Bare86 patch does not match the source archive.' }
+    if ($LASTEXITCODE -ne 0) { throw 'The Fenix86 patch does not match the source archive.' }
     & git apply $patch
-    if ($LASTEXITCODE -ne 0) { throw 'Could not apply the Bare86 patch.' }
+    if ($LASTEXITCODE -ne 0) { throw 'Could not apply the Fenix86 patch.' }
     foreach ($header in $wireHeaders) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../../../pc/$header") -Destination "include/$header"
     }

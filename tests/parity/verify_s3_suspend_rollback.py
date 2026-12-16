@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-UACPI = Path(os.environ.get("BARE86_UACPI_DIR", ROOT / "work/uacpi-7.0.0"))
+UACPI = Path(os.environ.get("FENIX86_UACPI_DIR", ROOT / "work/uacpi-7.0.0"))
 CLANG = Path("C:/Program Files/LLVM/bin/clang.exe")
 OUT = ROOT / "tests/parity/verified-s3-suspend-rollback.json"
 

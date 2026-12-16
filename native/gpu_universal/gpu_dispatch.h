@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_GPU_DISPATCH_H
-#define BARE86_GPU_DISPATCH_H
+#ifndef FENIX86_GPU_DISPATCH_H
+#define FENIX86_GPU_DISPATCH_H
 
 #include "gpu_arch.h"
 

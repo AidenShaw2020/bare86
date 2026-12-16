@@ -29,11 +29,11 @@ LLVM = Path("C:/Program Files/LLVM/bin")
 QEMU = Path("C:/Program Files/qemu")
 OUT_JSON = ROOT / "tests/parity/verified-p48-bios-ahci-nvme-esp.json"
 
-M_AHCI = "Bare86: BIOS loaded SHA-256 verified GPUFW from ESP (AHCI)"
-M_NVME = "Bare86: BIOS loaded SHA-256 verified GPUFW from ESP (NVMe)"
-M_CORRUPT = "Bare86: BIOS rejected corrupt ESP GPUFW (CPU fallback)"
-M_RAM = "Bare86: BIOS skipped ESP GPUFW (insufficient RAM, CPU fallback)"
-M_READY = "Bare86: runtime ready"
+M_AHCI = "Fenix86: BIOS loaded SHA-256 verified GPUFW from ESP (AHCI)"
+M_NVME = "Fenix86: BIOS loaded SHA-256 verified GPUFW from ESP (NVMe)"
+M_CORRUPT = "Fenix86: BIOS rejected corrupt ESP GPUFW (CPU fallback)"
+M_RAM = "Fenix86: BIOS skipped ESP GPUFW (insufficient RAM, CPU fallback)"
+M_READY = "Fenix86: runtime ready"
 
 
 def build_bios_esp_only_disk(out_img: Path, payload: Path, esp_pak: Path, mkusb: Path) -> None:
@@ -49,7 +49,7 @@ def build_bios_esp_only_disk(out_img: Path, payload: Path, esp_pak: Path, mkusb:
             str(mkusb), str(out_img), "--esp-start", str(first), "--sector-size", "512",
             f"{REL / 'bootx64.efi'}=EFI/BOOT/BOOTX64.EFI",
             f"{REL / 'bootia32.efi'}=EFI/BOOT/BOOTIA32.EFI",
-            f"{payload}=BARE86.PAK",
+            f"{payload}=FENIX86.PAK",
             f"{esp_pak}=GPUFW.PAK",
         ], check=True)
         with legacy.open("rb") as bios, out_img.open("r+b") as target:
@@ -167,13 +167,13 @@ def main() -> int:
         # 4. BIOS x64 NVMe-only boot (ZERO legacy IDE!)
         results.append(run_qemu_case("x64", "nvme_valid", [
             "-drive", f"if=none,id=nv0,format=raw,file={valid_img}",
-            "-device", "nvme,serial=BARE86NVME01,drive=nv0,bootindex=1",
+            "-device", "nvme,serial=FENIX86NVME01,drive=nv0,bootindex=1",
         ], 512, [M_NVME, M_READY], [M_CORRUPT, M_RAM]))
 
         # 5. BIOS x64 NVMe negative: 1-bit tamper
         results.append(run_qemu_case("x64", "nvme_1bit_tamper", [
             "-drive", f"if=none,id=nv0,format=raw,file={corrupt_img}",
-            "-device", "nvme,serial=BARE86NVME02,drive=nv0,bootindex=1",
+            "-device", "nvme,serial=FENIX86NVME02,drive=nv0,bootindex=1",
         ], 512, [M_CORRUPT, M_READY], [M_NVME]))
 
         # 6. BIOS x64 AHCI negative: 28.6 MiB NV_TUR.PAK on -m 104M QEMU (~20 MiB free E820 < 28.6 MiB) -> RAM limit skip!

@@ -113,24 +113,24 @@ typedef struct {
 static const E1000Model *e1000_model(BarePci pci)
 {
     static const E1000Model models[] = {
-        {0x100c8086, E1000_PCI, "Bare86: Intel 82544GC Ethernet attached\n"},
-        {0x100e8086, E1000_PCI, "Bare86: Intel 82540EM Ethernet attached\n"},
-        {0x100f8086, E1000_PCI, "Bare86: Intel 82545EM Ethernet attached\n"},
-        {0x10c98086, E1000_82576, "Bare86: Intel 82576 Ethernet attached\n"},
-        {0x10d38086, E1000_PCIE, "Bare86: Intel 82574L Ethernet attached\n"},
-        {0x15338086, E1000_I210, "Bare86: Intel I210 Ethernet attached\n"},
-        {0x15398086, E1000_I211, "Bare86: Intel I211 Ethernet attached\n"},
-        {0x156f8086, E1000_I219_SPT, "Bare86: Intel I219-LM Ethernet attached\n"},
-        {0x15708086, E1000_I219_SPT, "Bare86: Intel I219-V Ethernet attached\n"},
-        {0x15b78086, E1000_I219_SPT, "Bare86: Intel I219-LM Ethernet attached\n"},
-        {0x15b88086, E1000_I219_SPT, "Bare86: Intel I219-V Ethernet attached\n"},
-        {0x15b98086, E1000_I219_SPT, "Bare86: Intel I219-LM Ethernet attached\n"},
-        {0x15d78086, E1000_I219_SPT, "Bare86: Intel I219-LM Ethernet attached\n"},
-        {0x15d88086, E1000_I219_SPT, "Bare86: Intel I219-V Ethernet attached\n"},
-        {0x15e38086, E1000_I219_SPT, "Bare86: Intel I219-LM Ethernet attached\n"},
-        {0x15d68086, E1000_I219_SPT, "Bare86: Intel I219-V Ethernet attached\n"},
-        {0x0d538086, E1000_I219_SPT, "Bare86: Intel I219-LM Ethernet attached\n"},
-        {0x0d558086, E1000_I219_SPT, "Bare86: Intel I219-V Ethernet attached\n"},
+        {0x100c8086, E1000_PCI, "Fenix86: Intel 82544GC Ethernet attached\n"},
+        {0x100e8086, E1000_PCI, "Fenix86: Intel 82540EM Ethernet attached\n"},
+        {0x100f8086, E1000_PCI, "Fenix86: Intel 82545EM Ethernet attached\n"},
+        {0x10c98086, E1000_82576, "Fenix86: Intel 82576 Ethernet attached\n"},
+        {0x10d38086, E1000_PCIE, "Fenix86: Intel 82574L Ethernet attached\n"},
+        {0x15338086, E1000_I210, "Fenix86: Intel I210 Ethernet attached\n"},
+        {0x15398086, E1000_I211, "Fenix86: Intel I211 Ethernet attached\n"},
+        {0x156f8086, E1000_I219_SPT, "Fenix86: Intel I219-LM Ethernet attached\n"},
+        {0x15708086, E1000_I219_SPT, "Fenix86: Intel I219-V Ethernet attached\n"},
+        {0x15b78086, E1000_I219_SPT, "Fenix86: Intel I219-LM Ethernet attached\n"},
+        {0x15b88086, E1000_I219_SPT, "Fenix86: Intel I219-V Ethernet attached\n"},
+        {0x15b98086, E1000_I219_SPT, "Fenix86: Intel I219-LM Ethernet attached\n"},
+        {0x15d78086, E1000_I219_SPT, "Fenix86: Intel I219-LM Ethernet attached\n"},
+        {0x15d88086, E1000_I219_SPT, "Fenix86: Intel I219-V Ethernet attached\n"},
+        {0x15e38086, E1000_I219_SPT, "Fenix86: Intel I219-LM Ethernet attached\n"},
+        {0x15d68086, E1000_I219_SPT, "Fenix86: Intel I219-V Ethernet attached\n"},
+        {0x0d538086, E1000_I219_SPT, "Fenix86: Intel I219-LM Ethernet attached\n"},
+        {0x0d558086, E1000_I219_SPT, "Fenix86: Intel I219-V Ethernet attached\n"},
     };
     uint32_t id = bare_pci_read(pci, 0);
     for (unsigned i = 0; i < sizeof(models) / sizeof(models[0]); ++i) {
@@ -322,7 +322,7 @@ static bool i21x_reset(BarePci pci, uint16_t command, bool i211)
     if (i211) {
         const unsigned status = (REG(DISCRETE_FWSM) >> I211_FW_ERROR_SHIFT) & I211_FW_ERROR_MASK;
         if (status && status != I211_FW_NO_MANAGEABILITY) {
-            bare_serial("Bare86: Intel I211 firmware reset reported an error\n");
+            bare_serial("Fenix86: Intel I211 firmware reset reported an error\n");
             return false;
         }
     }
@@ -953,11 +953,11 @@ bool bare_s3_ethernet_suspend(void)
     const bool stopped = resume_nic.ops->stop();
     bare_pci_set_command(device, resume_nic.command & ~PCI_COMMAND_MASTER);
     if (!stopped || (bare_pci_read(device, 4) & PCI_COMMAND_MASTER)) {
-        bare_serial("Bare86: S3 ethernet dma stop unconfirmed\n");
+        bare_serial("Fenix86: S3 ethernet dma stop unconfirmed\n");
         bare_halt();
     }
     resume_nic.suspended = true;
-    bare_serial("Bare86: S3 ethernet dma stopped\n");
+    bare_serial("Fenix86: S3 ethernet dma stopped\n");
     return true;
 }
 
@@ -999,7 +999,7 @@ void bare_s3_ethernet_resume(void)
         bare_pci_set_command(device, command);
         if ((bare_pci_read(device, 4) & (ops->decode | PCI_COMMAND_MASTER)) == ops->decode &&
             ops->mapping_valid(device) && ops->restart(device)) {
-            bare_serial("Bare86: S3 ethernet dma restored\n");
+            bare_serial("Fenix86: S3 ethernet dma restored\n");
             return;
         }
         bare_pci_set_command(device, command);
@@ -1008,7 +1008,7 @@ void bare_s3_ethernet_resume(void)
     }
     ne2000_set_host(NULL);
     resume_nic.ops = NULL;
-    bare_serial("Bare86: S3 ethernet restore unavailable\n");
+    bare_serial("Fenix86: S3 ethernet restore unavailable\n");
 }
 
 static struct {
@@ -1117,5 +1117,5 @@ void bare_ethernet_bind(NE2000State *card, bool uefi)
             return;
     }
     if (!bare_xhci_network_attach(card))
-        bare_serial("Bare86: supported Ethernet adapter unavailable\n");
+        bare_serial("Fenix86: supported Ethernet adapter unavailable\n");
 }

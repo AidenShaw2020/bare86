@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_LAPTOP_LID_I945_H
-#define BARE86_LAPTOP_LID_I945_H
+#ifndef FENIX86_LAPTOP_LID_I945_H
+#define FENIX86_LAPTOP_LID_I945_H
 
 #include "../boot.h"
 

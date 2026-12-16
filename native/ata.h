@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_ATA_H
-#define BARE86_ATA_H
+#ifndef FENIX86_ATA_H
+#define FENIX86_ATA_H
 
 #include "boot.h"
 #include "upgrade-hash.h"

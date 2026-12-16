@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_DISPLAY_DP_AUX_H
-#define BARE86_DISPLAY_DP_AUX_H
+#ifndef FENIX86_DISPLAY_DP_AUX_H
+#define FENIX86_DISPLAY_DP_AUX_H
 
 #include "boot.h"
 

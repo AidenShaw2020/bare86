@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_XHCI_H
-#define BARE86_XHCI_H
+#ifndef FENIX86_XHCI_H
+#define FENIX86_XHCI_H
 
 #include "pci_host.h"
 #include "usb_storage.h"

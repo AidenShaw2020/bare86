@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_USB_STORAGE_H
-#define BARE86_USB_STORAGE_H
+#ifndef FENIX86_USB_STORAGE_H
+#define FENIX86_USB_STORAGE_H
 
 #include <stdbool.h>
 #include <stdint.h>

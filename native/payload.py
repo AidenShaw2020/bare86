@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Build the guest payload consumed by the Bare86 firmware loaders."""
+"""Build the guest payload consumed by the Fenix86 firmware loaders."""
 
 import argparse
 import struct

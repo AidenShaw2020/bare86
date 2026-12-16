@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_SVM_H
-#define BARE86_SVM_H
+#ifndef FENIX86_SVM_H
+#define FENIX86_SVM_H
 
 #include "i386.h"
 #include "pc.h"

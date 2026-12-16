@@ -39,7 +39,7 @@ bool bare_laptop_start(const BareBoot *boot, const BareFramebuffer *framebuffer)
             .framebuffer_offset = boot->display_fb_offset};
     }
     laptop_present = true;
-    bare_serial("Bare86: laptop power available\n");
+    bare_serial("Fenix86: laptop power available\n");
     return true;
 }
 
@@ -66,7 +66,7 @@ BareLid bare_laptop_event(PC *pc, bool before_guest_start, unsigned events)
         ? bare_display_i945_lid_update(&lid_backlight, closed)
         : bare_laptop_acpi_lid_backlight(closed);
     if (changed)
-        bare_serial(lid == BARE_LID_CLOSED ? "Bare86: lid closed, panel backlight dimmed\n" :
-                                             "Bare86: lid opened, panel backlight restored\n");
+        bare_serial(lid == BARE_LID_CLOSED ? "Fenix86: lid closed, panel backlight dimmed\n" :
+                                             "Fenix86: lid opened, panel backlight restored\n");
     return lid;
 }

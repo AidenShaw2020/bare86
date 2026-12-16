@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_RENDER_UNIVERSAL_H
-#define BARE86_RENDER_UNIVERSAL_H
+#ifndef FENIX86_RENDER_UNIVERSAL_H
+#define FENIX86_RENDER_UNIVERSAL_H
 
 #include "boot.h"
 #include "gpu_universal/gpu_fw_loader.h"
@@ -51,7 +51,7 @@ enum {
 };
 
 /* Physical / DMA address translation & IOMMU policy hook.
- * When NULL, active Bare86 runtime checks ACPI DMAR/IVRS (refusing active IOMMU translation
+ * When NULL, active Fenix86 runtime checks ACPI DMAR/IVRS (refusing active IOMMU translation
  * without an IOMMU mapper) and walks CR3 on x64 (or flat physical on IA-32).
  * When iommu_managed == true with non-NULL map_dma/unmap_dma, the driver safely maps every
  * GPU-accessible page through the platform IOMMU (respecting max_dma_addr) and unmaps all
@@ -122,6 +122,7 @@ uint32_t bare_gpu_driver_resets(void);
 bool bare_gpu_driver_copy(uint8_t *lfb, const WgpuRectCommand *cmd);
 bool bare_gpu_driver_fill(uint8_t *dst, uint32_t pitch, unsigned width, unsigned height,
                           uint32_t pixel_bytes, uint32_t color);
+void bare_gpu_v2_buffer(uint8_t *base, size_t bytes);
 bool bare_gpu_driver_triangle(uint8_t *lfb, const WgpuTriangleCommand *cmd,
                               const WgpuTriangleTexture *texture);
 bool bare_gpu_driver_direct_triangle(uint8_t *lfb, const WgpuTriangleCommand *cmd,
@@ -165,7 +166,7 @@ size_t bare_gpu_driver_encode_tri_textured(const WgpuTriangleCommand *cmd,
  * with CACHE_DISABLE into the post-handoff page tables; fails closed on map_mmio() failure. */
 bool bare_gpu_driver_prepare_uefi(bool (*map_mmio)(BareSpan));
 
-/* Hooks for MMIO & DMA/IOMMU translation (NULL = direct Bare86 hardware / CR3 / ACPI DMAR). */
+/* Hooks for MMIO & DMA/IOMMU translation (NULL = direct Fenix86 hardware / CR3 / ACPI DMAR). */
 void bare_gpu_driver_set_mmio_hooks(const BareGpuMmioHooks *hooks);
 void bare_gpu_driver_set_dma_ops(const BareGpuDmaOps *ops);
 void bare_gpu_driver_reset(void);

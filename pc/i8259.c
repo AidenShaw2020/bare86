@@ -211,7 +211,7 @@ uint32_t i8259_debug_master(PicState2 *s)
            ((uint32_t)p->imr << 16) | ((uint32_t)p->isr << 24);
 }
 
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
 bool i8259_irq_pending(const PicState2 *s)
 {
     return pic_get_irq(&s->pics[0]) >= 0;

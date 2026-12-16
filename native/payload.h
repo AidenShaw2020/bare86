@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_PAYLOAD_H
-#define BARE86_PAYLOAD_H
+#ifndef FENIX86_PAYLOAD_H
+#define FENIX86_PAYLOAD_H
 
 #include "boot.h"
 

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Single unified public GPU driver for Bare86:
+/* Single unified public GPU driver for Fenix86:
  *  - Shared PCI detection & capability registry (VirtIO-GPU VirGL, Gen8, all 35 NVIDIA/AMD/Intel archs, CPU fallback)
  *  - Full multi-MiB framebuffer (up to 64 MiB), separate depth (up to 16 MiB) & texture (up to 16 MiB)
  *    disjoint GPU VA apertures with strict capacity, lifetime, and overlap protection
@@ -51,7 +51,10 @@ enum {
      *   Page   24576           (GPU VA 0x06000000):               2D command ring (ring_2d)
      *   Page   24577           (GPU VA 0x06001000):               3D command ring (ring_3d)
      *   Page   24578           (GPU VA 0x06002000):               completion fence page (hw_fence_page) */
-    GPU_VA_FB_PAGE          = 0u,
+    /* Intel shares its GGTT with the firmware display. Keep the low
+     * 32 MiB for scanout and the next 32 MiB for guest video memory.
+     * Other vendors have private page tables starting at zero. */
+    GPU_VA_INTEL_FB_PAGE    = 8192u,
     GPU_VA_FB_MAX_PAGES     = 16384u, /* 64 MiB */
     GPU_VA_DEPTH_PAGE       = 16384u,
     GPU_VA_DEPTH_MAX_PAGES  = 4096u,  /* 16 MiB */
@@ -580,8 +583,24 @@ static void flush_dma_range(const void *ptr, size_t bytes)
 #if defined(__x86_64__)
     const uintptr_t start = (uintptr_t)ptr & ~(uintptr_t)63u;
     const uintptr_t end   = (uintptr_t)ptr + bytes;
-    for (uintptr_t p = start; p < end; p += 64u) {
-        __asm__ volatile("clflush (%0)" :: "r"(p) : "memory");
+    /* Keep a full barrier after each range, including GPU-to-CPU reads. */
+    static int opt = -1;
+    if (opt < 0) {
+        uint32_t id[4];
+        cpuid(0, 0, id);
+        if (id[0] >= 7u) {
+            cpuid(7, 0, id);
+            opt = (id[1] >> 23) & 1u;
+        } else {
+            opt = 0;
+        }
+    }
+    if (opt && bytes > 64u) {
+        for (uintptr_t p = start; p < end; p += 64u)
+            __asm__ volatile("clflushopt (%0)" :: "r"(p) : "memory");
+    } else {
+        for (uintptr_t p = start; p < end; p += 64u)
+            __asm__ volatile("clflush (%0)" :: "r"(p) : "memory");
     }
     __asm__ volatile("mfence" ::: "memory");
 #elif defined(__i386__)
@@ -767,7 +786,7 @@ static void quarantine_backend(const char *reason)
     active_caps.hw_resets++;
     if (native_resident_active_slot >= 0)
         native_resident_failed = true;
-    bare_serial("Bare86: universal GPU quarantined (");
+    bare_serial("Fenix86: universal GPU quarantined (");
     bare_serial(reason);
     bare_serial("), using CPU fallback\n");
 }
@@ -811,7 +830,7 @@ static bool check_iommu_safe(bool acpi_already_checked)
 
 /* Translate a 4 KiB CPU page pointer to its real physical DMA address.
  *  - If custom BareGpuDmaOps is registered, always use it (supports non-identity & IOMMU maps).
- *  - In active Bare86 x64 bare-metal runtime (active_boot != NULL), walk CR3 (PML4->PDPT->PD->PT).
+ *  - In active Fenix86 x64 bare-metal runtime (active_boot != NULL), walk CR3 (PML4->PDPT->PD->PT).
  *  - In IA-32 flat protected mode (paging disabled) or hosted without custom dma_ops, identity. */
 static bool translate_page_dma(const void *cpu_ptr, uint64_t *out_dma)
 {
@@ -1663,17 +1682,77 @@ static bool map_buffer_pages(BareGpuMmuModel mmu, uint32_t gpu_start_page,
 
 /* Program real hardware GPU page tables for full framebuffer (up to 64 MiB), active guest depth/texture
  * windows, ring_2d, ring_3d, and hw_fence_page using real translated or IOMMU-mapped DMA addresses. */
+static uint32_t guest_fb_page(uint16_t vendor)
+{
+    return vendor == 0x8086u ? GPU_VA_INTEL_FB_PAGE : 0u;
+}
+
+static bool intel_scanout_separate(void)
+{
+    if (!active_boot || !active_boot->framebuffer.span.size)
+        return true;
+    const BareFramebuffer *fb = &active_boot->framebuffer;
+    const uint32_t bar = bare_pci_read(active_pci, 0x18);
+    if (!bar || (bar & 1u))
+        return false;
+    uint64_t base = bar & ~15u;
+    if ((bar & 6u) == 4u)
+        base |= (uint64_t)bare_pci_read(active_pci, 0x1c) << 32;
+    const uint64_t bytes = (uint64_t)fb->stride_bytes * fb->height;
+    if (!base || !bytes || bytes > fb->span.size || fb->span.base < base)
+        return false;
+    const uint64_t start = fb->span.base - base;
+    const uint64_t limit = GPU_VA_INTEL_FB_PAGE * 4096ull;
+    return start <= limit && bytes <= limit - start;
+}
+
+/* Skylake display + VT-d. Keep the CPU command templates read-only to
+ * the device. Only these private, page-isolated copies are bidirectional. */
+static _Alignas(4096) uint32_t skl_dma[4][1024];
+static bool skl_wake;
+
+static bool skl_console(const BareGpuProfile *prof)
+{
+    return prof->arch == BARE_GPU_INTEL_GEN9 && vtd_attached_auto &&
+           active_boot && active_boot->display_ddi_ggtt &&
+           active_pci.address == active_boot->display_pci;
+}
+
+static void skl_put_wake(void)
+{
+    if (!skl_wake) return;
+    mmio_w32(0xa278u, 0x10000u); /* render */
+    mmio_w32(0xa188u, 0x10000u); /* GT */
+    skl_wake = false;
+}
+
+static bool skl_get_wake(void)
+{
+    mmio_w32(0xa188u, 0x10001u);
+    mmio_w32(0xa278u, 0x10001u);
+    skl_wake = true;
+    for (unsigned i = 0; i < 100000u; ++i) {
+        if (mmio_r32(0x130044u) & mmio_r32(0xd84u) & 1u) return true;
+        cpu_pause();
+    }
+    skl_put_wake();
+    return false;
+}
+
 static bool program_hw_page_tables(BareGpuMmuModel mmu, const BareGpuProfile *prof,
                                    uint8_t *lfb, uint32_t lfb_size)
 {
     if (!active_mmio)
         return false;
+    if ((mmu == BARE_GPU_MMU_INTEL_GGTT_32 || mmu == BARE_GPU_MMU_INTEL_GGTT_64) &&
+        !intel_scanout_separate())
+        return false;
     uint32_t fb_pages = 0u;
     if (lfb) {
         if (lfb_size == 0u || ((uintptr_t)lfb & 0xFFFu) != 0u)
             return false;
-        fb_pages = (lfb_size + 4095u) / 4096u;
-        if (fb_pages == 0u || fb_pages > GPU_VA_FB_MAX_PAGES)
+        fb_pages = (lfb_size + 4095ull) / 4096u;
+        if (fb_pages == 0u || fb_pages > GPU_VA_FB_MAX_PAGES - guest_fb_page(active_caps.pci_vendor))
             return false; /* NEVER silently truncate >64 MiB FB */
     } else if (lfb_size != 0u) {
         return false; /* Fail-closed on NULL pointer with non-zero size */
@@ -1711,7 +1790,7 @@ static bool program_hw_page_tables(BareGpuMmuModel mmu, const BareGpuProfile *pr
         }
     }
 
-    if (fb_pages > 0u && !map_buffer_pages(mmu, GPU_VA_FB_PAGE, lfb, fb_pages))
+    if (fb_pages > 0u && !map_buffer_pages(mmu, guest_fb_page(active_caps.pci_vendor), lfb, fb_pages))
         goto fail_tables;
     if (fb_pages > 0u && active_depth_pages > 0u &&
         (uint64_t)active_depth_base_off + (uint64_t)active_depth_pages * 4096ull <= lfb_size) {
@@ -1723,11 +1802,17 @@ static bool program_hw_page_tables(BareGpuMmuModel mmu, const BareGpuProfile *pr
         if (!map_buffer_pages(mmu, GPU_VA_TEX_PAGE, lfb + active_tex_base_off, active_tex_pages))
             goto fail_depth;
     }
-    if (!map_page_for_gpu(mmu, GPU_VA_RING2D_PAGE,       ring_2d,                    BARE_GPU_DMA_READ) ||
-        !map_page_for_gpu(mmu, GPU_VA_RING3D_PAGE,       ring_3d,                    BARE_GPU_DMA_READ) ||
+    const bool stage = skl_console(prof);
+    const unsigned access = stage ? BARE_GPU_DMA_RW : BARE_GPU_DMA_READ;
+    if (stage) {
+        zero_bytes(skl_dma, sizeof(skl_dma));
+        flush_dma_range(skl_dma, sizeof(skl_dma));
+    }
+    if (!map_page_for_gpu(mmu, GPU_VA_RING2D_PAGE,       stage ? skl_dma[0] : ring_2d, access) ||
+        !map_page_for_gpu(mmu, GPU_VA_RING3D_PAGE,       stage ? skl_dma[1] : ring_3d, access) ||
         !map_page_for_gpu(mmu, GPU_VA_FENCE_PAGE,        hw_fence_page,              BARE_GPU_DMA_RW)   ||
-        !map_page_for_gpu(mmu, GPU_VA_STATE_PAGE,        hw_state_page,              BARE_GPU_DMA_READ) ||
-        !map_page_for_gpu(mmu, GPU_VA_SHADER_PAGE,       hw_shader_page,             BARE_GPU_DMA_READ) ||
+        !map_page_for_gpu(mmu, GPU_VA_STATE_PAGE,        stage ? skl_dma[2] : hw_state_page, access) ||
+        !map_page_for_gpu(mmu, GPU_VA_SHADER_PAGE,       stage ? skl_dma[3] : hw_shader_page, access) ||
         !map_page_for_gpu(mmu, GPU_VA_CTX_PAGE,          hw_ctx_page,                BARE_GPU_DMA_RW)   ||
         !map_page_for_gpu(mmu, GPU_VA_CTX_PAGE_REG,      hw_ctx_page + 1024u,        BARE_GPU_DMA_RW)   ||
         !map_page_for_gpu(mmu, GPU_VA_GPFIFO_PAGE,       nv_gpfifo_ring,             BARE_GPU_DMA_READ) ||
@@ -1830,22 +1915,68 @@ fail_depth:
         clear_pte_range(mmu, GPU_VA_DEPTH_PAGE, active_depth_pages);
 fail_fb:
     if (fb_pages > 0u)
-        clear_pte_range(mmu, GPU_VA_FB_PAGE, fb_pages);
+        clear_pte_range(mmu, guest_fb_page(active_caps.pci_vendor), fb_pages);
 fail_tables:
     amd_gart_vram_active = false;
     dma_unmap_hw_tables();
     return false;
 }
 
+/* A Voodoo2 framebuffer has its own page-aligned lifetime. On Skylake
+ * the AMD staging range is unused. Reuse it for precisely the device's
+ * 4 MiB plus 128 KiB texture scratch, excluding allocator padding. */
+enum { V2_PAGES = 1024u + 32u };
+static uint8_t *v2_owner;
+static bool v2_mapped;
+
+static void unmap_v2(void)
+{
+    if (!v2_mapped) return;
+    if (active_mmio) {
+        clear_pte_range(active_caps.mmu_model, GPU_VA_STAGE_COLOR_PAGE, V2_PAGES);
+        flush_hw_tlb(active_caps.mmu_model, &active_caps.profile);
+    }
+    v2_mapped = false;
+}
+
+void bare_gpu_v2_buffer(uint8_t *base, size_t bytes)
+{
+    if (!bytes) {
+        if (v2_owner == base) {
+            unmap_v2();
+            v2_owner = NULL;
+        }
+        return;
+    }
+    if (!v2_owner && base && !((uintptr_t)base & 4095u) && bytes == V2_PAGES * 4096u)
+        v2_owner = base;
+}
+
+static bool map_v2(const uint8_t *lfb)
+{
+    if (lfb != v2_owner || !skl_console(&active_caps.profile)) return false;
+    if (v2_mapped) return true;
+    if (!map_buffer_pages(active_caps.mmu_model, GPU_VA_STAGE_COLOR_PAGE, lfb, V2_PAGES))
+        return false;
+    v2_mapped = true;
+    if (!flush_hw_tlb(active_caps.mmu_model, &active_caps.profile)) {
+        unmap_v2();
+        return false;
+    }
+    return true;
+}
+
 static void unmap_hw_page_tables(BareGpuMmuModel mmu, const BareGpuProfile *prof)
 {
+    unmap_v2();
+    skl_put_wake();
     if (!active_mmio || mmu == BARE_GPU_MMU_NONE) {
         amd_gart_vram_active = false;
         dma_unmap_hw_tables();
         return;
     }
     if (active_fb_pages > 0u)
-        clear_pte_range(mmu, GPU_VA_FB_PAGE, active_fb_pages);
+        clear_pte_range(mmu, guest_fb_page(active_caps.pci_vendor), active_fb_pages);
     if (active_depth_pages > 0u)
         clear_pte_range(mmu, GPU_VA_DEPTH_PAGE, active_depth_pages);
     if (active_tex_pages > 0u)
@@ -3758,7 +3889,7 @@ static bool nv_acr_run_hs_falcon(BareGpuMmuModel mmu, const BareGpuProfile *prof
     nv_gsp_put32(bp + 72u, hs_info.dmem_bytes);
     nv_falcon_pio_wr_dmem(hs_base, 0x0000u, bld_words, use_v2_bld ? 21u : 19u);
 
-    /* Write initial sentinel 0xCAFEBEEF (falcon614-gm200.c:224) — NEVER mbox0_ok! — then STARTCPU! */
+    /* Write initial sentinel 0xCAFEBEEF (falcon614-gm200.c:224) Ă˘â‚¬â€ť NEVER mbox0_ok! Ă˘â‚¬â€ť then STARTCPU! */
     mmio_w32(hs_base + 0x040u, 0xCAFEBEEFu);
     mmio_w32(hs_base + 0x104u, acr_bl_info.start_tag << 8);
     mmio_w32(hs_base + 0x100u, 0x00000002u); /* STARTCPU */
@@ -4657,7 +4788,7 @@ static bool amd_psp_load_ip_fw(BareGpuMmuModel mmu, const BareGpuProfile *prof,
     }
 
     if (!fenced) {
-        /* P235a: Fence timed out without completion proof — PSP DMA may still read GPU_VA_PSP_FW_PAGE!
+        /* P235a: Fence timed out without completion proof Ă˘â‚¬â€ť PSP DMA may still read GPU_VA_PSP_FW_PAGE!
          * NEVER unmap PTEs or free(amd_psp_fw_raw) here! Caller MUST invoke DESTROY_RINGS first and
          * keep both the PTEs and heap backing alive/quarantined until DESTROY_RINGS + TLB flush succeed. */
         return false;
@@ -5169,15 +5300,13 @@ static bool verify_registered_fw_identity(const BareGpuProfile *prof)
 static bool arm_native_hw_ring(BarePci dev, const BareGpuProfile *prof)
 {
     active_mmio = 0u;
-    /* The generic Gen8 engine maps its framebuffer starting at GGTT page
-     * zero. The Cherryview firmware can still scan out from those pages.
-     * With a live display or the isolated renderer, leave that range and
-     * the shared render ring alone, including during resume. */
+    /* The isolated Cherryview renderer owns the shared render ring.
+     * Keep the existing reservation across boot and resume. */
     if (active_boot && (active_boot->framebuffer.span.size ||
                         (active_boot->flags & BARE_EXPERIMENTAL_GEN8)) &&
         prof->arch == BARE_GPU_INTEL_GEN8 &&
         (bare_pci_read(dev, 0) & 0xfffcffffu) == 0x22b08086u) {
-        bare_serial("Bare86: reserving Cherryview scanout and render ring\n");
+        bare_serial("Fenix86: reserving Cherryview scanout and render ring\n");
         return false;
     }
     if (uefi_mmio_map_failed)
@@ -5562,7 +5691,7 @@ static bool arm_native_hw_ring(BarePci dev, const BareGpuProfile *prof)
                 goto fail_detach;
 
             /* Strictly parse real R570+ ELF64 .fwimage + GPU-family .fwsignature_<arch>, bootloader descriptor,
-             * and booter_load HS (or Blackwell ELF32 FMC) sections — never map raw containers or copy ELF header as sig! */
+             * and booter_load HS (or Blackwell ELF32 FMC) sections Ă˘â‚¬â€ť never map raw containers or copy ELF header as sig! */
             const char *sig_sec = bare_gpu_fw_nv_gsp_sig_section(active_caps.pci_device);
             uint32_t fw_off = 0u, fw_sz = 0u, sig_off = 0u, sig_sz = 0u;
             if (!sig_sec ||
@@ -5728,7 +5857,7 @@ static bool arm_native_hw_ring(BarePci dev, const BareGpuProfile *prof)
 
             /* Exact 368-byte R570.144 NV_CHANNEL_ALLOC_PARAMS (alloc_channel.h / g_mem_desc_nvoc.h:104-105).
              * All 4 channel backing buffers live in host system RAM (PCIe DMA), so addressSpace = ADDR_SYSMEM (1)
-             * and cacheAttrib = NV_MEMORY_CACHED (0) — NEVER ADDR_FBMEM (2) for host DMA addresses! */
+             * and cacheAttrib = NV_MEMORY_CACHED (0) Ă˘â‚¬â€ť NEVER ADDR_FBMEM (2) for host DMA addresses! */
             uint8_t chan_params[368];
             zero_bytes(chan_params, sizeof(chan_params));
             const uint64_t gpfifo_gva = (uint64_t)GPU_VA_GPFIFO_PAGE * 4096ull;
@@ -5805,7 +5934,7 @@ static bool arm_native_hw_ring(BarePci dev, const BareGpuProfile *prof)
                  *   3. Append all 5 packed grctx register lists (hub -> FECS; gpc_0/gpc_1/tpc/ppc -> GPCCS)
                  *      via Falcon DMEM PIO (0x1C0/0x1C4) updating DMEM tail pointers.
                  *   4. Clear 0x409800, start FECS (0x40910C=0, 0x409100=2), wait strictly for 0x409800 bit 31
-                 *      (0x80000000 — NEVER accept bit 0 alone!), and verify non-zero context size in 0x409804! */
+                 *      (0x80000000 Ă˘â‚¬â€ť NEVER accept bit 0 alone!), and verify non-zero context size in 0x409804! */
                 const BareGpuFwParsed *fdata = &registered_fw[BARE_GPU_FW_NV_FECS_DATA];
                 const BareGpuFwParsed *finst = &registered_fw[BARE_GPU_FW_NV_FECS_INST];
                 const BareGpuFwParsed *gdata = &registered_fw[BARE_GPU_FW_NV_GPCCS_DATA];
@@ -5884,6 +6013,7 @@ static bool arm_native_hw_ring(BarePci dev, const BareGpuProfile *prof)
         active_caps.hw_mmu_programmed = true;
     }
 
+    if (skl_console(prof) && !skl_get_wake()) goto fail_unmap;
     /* 3. Program engine rings with the REAL GPU virtual addresses mapped above */
     const uint64_t r2d_gva = (uint64_t)GPU_VA_RING2D_PAGE * 4096ull;
     const uint64_t r3d_gva = (uint64_t)GPU_VA_RING3D_PAGE * 4096ull;
@@ -6458,11 +6588,26 @@ static bool submit_native_engine_and_wait(BareGpuEngineKind engine, const uint32
 
     const bool use_intel_rcs = is_intel &&
                                (engine == BARE_GPU_ENGINE_3D_RENDER || !intel_has_bcs(&active_caps.profile));
+    /* Our Skylake upload pages are reused at the same virtual addresses.
+     * Drain before invalidating cached shader, texture, vertex and state
+     * fetches. The previous draw's fence flushed the render target. */
+    const bool invalidate = use_intel_rcs && skl_console(&active_caps.profile);
+    static const uint32_t invalidate_packets[] = {
+        0x7a000004u, (1u << 20) | (1u << 1), 0, 0, 0, 0,
+        0x7a000004u, (1u << 11) | (1u << 10) | (1u << 4) |
+                     (1u << 3) | (1u << 2), 0, 0, 0, 0
+    };
+    const size_t prefix = invalidate ? sizeof(invalidate_packets) / sizeof(uint32_t) : 0u;
+    if (prefix && count + prefix + pad_reserve >= GPU_CMD_RING_DWORDS) return false;
     uint32_t *target_ring = use_intel_rcs ? ring_3d : ring_2d;
     uint32_t *widx = use_intel_rcs ? &ring_3d_write_idx : &ring_2d_write_idx;
 
     const uint32_t start_widx = *widx;
-    uint64_t written = (uint64_t)count;
+    uint64_t written = (uint64_t)count + prefix;
+    for (size_t j = 0; j < prefix; ++j) {
+        target_ring[*widx] = invalidate_packets[j];
+        *widx = (*widx + 1u) % GPU_CMD_RING_DWORDS;
+    }
     for (size_t i = 0; i < count; ++i) {
         target_ring[*widx] = dwords[i];
         *widx = (*widx + 1u) % GPU_CMD_RING_DWORDS;
@@ -6492,6 +6637,26 @@ static bool submit_native_engine_and_wait(BareGpuEngineKind engine, const uint32
             written++;
         }
     }
+    const bool stage = skl_console(&active_caps.profile);
+    if (stage) {
+        /* Submit directly into a legacy ring. MI_BATCH_BUFFER_END is
+         * valid in a secondary batch, not at the ring tail. */
+        if (dwords[count - 1u] == (0x0au << 23))
+            target_ring[(start_widx + prefix + count - 1u) % GPU_CMD_RING_DWORDS] = 0u;
+        uint32_t *dma = skl_dma[use_intel_rcs ? 1 : 0];
+        for (size_t j = 0; j < written; ++j) {
+            unsigned k = (start_widx + j) % GPU_CMD_RING_DWORDS;
+            dma[k] = target_ring[k];
+        }
+        if (use_intel_rcs) {
+            for (unsigned j = 0; j < 1024u; ++j) {
+                skl_dma[2][j] = hw_state_page[j];
+                skl_dma[3][j] = hw_shader_page[j];
+            }
+            flush_dma_range(skl_dma[2], 8192u);
+        }
+        target_ring = dma;
+    }
     flush_dma_range(target_ring, GPU_CMD_RING_BYTES);
 
     /* P238b: Clear the completion fence slot to invalid sentinel 0 before ringing the GPU doorbell
@@ -6508,7 +6673,7 @@ static bool submit_native_engine_and_wait(BareGpuEngineKind engine, const uint32
     if (active_caps.profile.vendor == BARE_GPU_VENDOR_INTEL) {
         const uint32_t byte_tail = (*widx) * 4u;
         mmio_w32(use_intel_rcs ? INTEL_RCS_RING_TAIL : INTEL_BCS_RING_TAIL, byte_tail);
-        if (use_intel_rcs && active_caps.profile.arch >= BARE_GPU_INTEL_GEN8 &&
+        if (use_intel_rcs && !stage && active_caps.profile.arch >= BARE_GPU_INTEL_GEN8 &&
             active_caps.profile.arch <= BARE_GPU_INTEL_GEN11) {
             /* Update LRC Page 1 Register State RING_TAIL (hw_ctx_page[1024 + 7]) and submit 64-bit Execlist CD.
              * Gen 8-9.5: ELSP (0x2230, hi then lo); Gen 11 Ice Lake: ELSQ0 (0x2510/0x2514) + EL_CTRL (0x2550=1). */
@@ -6688,7 +6853,7 @@ static bool classify_pci_display(uint16_t pci_class)
             return true;
         }
 
-        const uint64_t fb_gva    = (uint64_t)GPU_VA_FB_PAGE * 4096ull;
+        const uint64_t fb_gva    = (uint64_t)guest_fb_page(vendor) * 4096ull;
         const uint64_t fence_gva = (uint64_t)GPU_VA_FENCE_PAGE * 4096ull;
         if (bare_velocity_bridge_init(&universal_bridge, vendor, device,
                                       fb_gva, fb_gva, fb_gva, fence_gva)) {
@@ -6823,11 +6988,11 @@ const BareGpuDriverCaps *bare_gpu_driver_probe(uint8_t *lfb, uint32_t lfb_size)
     if (probed) {
         /* Late-bind WGPU LFB if an earlier headless probe (e.g. Voodoo2 in guest.c) ran with (NULL, 0). */
         if (active_lfb == NULL && lfb != NULL && lfb_size > 0u && ((uintptr_t)lfb & 0xFFFu) == 0u) {
-            const uint32_t fb_pages = (lfb_size + 4095u) / 4096u;
-            if (fb_pages > 0u && fb_pages <= GPU_VA_FB_MAX_PAGES) {
+            const uint32_t fb_pages = (lfb_size + 4095ull) / 4096u;
+            if (fb_pages > 0u && fb_pages <= GPU_VA_FB_MAX_PAGES - guest_fb_page(active_caps.pci_vendor)) {
                 if (active_caps.hw_ring_armed && active_caps.hw_mmu_programmed &&
                     !active_caps.quarantined && !suspended && active_caps.has_35arch_bridge) {
-                    if (map_buffer_pages(active_caps.mmu_model, GPU_VA_FB_PAGE, lfb, fb_pages)) {
+                    if (map_buffer_pages(active_caps.mmu_model, guest_fb_page(active_caps.pci_vendor), lfb, fb_pages)) {
                         if (active_caps.mmu_model == BARE_GPU_MMU_AMD_GART_VM0 ||
                             active_caps.mmu_model == BARE_GPU_MMU_AMD_GCVM0) {
                             flush_dma_range(amd_gart_pt, sizeof(amd_gart_pt));
@@ -6836,7 +7001,7 @@ const BareGpuDriverCaps *bare_gpu_driver_probe(uint8_t *lfb, uint32_t lfb_size)
                             flush_dma_range(nv_mmu_pt, sizeof(nv_mmu_pt));
                         }
                         if (!flush_hw_tlb(active_caps.mmu_model, &active_caps.profile)) {
-                            clear_pte_range(active_caps.mmu_model, GPU_VA_FB_PAGE, fb_pages);
+                            clear_pte_range(active_caps.mmu_model, guest_fb_page(active_caps.pci_vendor), fb_pages);
                             (void)flush_hw_tlb(active_caps.mmu_model, &active_caps.profile);
                             return &active_caps;
                         }
@@ -6863,7 +7028,7 @@ const BareGpuDriverCaps *bare_gpu_driver_probe(uint8_t *lfb, uint32_t lfb_size)
            classify_pci_display(0x0300u) ||
            classify_pci_display(0x0302u));
 
-    bare_serial("Bare86: unified GPU driver selected ");
+    bare_serial("Fenix86: unified GPU driver selected ");
     bare_serial(active_caps.name);
     if (active_caps.hw_ring_armed)
         bare_serial(" [HW MMU + ring armed]");
@@ -7105,6 +7270,38 @@ static void amd_stage_end(AmdAlignStage *st)
 
 static void upload_active_vs(void);
 
+/* A single unfiltered render target write cannot reach outside the
+ * triangle bounds. Include a pixel of rounding margin on all four sides.
+ * Unclipped or invalid coordinates keep the full conservative flush. */
+static void flush_triangle_surface(const WgpuTriangleCommand *cmd, bool bounded,
+                                   const uint8_t *base, unsigned pitch,
+                                   unsigned bpp, size_t span)
+{
+    unsigned x0 = cmd->width, x1 = 0, y0 = cmd->height, y1 = 0;
+    for (unsigned i = 0; bounded && i < 3; ++i) {
+        unsigned x = cmd->vertices[i].x / WGPU_TRIANGLE_SUBPIXEL;
+        unsigned y = cmd->vertices[i].y / WGPU_TRIANGLE_SUBPIXEL;
+        if (x > cmd->width || y > cmd->height) {
+            bounded = false;
+            break;
+        }
+        if (x < x0) x0 = x;
+        if (y < y0) y0 = y;
+        if (x > x1) x1 = x;
+        if (y > y1) y1 = y;
+    }
+    if (!bounded || !pitch || !bpp) {
+        flush_dma_range(base, span);
+        return;
+    }
+    if (x0) --x0;
+    if (y0) --y0;
+    x1 = x1 + 2u < cmd->width ? x1 + 2u : cmd->width;
+    y1 = y1 + 2u < cmd->height ? y1 + 2u : cmd->height;
+    for (unsigned y = y0; y < y1; ++y)
+        flush_dma_range(base + (size_t)y * pitch + x0 * bpp, (x1 - x0) * bpp);
+}
+
 bool bare_gpu_driver_triangle(uint8_t *lfb, const WgpuTriangleCommand *cmd,
                               const WgpuTriangleTexture *texture)
 {
@@ -7126,14 +7323,18 @@ bool bare_gpu_driver_triangle(uint8_t *lfb, const WgpuTriangleCommand *cmd,
             return false;
 
         const uint32_t color_span = (cmd->height - 1u) * cmd->color_pitch + cmd->width * bpp;
-        uint64_t color_gva = (uint64_t)GPU_VA_FB_PAGE * 4096ull + (uint64_t)cmd->color_offset;
+        uint64_t color_gva = (uint64_t)guest_fb_page(active_caps.pci_vendor) * 4096ull + (uint64_t)cmd->color_offset;
         uint32_t ext_color_pages = 0u, ext_depth_pages = 0u, ext_tex_pages = 0u;
         const uint32_t ext_color_start = GPU_VA_TEX_PAGE + 3072u; /* Dedicated upper 4 MiB ephemeral window */
         AmdAlignStage st_color, st_depth, st_tex;
         zero_bytes(&st_color, sizeof(st_color));
         zero_bytes(&st_depth, sizeof(st_depth));
         zero_bytes(&st_tex, sizeof(st_tex));
-        if (is_ext) {
+        const bool pinned = is_ext && map_v2(lfb);
+        const uint64_t v2_base = (uint64_t)GPU_VA_STAGE_COLOR_PAGE * 4096ull;
+        if (pinned) {
+            color_gva = v2_base + cmd->color_offset;
+        } else if (is_ext) {
             const uintptr_t cptr = (uintptr_t)(target_lfb + cmd->color_offset);
             const uintptr_t cbase = cptr & ~(uintptr_t)4095u;
             const uint32_t csub = (uint32_t)(cptr & 4095u);
@@ -7155,11 +7356,13 @@ bool bare_gpu_driver_triangle(uint8_t *lfb, const WgpuTriangleCommand *cmd,
             if (!surface_in_bounds(cmd->depth_offset, depth_pitch, cmd->width, cmd->height, 2u, target_size) ||
                 !wgpu_triangle_surfaces_disjoint(cmd->color_offset, cmd->color_pitch, cmd->width * bpp, cmd->height,
                                                  cmd->depth_offset, depth_pitch, cmd->width * 2u, cmd->height)) {
-                if (is_ext) { clear_pte_range(active_caps.mmu_model, ext_color_start, ext_color_pages); flush_hw_tlb(active_caps.mmu_model, &active_caps.profile); }
+                if (is_ext && !pinned) { clear_pte_range(active_caps.mmu_model, ext_color_start, ext_color_pages); flush_hw_tlb(active_caps.mmu_model, &active_caps.profile); }
                 return false;
             }
             const uint32_t depth_span = (cmd->height - 1u) * depth_pitch + cmd->width * 2u;
-            if (is_ext) {
+            if (pinned) {
+                depth_gva = v2_base + cmd->depth_offset;
+            } else if (is_ext) {
                 if (active_depth_pages > 0u) {
                     clear_pte_range(active_caps.mmu_model, GPU_VA_DEPTH_PAGE, active_depth_pages);
                     active_depth_pages = 0u; active_depth_base_off = 0u; active_caps.depth_mapped_bytes = 0u;
@@ -7197,7 +7400,9 @@ bool bare_gpu_driver_triangle(uint8_t *lfb, const WgpuTriangleCommand *cmd,
                 goto tri_cleanup_fail;
             }
             const uint32_t tex_span = (texture->height - 1u) * texture->pitch + texture->width * tbpp;
-            if (is_ext) {
+            if (pinned) {
+                tex_gva = v2_base + texture->offset;
+            } else if (is_ext) {
                 if (active_tex_pages > 0u) {
                     clear_pte_range(active_caps.mmu_model, GPU_VA_TEX_PAGE, active_tex_pages);
                     active_tex_pages = 0u; active_tex_base_off = 0u; active_caps.tex_mapped_bytes = 0u;
@@ -7222,7 +7427,7 @@ bool bare_gpu_driver_triangle(uint8_t *lfb, const WgpuTriangleCommand *cmd,
                 goto tri_cleanup_fail;
             }
         }
-        if (is_ext) {
+        if (is_ext && !pinned) {
             if (active_caps.mmu_model == BARE_GPU_MMU_AMD_GART_VM0 || active_caps.mmu_model == BARE_GPU_MMU_AMD_GCVM0)
                 flush_dma_range(amd_gart_pt, sizeof(amd_gart_pt));
             else if (active_caps.mmu_model == BARE_GPU_MMU_NV_V1_PD_PT || active_caps.mmu_model == BARE_GPU_MMU_NV_V2_PD_PT)
@@ -7279,21 +7484,24 @@ bool bare_gpu_driver_triangle(uint8_t *lfb, const WgpuTriangleCommand *cmd,
             for (size_t i = 0; i < prog->dword_count; ++i)
                 hw_shader_page[i] = prog->code[i];
             upload_active_vs();
+            const bool bounded = pinned || (!is_ext && skl_console(&active_caps.profile));
             /* Pre-DMA CPU cache flush for GPU-read surfaces (texture, depth, color) */
-            flush_dma_range(target_lfb + cmd->color_offset, color_span);
+            flush_triangle_surface(cmd, bounded, target_lfb + cmd->color_offset, cmd->color_pitch, bpp, color_span);
             if (has_depth) {
                 const uint32_t d_span = (cmd->height - 1u) * depth_pitch + cmd->width * 2u;
-                flush_dma_range(target_lfb + cmd->depth_offset, d_span);
+                flush_triangle_surface(cmd, bounded, target_lfb + cmd->depth_offset, depth_pitch, 2u, d_span);
             }
             if (texture) {
                 const uint32_t tbpp = texture->pixel_bytes ? texture->pixel_bytes : 2u;
                 const uint32_t t_span = (texture->height - 1u) * texture->pitch + texture->width * tbpp;
                 flush_dma_range(target_lfb + texture->offset, t_span);
             }
-            flush_dma_range(hw_state_page, sizeof(hw_state_page));
-            flush_dma_range(hw_shader_page, sizeof(hw_shader_page));
+            if (!skl_console(&active_caps.profile))
+                flush_dma_range(hw_state_page, sizeof(hw_state_page));
+            if (!skl_console(&active_caps.profile))
+                flush_dma_range(hw_shader_page, sizeof(hw_shader_page));
             const bool ok = submit_native_engine_and_wait(BARE_GPU_ENGINE_3D_RENDER, pkt, n, expected_fence);
-            if (is_ext) {
+            if (is_ext && !pinned) {
                 if (ext_color_pages > 0u)
                     clear_pte_range(active_caps.mmu_model, ext_color_start, ext_color_pages);
                 if (ext_depth_pages > 0u)
@@ -7324,10 +7532,10 @@ bool bare_gpu_driver_triangle(uint8_t *lfb, const WgpuTriangleCommand *cmd,
             amd_stage_end(&st_tex);
             /* Post-DMA CPU cache invalidation so scanout / CPU fallback reads fresh GPU pixels & Z16! */
             if (!st_color.active)
-                flush_dma_range(target_lfb + cmd->color_offset, color_span);
+                flush_triangle_surface(cmd, bounded, target_lfb + cmd->color_offset, cmd->color_pitch, bpp, color_span);
             if (has_depth && !st_depth.active) {
                 const uint32_t d_span = (cmd->height - 1u) * depth_pitch + cmd->width * 2u;
-                flush_dma_range(target_lfb + cmd->depth_offset, d_span);
+                flush_triangle_surface(cmd, bounded, target_lfb + cmd->depth_offset, depth_pitch, 2u, d_span);
             }
             return true;
         }
@@ -7355,6 +7563,17 @@ bool bare_gpu_driver_direct_triangle(uint8_t *lfb, const WgpuTriangleCommand *cm
         return bare_gen8_triangle(lfb, cmd, texture);
     }
     return false;
+}
+
+static void flush_batch_surface(const WgpuTextureTriangleCommand *commands, unsigned count,
+                                const uint8_t *base, unsigned pitch, unsigned bpp, size_t span)
+{
+    if (!skl_console(&active_caps.profile)) {
+        flush_dma_range(base, span);
+        return;
+    }
+    for (unsigned i = 0; i < count; ++i)
+        flush_triangle_surface(&commands[i].triangle, true, base, pitch, bpp, span);
 }
 
 int bare_gpu_driver_texture_prefix(uint8_t *lfb, const WgpuTextureTriangleCommand *commands,
@@ -7423,7 +7642,7 @@ int bare_gpu_driver_texture_prefix(uint8_t *lfb, const WgpuTextureTriangleComman
     if (batch_len < 2u)
         return 0;
 
-    uint64_t color_gva = (uint64_t)GPU_VA_FB_PAGE * 4096ull + (uint64_t)c0->color_offset;
+    uint64_t color_gva = (uint64_t)guest_fb_page(active_caps.pci_vendor) * 4096ull + (uint64_t)c0->color_offset;
     uint64_t depth_gva = 0ull;
     uint64_t tex_gva = 0ull;
     const bool amd_misalign_color = (active_caps.profile.vendor == BARE_GPU_VENDOR_AMD) && ((color_gva & 0xFFull) != 0ull);
@@ -7477,9 +7696,9 @@ int bare_gpu_driver_texture_prefix(uint8_t *lfb, const WgpuTextureTriangleComman
 
     /* Single pre-batch CPU cache flush for un-staged shared surfaces + VS upload. */
     if (!st_color.active)
-        flush_dma_range(active_lfb + c0->color_offset, color_span);
+        flush_batch_surface(commands, batch_len, active_lfb + c0->color_offset, c0->color_pitch, bpp, color_span);
     if (has_depth && !st_depth.active)
-        flush_dma_range(active_lfb + c0->depth_offset, depth_span);
+        flush_batch_surface(commands, batch_len, active_lfb + c0->depth_offset, depth_pitch, 2u, depth_span);
     if (!st_tex.active)
         flush_dma_range(active_lfb + t0->offset, tex_span);
     upload_active_vs();
@@ -7500,11 +7719,23 @@ int bare_gpu_driver_texture_prefix(uint8_t *lfb, const WgpuTextureTriangleComman
         uint32_t pkt[512];
         BareGpuShaderKind sk = BARE_SHADER_FLAT_COLOR;
         const uint32_t expected_fence = next_valid_fence();
-        const size_t n = bare_velocity_bridge_encode_wgpu_tri_addrs(&universal_bridge,
-                                                                    &eff_tri,
-                                                                    &eff_tex,
-                                                                    color_gva, depth_gva, tex_gva,
-                                                                    &sk, pkt, 512u);
+        /* Same surface/texture layout was checked when choosing batch_len.
+         * Keep draw order and split on any change in sampler or pipeline state. */
+        unsigned group = 1;
+        if (skl_console(&active_caps.profile)) {
+            while (group < BARE_GEN9_TRI_LIMIT && k + group < batch_len &&
+                   commands[k + group].triangle.flags == eff_tri.flags &&
+                   commands[k + group].triangle.depth_offset == eff_tri.depth_offset &&
+                   commands[k + group].triangle.depth_pitch == eff_tri.depth_pitch &&
+                   commands[k + group].texture.flags == eff_tex.flags)
+                ++group;
+        }
+        const size_t n = group > 1 ?
+            bare_velocity_bridge_encode_wgpu_tri_list(&universal_bridge, &commands[k], group,
+                color_gva, depth_gva, tex_gva,
+                &sk, pkt, 512u) :
+            bare_velocity_bridge_encode_wgpu_tri_addrs(&universal_bridge, &eff_tri, &eff_tex,
+                color_gva, depth_gva, tex_gva, &sk, pkt, 512u);
         if (n == 0u)
             break;
         if (sk != last_sk) {
@@ -7513,13 +7744,16 @@ int bare_gpu_driver_texture_prefix(uint8_t *lfb, const WgpuTextureTriangleComman
                 break;
             for (size_t i = 0u; i < prog->dword_count; ++i)
                 hw_shader_page[i] = prog->code[i];
-            flush_dma_range(hw_shader_page, sizeof(hw_shader_page));
+            if (!skl_console(&active_caps.profile))
+                flush_dma_range(hw_shader_page, sizeof(hw_shader_page));
             last_sk = sk;
         }
-        flush_dma_range(hw_state_page, sizeof(hw_state_page));
+        if (!skl_console(&active_caps.profile))
+            flush_dma_range(hw_state_page, sizeof(hw_state_page));
         if (!submit_native_engine_and_wait(BARE_GPU_ENGINE_3D_RENDER, pkt, n, expected_fence))
             break;
-        done++;
+        done += group;
+        k += group - 1u;
     }
 
     if (done > 0u) {
@@ -7527,13 +7761,13 @@ int bare_gpu_driver_texture_prefix(uint8_t *lfb, const WgpuTextureTriangleComman
             amd_stage_commit_back(&st_color, active_lfb + c0->color_offset, c0->color_pitch,
                                   c0->width, c0->height, bpp);
         else
-            flush_dma_range(active_lfb + c0->color_offset, color_span);
+            flush_batch_surface(commands, batch_len, active_lfb + c0->color_offset, c0->color_pitch, bpp, color_span);
         if (has_depth) {
             if (st_depth.active && any_depth_write)
                 amd_stage_commit_back(&st_depth, active_lfb + c0->depth_offset, depth_pitch,
                                       c0->width, c0->height, 2u);
             else if (!st_depth.active)
-                flush_dma_range(active_lfb + c0->depth_offset, depth_span);
+                flush_batch_surface(commands, batch_len, active_lfb + c0->depth_offset, depth_pitch, 2u, depth_span);
         }
     }
     amd_stage_end(&st_tex);
@@ -8055,14 +8289,16 @@ static bool resident_submit_tri_into_slot(uint8_t *lfb, int idx, const WgpuTrian
     upload_active_vs();
 
     if (has_depth && !st_depth.active)
-        flush_dma_range(lfb + depth_sub_off, depth_sub_span);
+        flush_triangle_surface(&local, skl_console(&active_caps.profile), lfb + depth_sub_off, depth_pitch, 2u, depth_sub_span);
     if (texture && !st_tex.active) {
         const uint32_t tbpp = texture->pixel_bytes ? texture->pixel_bytes : 2u;
         const uint32_t t_span = (texture->height - 1u) * texture->pitch + texture->width * tbpp;
         flush_dma_range(lfb + texture->offset, t_span);
     }
-    flush_dma_range(hw_state_page, sizeof(hw_state_page));
-    flush_dma_range(hw_shader_page, sizeof(hw_shader_page));
+    if (!skl_console(&active_caps.profile))
+        flush_dma_range(hw_state_page, sizeof(hw_state_page));
+    if (!skl_console(&active_caps.profile))
+        flush_dma_range(hw_shader_page, sizeof(hw_shader_page));
 
     if (!submit_native_engine_and_wait(BARE_GPU_ENGINE_3D_RENDER, pkt, n, expected_fence)) {
         amd_stage_end(&st_depth);
@@ -8076,7 +8312,7 @@ static bool resident_submit_tri_into_slot(uint8_t *lfb, int idx, const WgpuTrian
     amd_stage_end(&st_depth);
     amd_stage_end(&st_tex);
     if (has_depth && !st_depth.active)
-        flush_dma_range(lfb + depth_sub_off, depth_sub_span);
+        flush_triangle_surface(&local, skl_console(&active_caps.profile), lfb + depth_sub_off, depth_pitch, 2u, depth_sub_span);
     return true;
 }
 
@@ -8170,7 +8406,8 @@ bool bare_gpu_driver_resident_fill(void *opaque, const WgpuRectCommand *cmd)
     for (uint32_t y_done = 0u; y_done < cmd->height;) {
         const uint32_t chunk = (cmd->height - y_done > strip_h) ? strip_h : (cmd->height - y_done);
         WgpuRectCommand local = *cmd;
-        local.dst.offset = s->va_page * 4096u;
+        /* The rectangle encoder adds the guest framebuffer base. */
+        local.dst.offset = (s->va_page - guest_fb_page(active_caps.pci_vendor)) * 4096u;
         local.dst.pitch = s->pitch;
         local.dst.x = cmd->dst.x - s->window.x;
         local.dst.y = (cmd->dst.y - s->window.y) + y_done;
@@ -8493,7 +8730,7 @@ size_t bare_gpu_driver_encode_tri_textured(const WgpuTriangleCommand *cmd,
         return 0;
     return bare_velocity_bridge_encode_wgpu_tri_addrs(
         &universal_bridge, cmd, texture,
-        (uint64_t)GPU_VA_FB_PAGE * 4096ull + (uint64_t)cmd->color_offset,
+        (uint64_t)guest_fb_page(active_caps.pci_vendor) * 4096ull + (uint64_t)cmd->color_offset,
         (uint64_t)GPU_VA_DEPTH_PAGE * 4096ull,
         (uint64_t)GPU_VA_TEX_PAGE * 4096ull,
         out_shader, out, max_dwords);

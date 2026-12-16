@@ -214,7 +214,8 @@ static bool export_visit(BareEspBlockRead read, void *disk, void *ctx)
     log_volume.sectors = size;
     bool found = false;
     if (f_mount(&fs, "2:", 1) == FR_OK &&
-        f_open(&f, "2:/LOGS/BARE86.ID", FA_READ) == FR_OK) {
+        (f_open(&f, "2:/LOGS/FENIX86.ID", FA_READ) == FR_OK ||
+         f_open(&f, "2:/LOGS/BARE86.ID", FA_READ) == FR_OK)) {
         found = f_size(&f) == 32 && f_read(&f, marker, 32, &n) == FR_OK && n == 32 &&
                 !memcmp(marker, r->marker, 32);
         if (f_close(&f) != FR_OK) found = false;

@@ -7,7 +7,7 @@
 #include "../storage_pci.h"
 #include "../ehci.h"
 
-#define BARE86_X86_H
+#define FENIX86_X86_H
 static uint32_t registers[64], selected;
 static void out32(uint16_t port, uint32_t data)
 {

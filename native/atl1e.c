@@ -293,7 +293,7 @@ static bool atl1e_sleep_drain(void)
             return true;
         cpu_pause();
     } while (bare_time_us() < deadline);
-    bare_serial("Bare86: Atheros L1E transmit did not drain\n");
+    bare_serial("Fenix86: Atheros L1E transmit did not drain\n");
     return false;
 }
 
@@ -355,7 +355,7 @@ bool bare_atl1e_attach(BarePci pci, NE2000State *card)
     ne2000_set_mac(card, mac);
     ne2000_set_host(&adapter);
     bare_ethernet_set_sleep_ops(pci, &atl1e_sleep_ops);
-    bare_serial("Bare86: Atheros L1E Ethernet attached\n");
+    bare_serial("Fenix86: Atheros L1E Ethernet attached\n");
     return true;
 fail:
     bare_pci_set_command(pci, command);

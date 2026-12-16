@@ -250,7 +250,7 @@ static void companion_port(volatile uint32_t *sc)
 {
     *sc = (*sc & ~(PORT_CHANGES | PORT_ENABLED | PORT_RESET)) | PORT_OWNER;
     if (*sc & PORT_OWNER)
-        bare_serial("Bare86: EHCI port handed to USB companion\n");
+        bare_serial("Fenix86: EHCI port handed to USB companion\n");
 }
 
 static bool start_controller(BarePci device, uintptr_t base)
@@ -336,7 +336,7 @@ static bool scan_storage(Storage *slot, bool floppy)
             if (configure_storage(slot, port + 1, floppy)) {
                 slot->port = sc;
                 slot->generation = generation == UINT32_MAX ? 1 : generation + 1;
-                bare_serial("Bare86: EHCI USB boot storage ready\n");
+                bare_serial("Fenix86: EHCI USB boot storage ready\n");
                 continue;
             }
         }
@@ -500,7 +500,7 @@ bool bare_ehci_cbi_status(unsigned target, uint8_t *status)
     td(0, TERMINATE, TERMINATE, PID_IN, 2, 0, bounce);
     if (!run(slot->address, slot->bot.status_endpoint, slot->bot.status_packet, false, slot->cbi_toggle, 0, mask) ||
         ((transfers[0].token >> 16) & 0x7fff)) {
-        bare_serial("Bare86: EHCI CBI interrupt completion failed\n");
+        bare_serial("Fenix86: EHCI CBI interrupt completion failed\n");
         slot->failed = true;
         return false;
     }
@@ -621,8 +621,8 @@ void bare_s3_ehci_abort(void)
     const bool disabled = suspend_cut_dma();
     const bool halted = suspend_halt();
     controller_failed = true;
-    bare_serial(disabled && halted ? "Bare86: S3 ehci dma cleaned\n" :
-                                    "Bare86: S3 ehci dma cleanup unconfirmed\n");
+    bare_serial(disabled && halted ? "Fenix86: S3 ehci dma cleaned\n" :
+                                    "Fenix86: S3 ehci dma cleanup unconfirmed\n");
 }
 
 bool bare_s3_ehci_suspend(void)
@@ -659,7 +659,7 @@ bool bare_s3_ehci_suspend(void)
         bare_s3_ehci_abort();
         bare_halt();
     }
-    bare_serial("Bare86: S3 ehci dma stopped\n");
+    bare_serial("Fenix86: S3 ehci dma stopped\n");
     return true;
 }
 
@@ -717,6 +717,6 @@ bool bare_s3_ehci_resume(void)
         if ((suspend_state.companion_ports & (1u << i)) && (*sc & PORT_CONNECTED))
             companion_port(sc);
     }
-    bare_serial("Bare86: S3 ehci dma restored\n");
+    bare_serial("Fenix86: S3 ehci dma restored\n");
     return true;
 }

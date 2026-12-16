@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_STORAGE_PCI_H
-#define BARE86_STORAGE_PCI_H
+#ifndef FENIX86_STORAGE_PCI_H
+#define FENIX86_STORAGE_PCI_H
 #include "pci_host.h"
 
 #define BARE_AHCI_BYTES 4096u

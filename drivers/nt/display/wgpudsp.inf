@@ -60,6 +60,6 @@ wgpuvbe.sys=1
 wgpuvbe.dll=1
 wgglnt.dll=1
 [Strings]
-Provider="Bare86 project"
-Description="Bare86 WGPU display adapter"
-Disk="Bare86 display driver CD"
+Provider="Fenix86 project"
+Description="Fenix86 WGPU display adapter"
+Disk="Fenix86 display driver CD"

@@ -1377,7 +1377,7 @@
      v9x_trace_flush_fault(V9X_WGPU_FAULT_TAG, kind << 24 | (extra & 0xfffffful));
 +}
 +
-+/* Bare86's portable commands execute synchronously and publish coherent
++/* Fenix86's portable commands execute synchronously and publish coherent
 + * pixels. The legacy channel never sets the coherent rectangle bit. */
 +/* A synchronous private backend exposes a fixed capability set for the
 + * lifetime of its aperture. Never cache failed probes or legacy mappings. */

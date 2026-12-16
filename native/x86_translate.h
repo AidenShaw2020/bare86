@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_X86_TRANSLATE_H
-#define BARE86_X86_TRANSLATE_H
+#ifndef FENIX86_X86_TRANSLATE_H
+#define FENIX86_X86_TRANSLATE_H
 
 #include <stdbool.h>
 #include <stdint.h>

@@ -413,7 +413,7 @@ void bare_info_report(const BareBoot *boot, const char *engine, InfoReport *info
         if (disk[i].reason[0]) row(info, disk[i].drive, disk[i].reason);
         else {
             snprintf(buf, sizeof(buf), "%u MiB  /  %u B sectors%s", disk[i].mib, disk[i].sector,
-                     disk[i].installed ? "  /  Bare86" : "");
+                     disk[i].installed ? "  /  Fenix86" : "");
             row(info, disk[i].drive, buf);
         }
     }

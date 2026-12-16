@@ -10,8 +10,8 @@
  *   3. Vendor cryptographic signature authenticity (RSA/ECDSA): NOT performed in host CPU C code;
  *      on physical hardware, the GPU's internal ROM / Falcon / CSME / PSP root-of-trust verifies
  *      the vendor signature embedded in the binary before reporting ready in HW status registers. */
-#ifndef BARE86_GPU_FW_LOADER_H
-#define BARE86_GPU_FW_LOADER_H
+#ifndef FENIX86_GPU_FW_LOADER_H
+#define FENIX86_GPU_FW_LOADER_H
 
 #include <stdbool.h>
 #include <stddef.h>

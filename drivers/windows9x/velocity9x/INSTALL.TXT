@@ -1,7 +1,7 @@
-Velocity9x for Bare86
+Velocity9x for Fenix86
 =====================
 This build is based on Velocity9x 0.44.0 and the wyseDOS Gen8 fork.
-The Bare86 WGPU driver exposes the virtual adapter to Windows 98.
+The Fenix86 WGPU driver exposes the virtual adapter to Windows 98.
 The host retains control of the physical GPU.
 
 Install only after Windows 98 is installed and booting with standard VGA.
@@ -29,10 +29,10 @@ Licensing and source
 --------------------
 LICENSE.TXT contains GPL version 3. Preserve NOTICES.TXT for incorporated
 third-party code/data. SRC.ZIP contains the corresponding modified source,
-build scripts and tests. HALSRC.ZIP supplies the Bare86 HAL changes. SOURCE.TXT records the upstream repository and
+build scripts and tests. HALSRC.ZIP supplies the Fenix86 HAL changes. SOURCE.TXT records the upstream repository and
 base commit. The Windows 98 DDK and Open Watcom must be obtained separately.
 No Windows installation, game assets, registration data or private test
 logs are included. SHA256.TXT identifies this package's actual files.
 
 This preview supports a subset of DirectDraw, Direct3D, Glide and OpenGL.
-See the Bare86 documentation for tested configurations and limitations.
+See the Fenix86 documentation for tested configurations and limitations.

@@ -143,7 +143,7 @@ vmx_invept:
     movzx eax, al
     ret
 
-#ifndef BARE86_BUILD
+#ifndef FENIX86_BUILD
 // 16-bit test guest for M2, copied to 0000:7C00 and run in real mode
     .globl guest_test_start
     .globl guest_test_end

@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Permanent hosted verification of native/ahci.c fail-closed self-media exclusion (P229).
 
-Directly compiles the active is_bare86_self_media() slice from native/ahci.c on both
+Directly compiles the active is_fenix86_self_media() slice from native/ahci.c on both
 IA-32 and x64 with -Wall -Wextra -Werror and tests 512B and 4Kn geometries across:
   - Normal non-0xEF guest disks (DOS/Windows MBR, raw storage.S fixture) -> eligible
-  - Clean Bare86 0xEF FAT32 & FAT16 self-media (BARE86.PAK / INSTALL.PAK / INST4K.PAK) -> excluded
+  - Clean Fenix86 0xEF FAT32 & FAT16 self-media (FENIX86.PAK / INSTALL.PAK / INST4K.PAK) -> excluded
   - BPB read error, root directory read error, FAT table read error -> fail-closed excluded
   - FAT32 multi-cluster root chain: match in cluster 2 -> excluded; EOC without match -> eligible;
     broken/cycle/over-long chain without 0x00/EOC -> fail-closed excluded
@@ -61,7 +61,7 @@ static bool send_command(Disk *disk, uint8_t op, uint32_t lba, unsigned blocks) 
 """
 
 C_HARNESS_TAIL = r"""
-static void build_fat32_esp(unsigned bps, unsigned spc, bool include_bare86, bool in_clus2, bool loop_fat) {
+static void build_fat32_esp(unsigned bps, unsigned spc, bool include_fenix86, bool in_clus2, bool loop_fat) {
     zero_buf(g_disk, sizeof(g_disk));
     uint8_t *mbr = g_disk;
     mbr[510] = 0x55u; mbr[511] = 0xAAu;
@@ -94,8 +94,8 @@ static void build_fat32_esp(unsigned bps, unsigned spc, bool include_bare86, boo
         /* Fill every entry in cluster 2 with non-zero deleted/foreign entries so scan continues to cluster 3 */
         for (unsigned off = 0; off + 32u <= spc * bps; off += 32u)
             set_name83(c2 + off, "DUMMY   BIN", 0x20u);
-        if (include_bare86)
-            set_name83(c3, "BARE86  PAK", 0x20u);
+        if (include_fenix86)
+            set_name83(c3, "FENIX86 PAK", 0x20u);
         else if (!loop_fat)
             set_name83(c3, "FOREIGN TXT", 0x20u);
         else {
@@ -103,14 +103,14 @@ static void build_fat32_esp(unsigned bps, unsigned spc, bool include_bare86, boo
                 set_name83(c3 + off, "DUMMY2  BIN", 0x20u);
         }
     } else {
-        if (include_bare86)
+        if (include_fenix86)
             set_name83(c2, "INST4K  PAK", 0x20u);
         else
             set_name83(c2, "FOREIGN TXT", 0x20u);
     }
 }
 
-static void build_fat16_esp(unsigned bps, bool include_bare86) {
+static void build_fat16_esp(unsigned bps, bool include_fenix86) {
     zero_buf(g_disk, sizeof(g_disk));
     uint8_t *mbr = g_disk;
     mbr[510] = 0x55u; mbr[511] = 0xAAu;
@@ -126,7 +126,7 @@ static void build_fat16_esp(unsigned bps, bool include_bare86) {
     put16(bpb + 22, 2u);
     /* Root dir at LBA 1 + 1 + 2*2 = 6 */
     uint8_t *root = g_disk + 6u * bps;
-    if (include_bare86)
+    if (include_fenix86)
         set_name83(root, "INSTALL PAK", 0x20u);
     else
         set_name83(root, "OTHER   SYS", 0x20u);
@@ -138,7 +138,7 @@ static bool run_probe(unsigned bps, uint64_t blocks, unsigned fail_at) {
     g_reads = 0; g_fail_at = 0;
     if (!send_command(&d, READ_DMA_EXT, 0, 1)) return true;
     g_fail_at = fail_at;
-    return is_bare86_self_media(&d);
+    return is_fenix86_self_media(&d);
 }
 
 int main(void) {
@@ -152,19 +152,19 @@ int main(void) {
         /* 2. Raw guest storage fixture (no 0x55AA) -> eligible guest! */
         zero_buf(g_disk, sizeof(g_disk));
         if (run_probe(bps, 200u, 0u)) return 20 + (int)s;
-        /* 3. Clean Bare86 FAT32 ESP -> excluded */
+        /* 3. Clean Fenix86 FAT32 ESP -> excluded */
         build_fat32_esp(bps, 1u, true, false, false);
         if (!run_probe(bps, 200u, 0u)) return 30 + (int)s;
-        /* 4. Bare86 FAT32 ESP with BPB read error -> fail-closed excluded */
+        /* 4. Fenix86 FAT32 ESP with BPB read error -> fail-closed excluded */
         if (!run_probe(bps, 200u, 2u)) return 40 + (int)s;
-        /* 5. Bare86 FAT32 ESP with root dir read error -> fail-closed excluded */
+        /* 5. Fenix86 FAT32 ESP with root dir read error -> fail-closed excluded */
         if (!run_probe(bps, 200u, 3u)) return 50 + (int)s;
         /* 6. Clean foreign FAT32 ESP reaching 0x00 -> proven foreign (eligible) */
         build_fat32_esp(bps, 1u, false, false, false);
         if (run_probe(bps, 200u, 0u)) return 60 + (int)s;
         /* 7. Foreign FAT32 ESP with BPB read error -> fail-closed excluded */
         if (!run_probe(bps, 200u, 2u)) return 70 + (int)s;
-        /* 8. Multi-cluster FAT32 with BARE86.PAK in cluster 2 -> excluded */
+        /* 8. Multi-cluster FAT32 with FENIX86.PAK in cluster 2 -> excluded */
         build_fat32_esp(bps, 1u, true, true, false);
         if (!run_probe(bps, 200u, 0u)) return 80 + (int)s;
         /* 9. Multi-cluster FAT32 with FAT read error before cluster 2 -> fail-closed excluded */
@@ -175,7 +175,7 @@ int main(void) {
         /* 11. Looping FAT32 cluster chain -> fail-closed excluded */
         build_fat32_esp(bps, 1u, false, false, true);
         if (!run_probe(bps, 200u, 0u)) return 110 + (int)s;
-        /* 12. Clean Bare86 FAT16 ESP -> excluded; read error -> excluded */
+        /* 12. Clean Fenix86 FAT16 ESP -> excluded; read error -> excluded */
         build_fat16_esp(bps, true);
         if (!run_probe(bps, 200u, 0u)) return 120 + (int)s;
         if (!run_probe(bps, 200u, 3u)) return 125 + (int)s;

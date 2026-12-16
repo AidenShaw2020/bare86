@@ -18,7 +18,7 @@ bool settingsui_handle_key(int keycode, bool is_down);
 bool settingsui_restart_requested(void);
 void settingsui_clear_restart(void);
 
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
 void settingsui_redraw(void);
 bool settingsui_binding_key(unsigned slot, bool win, bool modified);
 #endif

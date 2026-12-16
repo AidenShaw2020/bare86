@@ -53,7 +53,7 @@ static void splash(const Drive *boot, const uint8_t *palette)
 void bios_installer_main(unsigned boot)
 {
     serial_init();
-    trace("Bare86 BIOS installer\n");
+    trace("Fenix86 BIOS installer\n");
     DriveParameters params;
     if (!parameters(boot, &params) || params.bytes_per_sector != INSTALL_SECTOR)
         goto bad_image;
@@ -70,7 +70,7 @@ void bios_installer_main(unsigned boot)
                  (uint64_t)hdr.image4k.sectors * 8 > params.sectors - hdr.image4k_lba))
         goto bad_image;
     splash(&source, hdr.palette);
-    message("Bare86    /    BIOS setup", "Finding disks...", 0);
+    message("Fenix86    /    BIOS setup", "Finding disks...", 0);
     Drive targets[MAX_TARGETS];
     Choice items[MAX_TARGETS];
     unsigned count = 0;
@@ -92,7 +92,7 @@ void bios_installer_main(unsigned boot)
         if (!disk_read(d, 0, 1, verify) || install_crc_update(UINT32_MAX, verify, INSTALL_SECTOR) == boot_crc)
             continue;
         /* Match the embedded BIOS boot code or updater slot template,
-         * and require a Bare86 runtime manifest on the target itself. */
+         * and require a Fenix86 runtime manifest on the target itself. */
         if (!big && !installed && params.sectors <= UINT32_MAX &&
             verify[450] == 0xef && verify[510] == 85 && verify[511] == 170 &&
             disk_read(d, 1 + BIOS_STAGE2_SECTORS, 1, data) && volume_word(data) == BIOS_MAGIC) {
@@ -117,7 +117,7 @@ void bios_installer_main(unsigned boot)
         setup_ftp = selected == FTP_SETUP;
         if (selected != DIAGNOSTICS || host_tests((void *)data, items, count)) {
             if (setup_ftp) {
-                trace("Bare86 installer: FTP selected\n");
+                trace("Fenix86 installer: FTP selected\n");
                 message("FTP server", "Starting network services...", 0);
             } else message(selected == DEBUG_SETUP ? "DEBUG" : "HARDWARE TEST", "Starting the diagnostic PC...", 0);
             if (!disk_io(&source, 65537, 16, data, EDD_READ) ||
@@ -136,7 +136,7 @@ restart:
     }
     if (selected == CANCEL) {
         message("Installation canceled", "No changes made. Remove the USB drive and restart.", 0);
-        trace("Bare86 installer: canceled\n");
+        trace("Fenix86 installer: canceled\n");
         return;
     }
     if (selected == UPDATE) {
@@ -164,9 +164,9 @@ restart:
     goto restart;
 failed:
     failure_screen("Installation stopped", "Disk or verification error. Check both drives before retrying.");
-    trace("Bare86 installer: installation failed\n");
+    trace("Fenix86 installer: installation failed\n");
     return;
 bad_image:
-    bios_line(0, "Invalid Bare86 installer header", 31, 7);
-    trace("Bare86 installer: source validation failed\n");
+    bios_line(0, "Invalid Fenix86 installer header", 31, 7);
+    trace("Fenix86 installer: source validation failed\n");
 }

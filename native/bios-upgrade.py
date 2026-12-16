@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Stage and activate a BIOS runtime update on an offline Bare86 disk image."""
+"""Stage and activate a BIOS runtime update on an offline Fenix86 disk image."""
 
 import argparse
 import hashlib
@@ -67,7 +67,7 @@ def inspect_partitions(mbr, sectors):
     partitions.sort()
     if not partitions or partitions[0][2] != 0xef or any(
             a[1] > b[0] for a, b in zip(partitions, partitions[1:])):
-        raise ValueError("expected the original Bare86 EFI partition and disjoint MBR partitions")
+        raise ValueError("expected the original Fenix86 EFI partition and disjoint MBR partitions")
     return partitions[0][0], partitions[-1][1]
 
 

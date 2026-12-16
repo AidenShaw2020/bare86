@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_VMX_SESSION_H
-#define BARE86_VMX_SESSION_H
+#ifndef FENIX86_VMX_SESSION_H
+#define FENIX86_VMX_SESSION_H
 
 #include "vmx_controls.h"
 

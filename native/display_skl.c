@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "display.h"
+#include "hda_display.h"
 #include "display_dp_aux.h"
 #include "x86.h"
 #include <string.h>
@@ -208,14 +209,14 @@ static bool dp_sink_usable(unsigned port, unsigned lanes, unsigned buffer_lanes,
             switch (dp_check_lanes(channel, lanes, dp_source_rate(port), buffer_lanes)) {
             case DP_LANES_READY:
                 if (link->lane_faults == 2)
-                    bare_serial("Bare86: DisplayPort lanes recovered\n");
+                    bare_serial("Fenix86: DisplayPort lanes recovered\n");
                 link->lane_faults = 0;
                 link->recovery_attempted = false;
                 break;
             case DP_LANES_FAULT:
                 link->current_fault = true;
                 if (link->lane_faults < 2 && ++link->lane_faults == 2)
-                    bare_serial("Bare86: DisplayPort lane status lost\n");
+                    bare_serial("Fenix86: DisplayPort lane status lost\n");
                 break;
             case DP_LANES_UNKNOWN:
                 break;
@@ -362,6 +363,80 @@ static unsigned dp_edid(unsigned port, uint8_t edid[256])
     unsigned channel = audio_aux[port - 1];
     const BareAux aux = { .context = &channel, .transfer = ddi_edid_transfer };
     return bare_display_dp_edid(&aux, edid);
+}
+
+/* Gen9 DP SST with no firmware ELD. Only claim an idle transcoder on
+ * the verified scanout. Leave firmware-owned audio and other pipes alone. */
+enum { DDI_AUD_PIN = 0x650c0, DDI_AUD_CFG = 0x65000, DDI_N_MASK = 0x3ff0fff0,
+       DDI_N_MODE = 3u << 28, DDI_N_AUTO_DP = 1u << 29 };
+static struct {
+    unsigned port, pipe;
+    uint32_t previous;
+} ddi_pcm;
+
+static bool pcm_route(unsigned port, unsigned pipe)
+{
+    unsigned current = 3;
+    const BareDisplayAudioRoute r = read_route_pipe(true, &current);
+    return r.link == BARE_DISPLAY_LINK_DP && r.port == port && current == pipe;
+}
+
+bool bare_display_ddi_pcm_active(unsigned port)
+{
+    if (!port || ddi_pcm.port != port || !pcm_route(port, ddi_pcm.pipe))
+        return false;
+    /* The hardware owns the N value in automatic mode. Check only
+     * the mode bits, even while the clock generator is settling. */
+    return ((read32(DDI_AUD_PIN) >> (4 * ddi_pcm.pipe)) & 7) == 4 &&
+           (read32(DDI_AUD_CFG + 0x100 * ddi_pcm.pipe) & DDI_N_MODE) == DDI_N_AUTO_DP;
+}
+
+void bare_display_ddi_pcm_stop(unsigned port)
+{
+    if (!port || ddi_pcm.port != port)
+        return;
+    const unsigned pipe = ddi_pcm.pipe, shift = 4 * pipe;
+    const unsigned reg = DDI_AUD_CFG + 0x100 * pipe;
+    ddi_pcm.port = 0;
+    const uint32_t pins = read32(DDI_AUD_PIN), cfg = read32(reg);
+    if (((pins >> shift) & 7) != 4)
+        return;
+    write32(DDI_AUD_PIN, pins & ~(4u << shift));
+    if ((cfg & DDI_N_MODE) == DDI_N_AUTO_DP)
+        write32(reg, (cfg & ~DDI_N_MASK) | ddi_pcm.previous);
+}
+
+bool bare_display_ddi_pcm_start(unsigned port)
+{
+    if (!port || port > 3 || ddi_pcm.port)
+        return false;
+    unsigned pipe = 3;
+    const BareDisplayAudioRoute r = read_route_pipe(true, &pipe);
+    uint8_t edid[256];
+    if (r.link != BARE_DISPLAY_LINK_DP || r.port != port || pipe >= 3 ||
+        dp_edid(port, edid) != 256 || !bare_hda_cta_stereo(edid + 128) || !pcm_route(port, pipe))
+        return false;
+    const unsigned reg = DDI_AUD_CFG + 0x100 * pipe, shift = 4 * pipe;
+    const uint32_t pins = read32(DDI_AUD_PIN), cfg = read32(reg);
+    if (((pins >> shift) & 7) || cfg == UINT32_MAX)
+        return false;
+    ddi_pcm.port = port;
+    ddi_pcm.pipe = pipe;
+    ddi_pcm.previous = cfg & DDI_N_MASK;
+    write32(DDI_AUD_PIN, pins | (4u << shift));
+    (void)read32(DDI_AUD_PIN);
+    /* Let the active transcoder see the enable before selecting automatic
+     * Maud/Naud. This delay is only used when starting a new stream. */
+    const uint64_t end = bare_time_us() + 40000;
+    while (bare_time_us() < end)
+        cpu_pause();
+    if (pcm_route(port, pipe) && ((read32(DDI_AUD_PIN) >> shift) & 7) == 4) {
+        write32(reg, (cfg & ~DDI_N_MASK) | DDI_N_AUTO_DP);
+        if (bare_display_ddi_pcm_active(port))
+            return true;
+    }
+    bare_display_ddi_pcm_stop(port);
+    return false;
 }
 
 static unsigned ddi_hdmi_edid(unsigned port, uint8_t edid[256])
@@ -1391,21 +1466,21 @@ static HdmiS3Result hdmi_s3_rearm(const DdiRecovery *route, const BareBoot *boot
         ddi_s3_matches_phy(route, DDI_S3_HDMI_IDLE, 0, 0, idle_buffer) &&
         hdmi_s3_enable_buffer(route, boot, idle_buffer)) {
         if (idle_buffer != retained_buffer)
-            bare_serial("Bare86: S3 Skylake HDMI buffer configuration restored\n");
+            bare_serial("Fenix86: S3 Skylake HDMI buffer configuration restored\n");
         if (restore_scanout && (scanout & HDMI_SCANOUT_RESET_PROGRAMMING))
-            bare_serial("Bare86: S3 Skylake HDMI scanout programming restored\n");
+            bare_serial("Fenix86: S3 Skylake HDMI scanout programming restored\n");
         if (restore_scanout && (scanout & HDMI_SCANOUT_RESET_CONTROLS))
-            bare_serial("Bare86: S3 Skylake HDMI scanout controls restored\n");
+            bare_serial("Fenix86: S3 Skylake HDMI scanout controls restored\n");
         if (restore_scanout)
-            bare_serial("Bare86: S3 Skylake HDMI scanout restarted\n");
+            bare_serial("Fenix86: S3 Skylake HDMI scanout restarted\n");
         if (reset_phy)
-            bare_serial("Bare86: S3 Skylake HDMI signal settings restored\n");
+            bare_serial("Fenix86: S3 Skylake HDMI signal settings restored\n");
         if (reset_config)
-            bare_serial("Bare86: S3 Skylake HDMI WRPLL programming restored\n");
+            bare_serial("Fenix86: S3 Skylake HDMI WRPLL programming restored\n");
         if (relock)
-            bare_serial("Bare86: S3 Skylake HDMI WRPLL relocked\n");
+            bare_serial("Fenix86: S3 Skylake HDMI WRPLL relocked\n");
         if (gated)
-            bare_serial("Bare86: S3 Skylake HDMI port clock ungated\n");
+            bare_serial("Fenix86: S3 Skylake HDMI port clock ungated\n");
         return HDMI_S3_RESTORED;
     }
 
@@ -1439,10 +1514,10 @@ void bare_display_ddi_s3_poll(void)
         return;
     saved_ddi.hdmi_pending = false;
     if (status == HDMI_S3_RESTORED)
-        bare_serial("Bare86: S3 Skylake HDMI transmitter rearmed after monitor return\n");
+        bare_serial("Fenix86: S3 Skylake HDMI transmitter rearmed after monitor return\n");
     else {
         saved_ddi.route.wake = NULL;
-        bare_serial("Bare86: S3 Skylake HDMI recovery stopped after display state changed\n");
+        bare_serial("Fenix86: S3 Skylake HDMI recovery stopped after display state changed\n");
     }
 }
 
@@ -1453,25 +1528,25 @@ bool bare_display_ddi_s3_resume(const BareBoot *boot)
     saved_ddi.valid = false;
     const DdiRecovery *route = &saved_ddi.route;
     if (!bare_display_ddi_ggtt_retained(boot)) {
-        bare_serial("Bare86: S3 Skylake framebuffer mapping unavailable\n");
+        bare_serial("Fenix86: S3 Skylake framebuffer mapping unavailable\n");
         return false;
     }
     if (!ddi_s3_matches(route, DDI_S3_ACTIVE)) {
         if (route->link == BARE_DISPLAY_LINK_HDMI) {
             switch (hdmi_s3_rearm(route, boot)) {
             case HDMI_S3_RESTORED:
-                bare_serial("Bare86: S3 Skylake HDMI transmitter rearmed\n");
+                bare_serial("Fenix86: S3 Skylake HDMI transmitter rearmed\n");
                 return true;
             case HDMI_S3_WAITING_FOR_SINK:
                 saved_ddi.hdmi_pending = true;
                 saved_ddi.hdmi_next_probe = bare_time_us() + 500000;
-                bare_serial("Bare86: S3 Skylake HDMI waiting for original monitor\n");
+                bare_serial("Fenix86: S3 Skylake HDMI waiting for original monitor\n");
                 return true;
             case HDMI_S3_FAILED:
                 break;
             }
         }
-        bare_serial("Bare86: S3 Skylake scanout state changed\n");
+        bare_serial("Fenix86: S3 Skylake scanout state changed\n");
         return false;
     }
     const unsigned offsets = route->pipe * PIPE_STEP;
@@ -1479,8 +1554,8 @@ bool bare_display_ddi_s3_resume(const BareBoot *boot)
         if (!scanout_latched(offsets, read32(PIPE_FRAME + offsets)) ||
             !bare_display_ddi_ggtt_retained(boot) || !ddi_s3_matches(route, DDI_S3_ACTIVE))
             return false;
-        bare_serial(ddi_s3_hdmi_same_sink(route->port) ? "Bare86: S3 Skylake HDMI retained\n" :
-                   "Bare86: S3 Skylake HDMI scanout retained, monitor unverified\n");
+        bare_serial(ddi_s3_hdmi_same_sink(route->port) ? "Fenix86: S3 Skylake HDMI retained\n" :
+                   "Fenix86: S3 Skylake HDMI scanout retained, monitor unverified\n");
         return true;
     }
     const DpLanes lanes = ddi_s3_lanes(route);
@@ -1488,7 +1563,7 @@ bool bare_display_ddi_s3_resume(const BareBoot *boot)
         return false;
     if (lanes == DP_LANES_FAULT &&
         recovery_run(route->port, route->pipe, true, boot) != BARE_DP_RETRAIN_COMPLETE) {
-        bare_serial("Bare86: S3 Skylake DisplayPort retraining unverified\n");
+        bare_serial("Fenix86: S3 Skylake DisplayPort retraining unverified\n");
         return false;
     }
     if (!bare_display_ddi_ggtt_retained(boot) || !ddi_s3_matches(route, DDI_S3_ACTIVE) ||
@@ -1498,8 +1573,8 @@ bool bare_display_ddi_s3_resume(const BareBoot *boot)
 
     aux_links[route->port - 1] = (AuxLink){.answered = true};
     recovery_poll_at = 0;
-    bare_serial(lanes == DP_LANES_FAULT ? "Bare86: S3 Skylake DisplayPort retrained\n" :
-                                        "Bare86: S3 Skylake DisplayPort retained\n");
+    bare_serial(lanes == DP_LANES_FAULT ? "Fenix86: S3 Skylake DisplayPort retrained\n" :
+                                        "Fenix86: S3 Skylake DisplayPort retained\n");
     return true;
 }
 
@@ -1544,14 +1619,14 @@ void bare_display_recovery_poll(uint64_t now)
     link->recovery_attempted = true;
     switch (recovery_run(route.port, pipe, true, NULL)) {
     case BARE_DP_RETRAIN_COMPLETE:
-        bare_serial("Bare86: DisplayPort retrained and scanout resumed\n");
+        bare_serial("Fenix86: DisplayPort retrained and scanout resumed\n");
         link->next_probe = 0; /* Confirm stable status before HDA unmutes. */
         break;
     case BARE_DP_RETRAIN_RESTORED:
-        bare_serial("Bare86: DisplayPort retraining failed, scanout restored\n");
+        bare_serial("Fenix86: DisplayPort retraining failed, scanout restored\n");
         break;
     case BARE_DP_RETRAIN_RESTORE_FAILED:
-        bare_serial("Bare86: DisplayPort recovery could not verify restoration\n");
+        bare_serial("Fenix86: DisplayPort recovery could not verify restoration\n");
         link->recovery_disabled = true;
         break;
     case BARE_DP_RETRAIN_SKIPPED:

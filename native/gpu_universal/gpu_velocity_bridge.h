@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_GPU_VELOCITY_BRIDGE_H
-#define BARE86_GPU_VELOCITY_BRIDGE_H
+#ifndef FENIX86_GPU_VELOCITY_BRIDGE_H
+#define FENIX86_GPU_VELOCITY_BRIDGE_H
 
 #include "gpu_arch.h"
 #include "gpu_dispatch.h"
@@ -13,7 +13,7 @@
 /* Single universal guest display/3D driver ABI (Velocity9x / UniVBE / WGPU)
  * bridged onto ANY of the 35 host GPU architectures (NVIDIA, AMD, Intel).
  * The guest OS only ever loads ONE driver (Velocity9x / UniVBE / WGPU);
- * Bare86 translates every guest VBE modeset, 2D blit, and 3D draw to the
+ * Fenix86 translates every guest VBE modeset, 2D blit, and 3D draw to the
  * host GPU's native command stream transparently. */
 typedef struct {
     BareGpuProfile       profile;
@@ -69,5 +69,10 @@ size_t bare_velocity_bridge_encode_wgpu_tri_addrs(BareVelocityBridge *br, const 
                                                   uint64_t color_gpu, uint64_t depth_gpu, uint64_t tex_gpu,
                                                   BareGpuShaderKind *out_shader,
                                                   uint32_t *out_dwords, size_t max_dwords);
+
+size_t bare_velocity_bridge_encode_wgpu_tri_list(BareVelocityBridge *br,
+                                                const WgpuTextureTriangleCommand *list, unsigned count,
+                                                uint64_t color_gpu, uint64_t depth_gpu, uint64_t tex_gpu,
+                                                BareGpuShaderKind *out_shader, uint32_t *out_dwords, size_t max_dwords);
 
 #endif

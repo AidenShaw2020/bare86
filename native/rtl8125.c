@@ -204,6 +204,6 @@ bool bare_rtl8125_attach(BarePci pci, NE2000State *card, bool high_mmio)
     ne2000_set_mac(card, mac);
     ne2000_set_host(&adapter);
     bare_ethernet_set_sleep_ops(pci, &rtl8125_sleep_ops);
-    bare_serial("Bare86: Realtek RTL8125/8126 Ethernet attached\n");
+    bare_serial("Fenix86: Realtek RTL8125/8126 Ethernet attached\n");
     return true;
 }

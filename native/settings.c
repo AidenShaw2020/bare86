@@ -85,7 +85,7 @@ const char *bare_binding_name(unsigned key)
 const char *bare_binding_set(unsigned action, unsigned key)
 {
     if (action >= BIND_COUNT || (key && !bare_binding_name(key))) return "Choose another key";
-    if (key == (BIND_WIN | 87) || key == (BIND_WIN | 88)) return "Reserved by Bare86";
+    if (key == (BIND_WIN | 87) || key == (BIND_WIN | 88)) return "Reserved by Fenix86";
     for (unsigned i = 0; key && i < BIND_COUNT; ++i)
         if (i != action && bindings[i] == key) return "Key already assigned";
     bindings[action] = key;
@@ -222,13 +222,13 @@ void bare_settings_open(uint32_t flags)
     available = count + sata + nvme == 1;
     if (available && nvme) {
         transport = SETTINGS_NVME;
-        bare_serial("Bare86: NVMe settings disk selected\n");
+        bare_serial("Fenix86: NVMe settings disk selected\n");
     } else if (available && sata) {
         transport = SETTINGS_AHCI;
-        bare_serial("Bare86: SATA settings disk selected\n");
+        bare_serial("Fenix86: SATA settings disk selected\n");
     }
-    bare_serial(available ? "Bare86: settings disk ready\n" :
-                            "Bare86: settings disk missing or ambiguous\n");
+    bare_serial(available ? "Fenix86: settings disk ready\n" :
+                            "Fenix86: settings disk missing or ambiguous\n");
 }
 
 bool bare_settings_reserved(unsigned slot) { return (reserved_slots & (1u << slot)) != 0; }
@@ -242,7 +242,7 @@ void bare_s3_pata_settings_suspend(void)
     pata_settings_saved = bare_ata_s3_save(&disk, true, pata_settings_digest) && is_settings_disk(&disk);
     if (!pata_settings_saved) {
         available = false;
-        bare_serial("Bare86: S3 PATA settings unavailable\n");
+        bare_serial("Fenix86: S3 PATA settings unavailable\n");
     }
 }
 
@@ -252,8 +252,8 @@ void bare_s3_pata_settings_resume(void)
         return;
     pata_settings_saved = false;
     available = bare_ata_s3_restore(&disk, pata_settings_digest) && is_settings_disk(&disk);
-    bare_serial(available ? "Bare86: S3 PATA settings restored\n" :
-                            "Bare86: S3 PATA settings unavailable\n");
+    bare_serial(available ? "Fenix86: S3 PATA settings restored\n" :
+                            "Fenix86: S3 PATA settings unavailable\n");
 }
 
 static int newest(const Record records[2], bool read_a, bool read_b)
@@ -394,8 +394,8 @@ void bare_settings_profile(int memory, int cpu, int vga, bool voodoo, bool insta
     config_note_vga_mem(vga);
     config_note_fpu(1);
     config_note_voodoo2(voodoo, 12);
-    bare_serial(installed ? "Bare86: installed settings area selected\n" :
-                            "Bare86: inline machine settings for this session\n");
+    bare_serial(installed ? "Fenix86: installed settings area selected\n" :
+                            "Fenix86: inline machine settings for this session\n");
 }
 
 const int *bare_machine_ram_options(int *count)
@@ -515,7 +515,7 @@ void bare_settings_restore(void)
     }
     config_apply_all();
     config_clear_changes();
-    bare_serial("Bare86: saved settings restored\n");
+    bare_serial("Fenix86: saved settings restored\n");
 }
 
 bool bare_settings_save(void)
@@ -574,6 +574,6 @@ bool bare_settings_save(void)
     audio_saved = audio_pending;
     hda_analog_saved = hda_analog_pending;
     config_clear_changes();
-    bare_serial("Bare86: settings saved and verified\n");
+    bare_serial("Fenix86: settings saved and verified\n");
     return true;
 }

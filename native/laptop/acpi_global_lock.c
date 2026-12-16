@@ -159,7 +159,7 @@ void bare_laptop_acpi_prepare_global_lock(const BareBoot *boot)
         global_lock.control[i] = blocks[i + 2];
     }
     global_lock.word = &facs->global_lock;
-    bare_serial("Bare86: host ACPI global lock FACS ");
+    bare_serial("Fenix86: host ACPI global lock FACS ");
     bare_serial_hex(base);
     bare_serial("\n");
 }

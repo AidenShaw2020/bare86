@@ -317,9 +317,9 @@ def main():
     elif args.fixture == "acpi_timer":
         extra = ["--wait-for", "guest PM timer wake OK", "--expect", "guest PM timer wake OK"]
     elif args.fixture == "acpi_s5":
-        extra = ["--guest-s5-test", "--expect", "Bare86: guest S5 requested host shutdown"]
+        extra = ["--guest-s5-test", "--expect", "Fenix86: guest S5 requested host shutdown"]
     elif args.fixture == "acpi_events":
-        extra = ["--acpi-button-test", "--expect", "Bare86: ACPI SCI events armed",
+        extra = ["--acpi-button-test", "--expect", "Fenix86: ACPI SCI events armed",
                  "--expect", "guest host SCI delivery OK"]
     elif args.fixture == "fpu_rounding":
         extra = ["--wait-for", "guest x87 integral rounding ", "--expect", "guest x87 integral rounding OK"]
@@ -332,11 +332,11 @@ def main():
         extra = ["--wait-for", "guest x86 register blocks" if args.fixture == "x86_translate"
                  else expected, "--expect", expected + " OK"]
         if args.x86_translate:
-            extra += ["--expect", "Bare86: translated 16-bit guest x86 block executed",
-                      "--expect", "Bare86: translated 32-bit guest x86 block executed"]
+            extra += ["--expect", "Fenix86: translated 16-bit guest x86 block executed",
+                      "--expect", "Fenix86: translated 32-bit guest x86 block executed"]
     elif args.fixture == "x86_native":
         extra = ["--wait-for", "guest native ALU ", "--expect", "guest native ALU OK",
-                 "--expect", "Bare86: translated 32-bit guest x86 block executed"]
+                 "--expect", "Fenix86: translated 32-bit guest x86 block executed"]
     elif args.fixture == "x86_strings":
         extra = ["--wait-for", "REP strings ", "--expect", "REP strings OK"]
     elif args.fixture == "x86_segments":
@@ -344,11 +344,11 @@ def main():
     elif args.fixture == "x86_ram_mov":
         extra = ["--wait-for", "MOV test ", "--expect", "MOV test OK"]
         if args.x86_translate:
-            extra += ["--expect", "Bare86: fast guest RAM MOV executed"]
+            extra += ["--expect", "Fenix86: fast guest RAM MOV executed"]
     elif args.fixture == "x86_ram_rmw":
         extra = ["--wait-for", "RMW test ", "--expect", "RMW test OK"]
         if args.x86_translate:
-            extra += ["--expect", "Bare86: fast guest RAM INC/DEC executed"]
+            extra += ["--expect", "Fenix86: fast guest RAM INC/DEC executed"]
     elif args.fixture == "rtc":
         extra = ["--wait-for", "guest RTC ", "--expect", "guest RTC periodic IRQ OK"]
     elif args.fixture == "ata_dma":
@@ -356,16 +356,16 @@ def main():
                  "--block-size", str(args.block_size),
                  "--wait-for", "guest IDE DMA read, write, errors and reset OK",
                  "--expect", "guest IDE DMA read, write, errors and reset OK",
-                 "--expect", "Bare86: guest IDE DMA transfer completed"]
+                 "--expect", "Fenix86: guest IDE DMA transfer completed"]
         if args.storage_model == "ahci":
-            extra += ["--expect", "Bare86: AHCI batched read completed"]
+            extra += ["--expect", "Fenix86: AHCI batched read completed"]
         elif args.storage_model == "ide":
-            extra += ["--expect", "Bare86: PATA multi-sector read completed"]
+            extra += ["--expect", "Fenix86: PATA multi-sector read completed"]
         elif args.block_size == 512:
             transport = "NVMe" if args.storage_model == "nvme" else "USB mass storage"
-            extra += ["--expect", f"Bare86: {transport} multi-block read completed"]
+            extra += ["--expect", f"Fenix86: {transport} multi-block read completed"]
         if args.ehci_model:
-            extra += ["--ehci-model", args.ehci_model, "--expect", "Bare86: EHCI USB boot storage ready"]
+            extra += ["--ehci-model", args.ehci_model, "--expect", "Fenix86: EHCI USB boot storage ready"]
     elif args.fixture == "chs255":
         extra = ["--companion", image.resolve(), "--storage", "ide", "--companion-format", "qcow2",
                  "--wait-for", "translated CHS 255 read ", "--expect", "translated CHS 255 read OK"]
@@ -380,43 +380,43 @@ def main():
         if args.no_edid:
             extra.append("--no-edid")
         else:
-            extra += ["--expect", "Bare86: guest monitor EDID available"]
+            extra += ["--expect", "Fenix86: guest monitor EDID available"]
     elif args.fixture == "render_rect":
         extra = ["--wait-for", "guest WGPU rectangles and triangles ",
                  "--expect", "guest WGPU rectangles and triangles OK",
-                 "--expect", "Bare86: WGPU rectangle backend uses native CPU"]
+                 "--expect", "Fenix86: WGPU rectangle backend uses native CPU"]
         if args.experimental_gen8 and not (args.virgl or args.virgl_vga):
             extra += ["--expect", "guest synchronous WGPU completion OK",
                       "--expect", "guest WGPU untextured batch OK"]
         if args.virgl_vga:
-            extra += ["--expect", "Bare86: framebuffer written"]
+            extra += ["--expect", "Fenix86: framebuffer written"]
         if args.virgl or args.virgl_vga:
             profile = "--virgl-vga" if args.virgl_vga else "--virgl"
-            extra += [profile, "--expect", "Bare86: VirGL completed WGPU color fill",
-                      "--expect", "Bare86: VirGL completed WGPU flat triangle",
-                      "--expect", "Bare86: VirGL completed WGPU textured triangle",
-                      "--expect", "Bare86: VirGL completed WGPU perspective texture",
-                      "--expect", "Bare86: VirGL sampled WGPU texture alpha",
-                      "--expect", "Bare86: VirGL filtered WGPU texture bilinearly",
-                      "--expect", "Bare86: VirGL completed WGPU texture batch",
-                      "--expect", "Bare86: VirGL completed WGPU large texture batch",
-                      "--expect", "Bare86: VirGL composited WGPU batch color on GPU",
-                      "--expect", "Bare86: VirGL alpha-tested WGPU shared color on GPU",
-                      "--expect", "Bare86: VirGL blended WGPU batch RGB565 on GPU",
-                      "--expect", "Bare86: VirGL synchronized WGPU resident color window",
+            extra += [profile, "--expect", "Fenix86: VirGL completed WGPU color fill",
+                      "--expect", "Fenix86: VirGL completed WGPU flat triangle",
+                      "--expect", "Fenix86: VirGL completed WGPU textured triangle",
+                      "--expect", "Fenix86: VirGL completed WGPU perspective texture",
+                      "--expect", "Fenix86: VirGL sampled WGPU texture alpha",
+                      "--expect", "Fenix86: VirGL filtered WGPU texture bilinearly",
+                      "--expect", "Fenix86: VirGL completed WGPU texture batch",
+                      "--expect", "Fenix86: VirGL completed WGPU large texture batch",
+                      "--expect", "Fenix86: VirGL composited WGPU batch color on GPU",
+                      "--expect", "Fenix86: VirGL alpha-tested WGPU shared color on GPU",
+                      "--expect", "Fenix86: VirGL blended WGPU batch RGB565 on GPU",
+                      "--expect", "Fenix86: VirGL synchronized WGPU resident color window",
                       "--expect", "guest mixed fallback batch matches ordered singles",
                       "--expect", "guest resident queue flush matches ordered texture changes",
-                      "--expect", "Bare86: VirGL resident texture cache hit",
-                      "--expect", "Bare86: VirGL reused a resident texture slot",
+                      "--expect", "Fenix86: VirGL resident texture cache hit",
+                      "--expect", "Fenix86: VirGL reused a resident texture slot",
                       "--expect", "guest ordered resident texture cache matches CPU",
                       "--expect", "guest wide resident point and bilinear exact",
-                      "--expect", "Bare86: VirGL kept a scaled affine texture resident",
+                      "--expect", "Fenix86: VirGL kept a scaled affine texture resident",
                       "--expect", "guest full-size scaled affine textures match CPU",
-                      "--expect", "Bare86: VirGL completed WGPU wide synchronous triangle",
+                      "--expect", "Fenix86: VirGL completed WGPU wide synchronous triangle",
                       "--expect", "guest wide synchronous point bilinear and flat match CPU",
                       "--expect", "guest resident flat and textured draws preserve order and completion",
                       "--expect", "guest resident zero-area descriptors preserve pixels and completion",
-                      "--expect", "Bare86: VirGL shading completed with WGPU depth composition"]
+                      "--expect", "Fenix86: VirGL shading completed with WGPU depth composition"]
     elif args.fixture == "voodoo2":
         extra = ["--wait-for", "Voodoo2 draw", "--expect", "Voodoo2 draw OK",
                  "--inject", "shift:1.5"]
@@ -434,9 +434,9 @@ def main():
         if args.usb_wheel:
             controller = "OHCI" if args.ohci else "UHCI" if args.uhci_model else "xHCI"
             extra += ["--xhci-mouse", "--xhci-model", args.xhci_model,
-                      "--expect", f"Bare86: {controller} relative mouse wheel enabled"]
+                      "--expect", f"Fenix86: {controller} relative mouse wheel enabled"]
         else:
-            extra += ["--expect", "Bare86: PS/2 mouse wheel enabled"]
+            extra += ["--expect", "Fenix86: PS/2 mouse wheel enabled"]
     elif args.fixture == "usb_mouse":
         extra = ["--xhci-model", args.xhci_model, "--wait-for", "guest USB mouse fixture ready"]
         if args.mouse_hotplug:
@@ -465,9 +465,9 @@ def main():
         extra = ["--wait-for", complete, "--expect", complete]
     elif args.fixture in ("speaker", "sb16"):
         backend = "USB Audio Class 1" if args.audio_model == "usb" else args.audio_model.upper()
-        extra = [f"--{args.audio_model}-wav", "--expect", f"Bare86: {backend} analog PCM started"]
+        extra = [f"--{args.audio_model}-wav", "--expect", f"Fenix86: {backend} analog PCM started"]
         if args.audio_model == "usb":
-            extra += ["--expect", "Bare86: xHCI USB audio packet delivered"]
+            extra += ["--expect", "Fenix86: xHCI USB audio packet delivered"]
         if args.fixture == "sb16":
             extra += ["--expect", "guest SB16 DMA IRQ OK"]
     elif args.fixture == "ethernet":
@@ -477,7 +477,7 @@ def main():
                    "i82557b": "Intel PRO/100", "i82559er": "Intel PRO/100",
                    "i82562": "Intel PRO/100", "i82801": "Intel PRO/100"}
         extra = ["--ethernet", "--nic-model", args.nic_model,
-                 "--expect", f"Bare86: {drivers[args.nic_model]} Ethernet attached"]
+                 "--expect", f"Fenix86: {drivers[args.nic_model]} Ethernet attached"]
         if args.ethernet_link_cycle:
             extra += ["--ethernet-link-cycle"]
         else:
@@ -496,36 +496,36 @@ def main():
         if games_image:
             transport = "AHCI" if args.storage_model == "ahci" else "NVMe"
             extra += ["--games", games_image.resolve(),
-                      "--expect", f"Bare86: {transport} games companion attached"]
+                      "--expect", f"Fenix86: {transport} games companion attached"]
             if args.games_block_size:
                 extra += ["--games-block-size", str(args.games_block_size)]
         if args.usb_nonzero_lun:
-            extra += ["--usb-nonzero-lun", "--expect", "Bare86: USB mass storage selected a nonzero LUN"]
+            extra += ["--usb-nonzero-lun", "--expect", "Fenix86: USB mass storage selected a nonzero LUN"]
         if args.ehci_companion:
             extra += ["--ehci-companion", "--expect", "guest companion keyboard reconnected and disk read OK"]
         elif args.usb_keyboard_with_storage:
             extra += ["--xhci-keyboard", "--inject", "b:1",
                       "--expect", "guest USB keyboard and disk OK"]
         if args.ehci_model:
-            extra += ["--ehci-model", args.ehci_model, "--expect", "Bare86: EHCI USB boot storage ready"]
+            extra += ["--ehci-model", args.ehci_model, "--expect", "Fenix86: EHCI USB boot storage ready"]
 
     if args.xhci_hubs:
-        extra += ["--xhci-hubs", str(args.xhci_hubs), "--expect", "Bare86: xHCI USB 2 hub ready"]
+        extra += ["--xhci-hubs", str(args.xhci_hubs), "--expect", "Fenix86: xHCI USB 2 hub ready"]
     if args.ohci:
-        extra += ["--ohci", "--expect", "Bare86: OHCI schedule ready"]
+        extra += ["--ohci", "--expect", "Fenix86: OHCI schedule ready"]
     if args.ohci_hubs:
-        extra += ["--ohci-hubs", str(args.ohci_hubs), "--expect", "Bare86: OHCI USB disk behind hub ready"]
+        extra += ["--ohci-hubs", str(args.ohci_hubs), "--expect", "Fenix86: OHCI USB disk behind hub ready"]
     elif ohci_storage:
-        extra += ["--expect", "Bare86: OHCI USB disk ready"]
+        extra += ["--expect", "Fenix86: OHCI USB disk ready"]
     if args.uhci_hubs:
         extra += ["--uhci-hubs", str(args.uhci_hubs)]
     if args.uhci_input_hubs:
         extra += ["--uhci-input-hubs", str(args.uhci_input_hubs)]
     if uhci_storage:
         disk_path = " behind hub" if args.uhci_hubs or args.uhci_input_hubs else ""
-        extra += ["--expect", f"Bare86: UHCI USB disk{disk_path} ready"]
+        extra += ["--expect", f"Fenix86: UHCI USB disk{disk_path} ready"]
     if args.uhci_model:
-        extra += ["--uhci-model", args.uhci_model, "--expect", "Bare86: UHCI frame schedule ready"]
+        extra += ["--uhci-model", args.uhci_model, "--expect", "Fenix86: UHCI frame schedule ready"]
     if args.svm_test:
         extra.append("--svm-test")
     if args.cpu:
@@ -553,7 +553,7 @@ def main():
                 [args.qemu / "qemu-img.exe", "map", "--output=json", overlay]
             )
             if any(region["depth"] == 0 and region["present"] for region in json.loads(mapping)):
-                raise AssertionError("guest writes escaped the Bare86 RAM overlay")
+                raise AssertionError("guest writes escaped the Fenix86 RAM overlay")
 
 
 if __name__ == "__main__":

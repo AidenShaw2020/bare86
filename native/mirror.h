@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_MIRROR_H
-#define BARE86_MIRROR_H
+#ifndef FENIX86_MIRROR_H
+#define FENIX86_MIRROR_H
 #include "boot.h"
 #include "settings.h"
 

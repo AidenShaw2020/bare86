@@ -1,12 +1,12 @@
-# Preparing Bare86 releases
+# Preparing Fenix86 releases
 
 For releases after alpha.2, publish **only compressed images**. Keep the
 original IMG and ISO files in the local test directory. Older downloads
 remain available so existing links continue to work.
 
 1. Complete [image testing](testing.md). Collect the tested
-   `bare86-installer-universal.img`, `bare86-live-usb.img`,
-   `bare86-drivers.iso` and `bare86-notices.zip` in one input directory.
+   `fenix86-installer-universal.img`, `fenix86-live-usb.img`,
+   `fenix86-drivers.iso` and `fenix86-notices.zip` in one input directory.
 2. Run the packager from the repository root with Python 3.11 or later.
    Give it a new output directory for each attempt.
 
@@ -22,10 +22,10 @@ remain available so existing links continue to work.
    pre-release flag for experimental builds and verify the tag, flag,
    asset sizes and SHA-256 digests on GitHub after publication.
 
-   - `bare86-installer-universal.img.zip`
-   - `bare86-live-usb.img.zip`
-   - `bare86-drivers.iso.zip`
-   - `bare86-notices.zip`
+   - `fenix86-installer-universal.img.zip`
+   - `fenix86-live-usb.img.zip`
+   - `fenix86-drivers.iso.zip`
+   - `fenix86-notices.zip`
    - `SHA256SUMS.txt`
 
 5. Update the README download links, sizes and release notes. Tell users

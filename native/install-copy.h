@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_INSTALL_COPY_H
-#define BARE86_INSTALL_COPY_H
+#ifndef FENIX86_INSTALL_COPY_H
+#define FENIX86_INSTALL_COPY_H
 
 #include <stdbool.h>
 #include <stdint.h>

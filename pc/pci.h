@@ -76,7 +76,7 @@ void pci_device_set_config16(PCIDevice *d, uint8_t addr, uint16_t val);
 /* Save once after board initialization; restore on a whole guest reset. */
 void pci_bus_save_reset_state(PCIBus *bus);
 void pci_bus_reset(PCIBus *bus);
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
 uint64_t bare_pci_mapping_generation(const PCIBus *bus);
 bool bare_pci_vga_bar_is_exclusive(const PCIBus *bus, const PCIDevice *vga,
                                   uint32_t base, uint32_t size);

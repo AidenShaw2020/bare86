@@ -1147,7 +1147,7 @@ size_t bare_gpu_fw_bundle_bytes(const BareGpuFwBundleHeader *hdr)
 }
 
 /* P237a: Independent full 32-byte FIPS 180-4 SHA-256 manifest verification binding every
- * supported (BareGpuFwKind, BareGpuArch, BareGpuFwChip) across all 5 Bare86 firmware bundles
+ * supported (BareGpuFwKind, BareGpuArch, BareGpuFwChip) across all 5 Fenix86 firmware bundles
  * to its exact verified upstream payload. Never derives role/chip trust from the mutable
  * BareGpuFwBundleEntry table in RAM or on disk. */
 static bool sha256_eq32(const uint8_t a[32], const uint8_t b[32])

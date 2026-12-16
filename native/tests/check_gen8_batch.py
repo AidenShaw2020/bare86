@@ -607,7 +607,7 @@ with tempfile.TemporaryDirectory() as temp:
     source.write_text(SOURCE)
     for arch, (machine, *flags) in b.ARCHES.items():
         obj = b.compile(source, directory / f'gen8_batch-{arch}.obj', *flags, '-O2', '-ffreestanding',
-                        '-nostdlibinc', '-Iefi/libc/include', '-Inative', '-Ipc', '-Iefi/platform', '-DBARE86_BUILD=1', '-ffunction-sections', '-fno-builtin')
+                        '-nostdlibinc', '-Iefi/libc/include', '-Inative', '-Ipc', '-Iefi/platform', '-DFENIX86_BUILD=1', '-ffunction-sections', '-fno-builtin')
         exe = directory / f'gen8_batch-{arch}.exe'
         b.run('lld-link.exe', '-machine:' + machine, '-entry:start', '-nodefaultlib',
               '-subsystem:console', '-opt:ref', '-out:' + str(exe), obj, b.SDK / machine / 'kernel32.lib')

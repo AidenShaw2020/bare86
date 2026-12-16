@@ -50,7 +50,7 @@ typedef struct {
 static I945Route report_route(volatile const uint32_t *mmio, const BareFramebuffer *fb,
                               uint32_t port, bool panel)
 {
-    bare_serial(panel ? "Bare86: Intel 945 LVDS " : "Bare86: Intel 945 VGA ");
+    bare_serial(panel ? "Fenix86: Intel 945 LVDS " : "Fenix86: Intel 945 VGA ");
     if (port == UINT32_MAX) {
         bare_serial("register unavailable\n");
         return (I945Route){0};
@@ -199,7 +199,7 @@ static I945PanelSignal read_panel_signal(volatile const uint32_t *mmio, I945Rout
         .vertical_sync = panel_sync(mmio, VBLANK_A, VSYNC_A, route.height, route.vertical_total),
         .clock_khz = panel_clock(mmio, port, ssc_mhz),
     };
-    bare_serial("Bare86: Intel 945 LVDS programmed ");
+    bare_serial("Fenix86: Intel 945 LVDS programmed ");
     if (signal.clock_khz) {
         serial_number(signal.clock_khz);
         bare_serial(" kHz");
@@ -221,7 +221,7 @@ static I945PanelSignal read_panel_signal(volatile const uint32_t *mmio, I945Rout
 static bool report_panel_timing(EdidTiming timing, I945Route panel, I945PanelSignal signal,
                                 const char *description, bool *native_match)
 {
-    bare_serial("Bare86: Intel 945 LVDS ");
+    bare_serial("Fenix86: Intel 945 LVDS ");
     bare_serial(description);
     serial_geometry(timing.width, timing.height);
     bare_serial(", clock ");
@@ -273,8 +273,8 @@ unsigned bare_display_i945_monitor(uintptr_t registers, const BareFramebuffer *f
     const uint32_t other = read_register(mmio, SDVO_B) | read_register(mmio, SDVO_C) |
                            read_register(mmio, TV_CONTROL);
     const unsigned vga_bytes = bare_display_i945_edid(registers, BARE_I945_VGA, edid);
-    bare_serial(vga_bytes ? "Bare86: Intel 945 VGA DDC EDID available\n" :
-                           "Bare86: Intel 945 VGA DDC EDID unavailable\n");
+    bare_serial(vga_bytes ? "Fenix86: Intel 945 VGA DDC EDID available\n" :
+                           "Fenix86: Intel 945 VGA DDC EDID unavailable\n");
     if (vga_bytes && vga_route.source_matches && !((panel | other) & ENABLED)) {
         *source = BARE_I945_VGA;
         return vga_bytes;
@@ -286,8 +286,8 @@ unsigned bare_display_i945_monitor(uintptr_t registers, const BareFramebuffer *f
         return 0;
 
     const unsigned panel_bytes = bare_display_i945_edid(registers, BARE_I945_LVDS, edid);
-    bare_serial(panel_bytes ? "Bare86: Intel 945 LVDS DDC EDID available\n" :
-                             "Bare86: Intel 945 LVDS DDC EDID unavailable\n");
+    bare_serial(panel_bytes ? "Fenix86: Intel 945 LVDS DDC EDID available\n" :
+                             "Fenix86: Intel 945 LVDS DDC EDID unavailable\n");
     const bool panel_only = panel_route.source_matches && !((vga | other) & ENABLED);
     bool native_match;
     EdidTiming timing;
@@ -301,7 +301,7 @@ unsigned bare_display_i945_monitor(uintptr_t registers, const BareFramebuffer *f
         }
     } else {
         if (panel_bytes)
-            bare_serial("Bare86: Intel 945 LVDS EDID lacks a valid digital preferred timing\n");
+            bare_serial("Fenix86: Intel 945 LVDS EDID lacks a valid digital preferred timing\n");
         if (edid_detailed_timing(panel_dtd, &timing)) {
             report_panel_timing(timing, panel_route, signal, "firmware VBT ", &native_match);
             *native_panel = native_match && panel_only;

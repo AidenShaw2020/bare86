@@ -111,7 +111,50 @@ size_t bare_velocity_bridge_encode_wgpu_rect(BareVelocityBridge *br, const WgpuR
     return n;
 }
 
-size_t bare_velocity_bridge_encode_wgpu_tri_addrs(BareVelocityBridge *br, const WgpuTriangleCommand *cmd,
+static void pack_vertices(BareGpuVertex3D *vertices, const WgpuTriangleCommand *cmd,
+                          const WgpuTriangleTexture *texture, bool textured, uint32_t bpp)
+{
+    /* P130: Normalize WGPU vertex colors to ARGB8888 for all 35 native GPU VBOs:
+     *   1) Flat RGB565 (!gouraud && pixel_bytes==2) -> unpack 5/6/5 to 8/8/8 (matches render.c).
+     *   2) Decal textured (textured && !WGPU_TEXTURE_MODULATE) -> force RGB=0xFFFFFF so
+     *      BARE_SHADER_TEX2D_MODULATE outputs tex.rgb * 1.0 = tex.rgb (never black/tinted).
+     *   3) !diffuse_alpha -> force alpha=0xFF so cmd->color high byte (0x00 per pc/wgpu.c:277)
+     *      never zeroes out tex.a under WGPU_TEXTURE_BLEND_ALPHA! */
+    const bool gouraud = (cmd->flags & WGPU_TRIANGLE_GOURAUD) != 0u;
+    const bool diffuse_alpha = (cmd->flags & (WGPU_TRIANGLE_BLEND_DIFFUSE_ALPHA |
+                                              WGPU_TRIANGLE_BLEND_ADDITIVE |
+                                              WGPU_TRIANGLE_ALPHA_TEST)) != 0u;
+    const bool modulate = textured && ((texture->flags & WGPU_TEXTURE_MODULATE) != 0u);
+    const uint32_t raw_colors[3] = {
+        cmd->color,
+        gouraud ? cmd->color1 : cmd->color,
+        gouraud ? cmd->color2 : cmd->color,
+    };
+    for (unsigned i = 0; i < 3u; ++i) {
+        uint32_t c = raw_colors[i];
+        if (!gouraud && bpp == 2u) {
+            const uint32_t r5 = (c >> 11) & 0x1Fu;
+            const uint32_t g6 = (c >> 5) & 0x3Fu;
+            const uint32_t b5 = c & 0x1Fu;
+            const uint32_t r8 = (r5 << 3) | (r5 >> 2);
+            const uint32_t g8 = (g6 << 2) | (g6 >> 4);
+            const uint32_t b8 = (b5 << 3) | (b5 >> 2);
+            c = (c & 0xFF000000u) | (r8 << 16) | (g8 << 8) | b8;
+        }
+        const uint32_t rgb = (textured && !modulate) ? 0x00FFFFFFu : (c & 0x00FFFFFFu);
+        const uint32_t a   = diffuse_alpha ? (c & 0xFF000000u) : 0xFF000000u;
+        vertices[i].x    = cmd->vertices[i].x;
+        vertices[i].y    = cmd->vertices[i].y;
+        vertices[i].z16  = cmd->vertices[i].z & 0xFFFFu;
+        vertices[i].argb = a | rgb;
+        vertices[i].u    = textured ? texture->vertices[i].u : 0u;
+        vertices[i].v    = textured ? texture->vertices[i].v : 0u;
+        vertices[i].q    = textured ? texture->vertices[i].q : 1u;
+    }
+}
+
+static size_t encode_draw(const WgpuTextureTriangleCommand *list, unsigned count,
+                                                  BareVelocityBridge *br, const WgpuTriangleCommand *cmd,
                                                   const WgpuTriangleTexture *texture,
                                                   uint64_t color_gpu, uint64_t depth_gpu, uint64_t tex_gpu,
                                                   BareGpuShaderKind *out_shader,
@@ -207,52 +250,44 @@ size_t bare_velocity_bridge_encode_wgpu_tri_addrs(BareVelocityBridge *br, const 
         sk = BARE_SHADER_GOURAUD_COLOR;
     if (out_shader) *out_shader = sk;
 
-    /* P130: Normalize WGPU vertex colors to ARGB8888 for all 35 native GPU VBOs:
-     *   1) Flat RGB565 (!gouraud && pixel_bytes==2) -> unpack 5/6/5 to 8/8/8 (matches render.c).
-     *   2) Decal textured (textured && !WGPU_TEXTURE_MODULATE) -> force RGB=0xFFFFFF so
-     *      BARE_SHADER_TEX2D_MODULATE outputs tex.rgb * 1.0 = tex.rgb (never black/tinted).
-     *   3) !diffuse_alpha -> force alpha=0xFF so cmd->color high byte (0x00 per pc/wgpu.c:277)
-     *      never zeroes out tex.a under WGPU_TEXTURE_BLEND_ALPHA! */
-    const bool gouraud = (cmd->flags & WGPU_TRIANGLE_GOURAUD) != 0u;
-    const bool diffuse_alpha = (cmd->flags & (WGPU_TRIANGLE_BLEND_DIFFUSE_ALPHA |
-                                              WGPU_TRIANGLE_BLEND_ADDITIVE |
-                                              WGPU_TRIANGLE_ALPHA_TEST)) != 0u;
-    const bool modulate = textured && ((texture->flags & WGPU_TEXTURE_MODULATE) != 0u);
-    const uint32_t raw_colors[3] = {
-        cmd->color,
-        gouraud ? cmd->color1 : cmd->color,
-        gouraud ? cmd->color2 : cmd->color,
-    };
-    for (unsigned i = 0; i < 3u; ++i) {
-        uint32_t c = raw_colors[i];
-        if (!gouraud && bpp == 2u) {
-            const uint32_t r5 = (c >> 11) & 0x1Fu;
-            const uint32_t g6 = (c >> 5) & 0x3Fu;
-            const uint32_t b5 = c & 0x1Fu;
-            const uint32_t r8 = (r5 << 3) | (r5 >> 2);
-            const uint32_t g8 = (g6 << 2) | (g6 >> 4);
-            const uint32_t b8 = (b5 << 3) | (b5 >> 2);
-            c = (c & 0xFF000000u) | (r8 << 16) | (g8 << 8) | b8;
+    pack_vertices(top.v, cmd, texture, textured, bpp);
+    size_t n;
+    if (count == 1u) {
+        n = bare_gpu_encode_triangle(&br->profile, &top, out_dwords, max_dwords);
+    } else {
+        if (!textured) return 0;
+        BareGpuVertex3D more[(BARE_GEN9_TRI_LIMIT - 1u) * 3u];
+        for (unsigned i = 1; i < count; ++i) {
+            const WgpuTriangleCommand *t = &list[i].triangle;
+            const WgpuTriangleTexture *x = &list[i].texture;
+            if (t->flags != cmd->flags || x->flags != texture->flags ||
+                t->width != cmd->width || t->height != cmd->height ||
+                t->color_pitch != cmd->color_pitch || t->color_offset != cmd->color_offset ||
+                t->depth_pitch != cmd->depth_pitch || t->depth_offset != cmd->depth_offset ||
+                t->pixel_bytes != cmd->pixel_bytes || x->pitch != texture->pitch ||
+                x->offset != texture->offset || x->pixel_bytes != texture->pixel_bytes ||
+                x->width != texture->width || x->height != texture->height) return 0;
+            pack_vertices(&more[(i - 1u) * 3u], t, x, true, bpp);
         }
-        const uint32_t rgb = (textured && !modulate) ? 0x00FFFFFFu : (c & 0x00FFFFFFu);
-        const uint32_t a   = diffuse_alpha ? (c & 0xFF000000u) : 0xFF000000u;
-        top.v[i].x    = cmd->vertices[i].x;
-        top.v[i].y    = cmd->vertices[i].y;
-        top.v[i].z16  = cmd->vertices[i].z & 0xFFFFu;
-        top.v[i].argb = a | rgb;
-        top.v[i].u    = textured ? texture->vertices[i].u : 0u;
-        top.v[i].v    = textured ? texture->vertices[i].v : 0u;
-        top.v[i].q    = textured ? texture->vertices[i].q : 1u;
+        n = bare_gpu_encode_gen9_list(&br->profile, &top, more, count, out_dwords, max_dwords);
     }
-
-    size_t n = bare_gpu_encode_triangle(&br->profile, &top, out_dwords, max_dwords);
     if (n > 0) {
         br->next_fence++;
         if (br->next_fence == 0u)
             br->next_fence = 1u;
-        br->tris_translated++;
+        br->tris_translated += count;
     }
     return n;
+}
+
+size_t bare_velocity_bridge_encode_wgpu_tri_addrs(BareVelocityBridge *br, const WgpuTriangleCommand *cmd,
+                                                  const WgpuTriangleTexture *texture,
+                                                  uint64_t color_gpu, uint64_t depth_gpu, uint64_t tex_gpu,
+                                                  BareGpuShaderKind *out_shader,
+                                                  uint32_t *out_dwords, size_t max_dwords)
+{
+    return encode_draw(NULL, 1u, br, cmd, texture, color_gpu,
+                       depth_gpu, tex_gpu, out_shader, out_dwords, max_dwords);
 }
 
 size_t bare_velocity_bridge_encode_wgpu_tri(BareVelocityBridge *br, const WgpuTriangleCommand *cmd,
@@ -268,4 +303,14 @@ size_t bare_velocity_bridge_encode_wgpu_tri(BareVelocityBridge *br, const WgpuTr
         br->depth_gpu_base + (uint64_t)cmd->depth_offset,
         0u,
         out_shader, out_dwords, max_dwords);
+}
+
+size_t bare_velocity_bridge_encode_wgpu_tri_list(BareVelocityBridge *br,
+                                                const WgpuTextureTriangleCommand *list, unsigned count,
+                                                uint64_t color_gpu, uint64_t depth_gpu, uint64_t tex_gpu,
+                                                BareGpuShaderKind *out_shader, uint32_t *out_dwords, size_t max_dwords)
+{
+    if (!list || count < 2u || count > BARE_GEN9_TRI_LIMIT) return 0;
+    return encode_draw(list, count, br, &list->triangle, &list->texture, color_gpu,
+                       depth_gpu, tex_gpu, out_shader, out_dwords, max_dwords);
 }

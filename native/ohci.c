@@ -457,7 +457,7 @@ static bool configure_hid(Controller *host, unsigned root, unsigned device, bool
             control(host, device, low, packet, 0x0b21, 1, hid.interface, NULL, 0) == 0;
         if (report_mode) {
             length = mouse.length;
-            bare_serial("Bare86: OHCI relative mouse wheel enabled\n");
+            bare_serial("Fenix86: OHCI relative mouse wheel enabled\n");
         } else {
             mouse = (BareUsbMouseLayout){0};
             if (control(host, device, low, packet, 0x0b21, 0, hid.interface, NULL, 0) != 0)
@@ -475,10 +475,10 @@ static bool configure_hid(Controller *host, unsigned root, unsigned device, bool
         __atomic_thread_fence(__ATOMIC_RELEASE);
         ed->flags &= ~(uint32_t)SKIP;
         if (parent)
-            bare_serial(kind == 0 ? "Bare86: OHCI keyboard behind hub ready\n" :
-                                    "Bare86: OHCI mouse behind hub ready\n");
-        bare_serial(kind == 0 ? "Bare86: OHCI boot keyboard ready\n" :
-                                "Bare86: OHCI boot mouse ready\n");
+            bare_serial(kind == 0 ? "Fenix86: OHCI keyboard behind hub ready\n" :
+                                    "Fenix86: OHCI mouse behind hub ready\n");
+        bare_serial(kind == 0 ? "Fenix86: OHCI boot keyboard ready\n" :
+                                "Fenix86: OHCI boot mouse ready\n");
         return true;
     }
     return false;
@@ -514,7 +514,7 @@ static bool recover_hid_stall(Controller *host, unsigned kind, volatile Endpoint
     release[kind] = true;
     __atomic_thread_fence(__ATOMIC_RELEASE);
     ed->flags &= ~(uint32_t)SKIP;
-    bare_serial("Bare86: OHCI HID endpoint recovered from STALL\n");
+    bare_serial("Fenix86: OHCI HID endpoint recovered from STALL\n");
     return true;
 }
 
@@ -591,7 +591,7 @@ static void start_controllers(bool high_mmio)
             host->reg = (void *)base;
             host->dma = &schedules[controller_count++];
             if (start(host, device))
-                bare_serial("Bare86: OHCI schedule ready\n");
+                bare_serial("Fenix86: OHCI schedule ready\n");
             else
                 host->reg = NULL;
         }
@@ -875,7 +875,7 @@ static bool scan_shared_root(Storage *disk, Storage *owner, const StorageRoute *
                 hub->child[port - 1] = child;
                 host->allocated[child] = true;
                 host->control_quarantined = true;
-                bare_serial("Bare86: OHCI spare port could not be retired\n");
+                bare_serial("Fenix86: OHCI spare port could not be retired\n");
                 return false;
             }
             if (owner->failed)
@@ -902,7 +902,7 @@ static void start_hub_notifications(Storage *disk)
         arm_periodic(host, slot, ed, &notify->dummy);
         __atomic_thread_fence(__ATOMIC_RELEASE);
         ed->flags &= ~(uint32_t)SKIP;
-        bare_serial("Bare86: OHCI hub status notifications armed\n");
+        bare_serial("Fenix86: OHCI hub status notifications armed\n");
     }
 }
 
@@ -992,7 +992,7 @@ static bool unresolved_spare_port(Storage *owner, const HubPort *route, unsigned
         host->hubs[path.address].child[path.port - 1] = child;
         host->allocated[child] = true;
         host->control_quarantined = true;
-        bare_serial("Bare86: OHCI recorded spare route could not be retired\n");
+        bare_serial("Fenix86: OHCI recorded spare route could not be retired\n");
     }
     return false;
 }
@@ -1034,7 +1034,7 @@ static bool configure_recorded_hub(Storage *owner, const HubPort *route, unsigne
         return unresolved_spare_port(owner, route, depth, child);
     if (!open_optional_hub(owner, route, depth, child, packet, desc[5]))
         return false;
-    bare_serial("Bare86: OHCI restored recorded optional-branch hub\n");
+    bare_serial("Fenix86: OHCI restored recorded optional-branch hub\n");
     return true;
 }
 
@@ -1105,7 +1105,7 @@ static bool discover_nested_leaf(Storage *disk, Storage *owner, HubPort route[HU
             parent->child[port - 1] = child;
             host->allocated[child] = true;
             *disk = found;
-            bare_serial("Bare86: OHCI optional storage discovered beyond an unused hub port\n");
+            bare_serial("Fenix86: OHCI optional storage discovered beyond an unused hub port\n");
             return true;
         }
         unresolved_spare_port(owner, route, depth + 1, child);
@@ -1263,7 +1263,7 @@ static bool retire_lost_optional_subtree(Storage *disk, Storage *owner, unsigned
     parent->since[edge.port - 1] = 0;
     forget_device(host, child);
     *disk = (Storage){.generation = disk->generation};
-    bare_serial("Bare86: OHCI lost exclusive optional hub subtree retired locally\n");
+    bare_serial("Fenix86: OHCI lost exclusive optional hub subtree retired locally\n");
     return true;
 }
 
@@ -1300,7 +1300,7 @@ static bool release_shared_leaf(Storage *disk, Storage *owner)
     hub->since[path.port - 1] = 0;
     forget_device(host, disk->address);
     *disk = (Storage){.generation = disk->generation};
-    bare_serial("Bare86: OHCI shared hub leaf retired without root reset\n");
+    bare_serial("Fenix86: OHCI shared hub leaf retired without root reset\n");
     return true;
 }
 
@@ -1312,7 +1312,7 @@ static void storage_generation_advance(Storage *disk)
 static void start_shared_leaf(Storage *disk)
 {
     storage_generation_advance(disk);
-    bare_serial("Bare86: OHCI spare hub leaf ready with polled status\n");
+    bare_serial("Fenix86: OHCI spare hub leaf ready with polled status\n");
 }
 
 bool bare_ohci_storage_start(unsigned target, bool high_mmio, bool floppy)
@@ -1365,8 +1365,8 @@ bool bare_ohci_storage_start(unsigned target, bool high_mmio, bool floppy)
                 start_hub_notifications(disk);
                 start_cbi_status(disk);
                 storage_generation_advance(disk);
-                bare_serial(disk->depth ? "Bare86: OHCI USB disk behind hub ready\n" :
-                                          "Bare86: OHCI USB disk ready\n");
+                bare_serial(disk->depth ? "Fenix86: OHCI USB disk behind hub ready\n" :
+                                          "Fenix86: OHCI USB disk ready\n");
                 return true;
             }
             *sc = CONNECTED;
@@ -1416,7 +1416,7 @@ void bare_ohci_storage_pin(unsigned target)
         disk->hubs[i] = disk->host->hubs[disk->route[i].address];
     owner->shared_hubs = true;
     disk->shared_hubs = false;
-    bare_serial("Bare86: pinned OHCI disk retains shared hub with control polling\n");
+    bare_serial("Fenix86: pinned OHCI disk retains shared hub with control polling\n");
 }
 
 static bool storage_root_ready(Storage *disk)
@@ -1430,7 +1430,7 @@ static bool storage_root_ready(Storage *disk)
         (CONNECTED | ENABLED)) {
         stop_storage_periodic(disk);
         disk->failed = true;
-        bare_serial("Bare86: OHCI storage root port or controller unavailable\n");
+        bare_serial("Fenix86: OHCI storage root port or controller unavailable\n");
         return false;
     }
     return true;
@@ -1461,7 +1461,7 @@ static bool hub_changed(Storage *disk, unsigned index)
     }
     ed->flags |= SKIP;
     notify->endpoint = 0;
-    bare_serial("Bare86: OHCI hub notification stopped, using control polling\n");
+    bare_serial("Fenix86: OHCI hub notification stopped, using control polling\n");
     return true;
 }
 
@@ -1588,7 +1588,7 @@ static bool read_hub_refresh_pair(Storage *disk, const HubPairStatus *states)
             if (!received) {
                 stop_storage_periodic(disk);
                 disk->failed = true;
-                bare_serial("Bare86: OHCI hub port status transfer failed\n");
+                bare_serial("Fenix86: OHCI hub port status transfer failed\n");
                 return false;
             }
         }
@@ -1596,7 +1596,7 @@ static bool read_hub_refresh_pair(Storage *disk, const HubPairStatus *states)
             (HUB_POWER | CONNECTED | ENABLED) || (change & HUB_CHANGE_CONNECTION)) {
             stop_storage_periodic(disk);
             disk->failed = true;
-            bare_serial("Bare86: OHCI storage hub path disconnected\n");
+            bare_serial("Fenix86: OHCI storage hub path disconnected\n");
             return false;
         }
     }
@@ -1627,13 +1627,13 @@ static bool storage_ready(unsigned target, bool refresh)
                 disk->host->control_quarantined = true;
                 stop_storage_periodic(disk);
                 disk->failed = true;
-                bare_serial("Bare86: OHCI paired control DMA did not quiesce\n");
+                bare_serial("Fenix86: OHCI paired control DMA did not quiesce\n");
                 return false;
             }
             const bool valid = read_hub_refresh_pair(disk, &status);
             static bool reported;
             if (valid && status.valid[0] && status.valid[1] && status.ancestor_before_leaf && !reported) {
-                bare_serial("Bare86: OHCI ordered paired hub status retired\n");
+                bare_serial("Fenix86: OHCI ordered paired hub status retired\n");
                 reported = true;
             }
             return valid;
@@ -1650,14 +1650,14 @@ static bool storage_ready(unsigned target, bool refresh)
             !hub_status(disk->host, disk->route[i], &status, &change)) {
             stop_storage_periodic(disk);
             disk->failed = true;
-            bare_serial("Bare86: OHCI hub port status transfer failed\n");
+            bare_serial("Fenix86: OHCI hub port status transfer failed\n");
             return false;
         }
         if ((status & (HUB_POWER | CONNECTED | ENABLED | HUB_OVERCURRENT)) !=
             (HUB_POWER | CONNECTED | ENABLED) || (change & HUB_CHANGE_CONNECTION)) {
             stop_storage_periodic(disk);
             disk->failed = true;
-            bare_serial("Bare86: OHCI storage hub path disconnected\n");
+            bare_serial("Fenix86: OHCI storage hub path disconnected\n");
             return false;
         }
     }
@@ -1712,7 +1712,7 @@ BareUsbBulkResult bare_ohci_cbi_command(unsigned target, const uint8_t *command)
     if (result == PACKET_STALL)
         return BARE_USB_BULK_STALL;
     if (result != (int)sizeof(packet)) {
-        bare_serial("Bare86: OHCI CBI command transfer failed, opcode ");
+        bare_serial("Fenix86: OHCI CBI command transfer failed, opcode ");
         bare_serial_hex(packet[0]);
         bare_serial(" result ");
         bare_serial_hex((uint32_t)result);
@@ -1743,7 +1743,7 @@ bool bare_ohci_cbi_status(unsigned target, uint8_t *status)
                 memcpy(status, data, 2);
                 return true;
             }
-            bare_serial("Bare86: OHCI CBI status transfer invalid, TD ");
+            bare_serial("Fenix86: OHCI CBI status transfer invalid, TD ");
             bare_serial_hex(td->flags);
             bare_serial(" size ");
             bare_serial_hex(received(td->cursor, data, disk->bot.status_packet));
@@ -1753,7 +1753,7 @@ bool bare_ohci_cbi_status(unsigned target, uint8_t *status)
         cpu_pause();
     } while (storage_root_ready(disk) && bare_time_us() < deadline);
     if (!(host->input_done[cbi_slot] & (1u << index))) {
-        bare_serial("Bare86: OHCI CBI status completion missing, TD ");
+        bare_serial("Fenix86: OHCI CBI status completion missing, TD ");
         bare_serial_hex(dma->interrupt_td[cbi_slot][index].flags);
         bare_serial(" done mask ");
         bare_serial_hex(host->input_done[cbi_slot]);
@@ -2363,8 +2363,8 @@ void bare_s3_ohci_abort(void)
         clean &= suspend_halt(&controllers[i], &suspended[i]);
     }
     if (touched)
-        bare_serial(clean ? "Bare86: S3 ohci dma cleaned\n" :
-                            "Bare86: S3 ohci dma cleanup unconfirmed\n");
+        bare_serial(clean ? "Fenix86: S3 ohci dma cleaned\n" :
+                            "Fenix86: S3 ohci dma cleanup unconfirmed\n");
 }
 
 bool bare_s3_ohci_suspend(void)
@@ -2403,7 +2403,7 @@ bool bare_s3_ohci_suspend(void)
             bare_s3_ohci_abort();
             bare_halt();
         }
-        bare_serial("Bare86: S3 ohci dma stopped\n");
+        bare_serial("Fenix86: S3 ohci dma stopped\n");
     }
     return true;
 }
@@ -2492,7 +2492,7 @@ bool bare_s3_ohci_resume(void)
             const RecordedRoute result = reopen_recorded_leaf(&storage[i], owner, &saved->route);
             if (result == ROUTE_ABSENT && !saved->pinned) {
                 pending_storage[i] = (PendingStorage){.host = owner->host, .root = owner->port, .route = saved->route};
-                bare_serial("Bare86: S3 optional OHCI shared hub leaf absent\n");
+                bare_serial("Fenix86: S3 optional OHCI shared hub leaf absent\n");
                 continue;
             }
             if (result != ROUTE_READY)
@@ -2502,7 +2502,7 @@ bool bare_s3_ohci_resume(void)
             continue;
         }
         if (!saved->pinned && absent_shared_leaf(owner, &saved->route)) {
-            bare_serial("Bare86: S3 optional OHCI shared hub leaf absent\n");
+            bare_serial("Fenix86: S3 optional OHCI shared hub leaf absent\n");
             continue;
         }
         if (!scan_shared_root(&storage[i], owner, &saved->route))
@@ -2511,7 +2511,7 @@ bool bare_s3_ohci_resume(void)
     }
     for (unsigned i = 0; i < controller_count; ++i) {
         if (suspended[i].touched)
-            bare_serial("Bare86: S3 ohci dma restored\n");
+            bare_serial("Fenix86: S3 ohci dma restored\n");
     }
     return true;
 }

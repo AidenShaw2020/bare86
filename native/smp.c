@@ -299,7 +299,7 @@ static bool clock_matches(Ap *ap, uint32_t limit, bool fence)
     if (!ap)
         return true;
     if (!ap->clock_capable) {
-        bare_serial("Bare86: shared clock AP lacks invariant TSC\n");
+        bare_serial("Fenix86: shared clock AP lacks invariant TSC\n");
         return false;
     }
     unsigned accepted = 0, timeouts = 0;
@@ -323,7 +323,7 @@ static bool clock_matches(Ap *ap, uint32_t limit, bool fence)
         const uint64_t remote = ap->clock_sample;
         if (after < before || (remote < before && before - remote > limit) ||
             (remote > after && remote - after > limit)) {
-            bare_serial("Bare86: shared clock AP has an unmatched timestamp\n");
+            bare_serial("Fenix86: shared clock AP has an unmatched timestamp\n");
             return false;
         }
         if (after - before < shortest)
@@ -333,8 +333,8 @@ static bool clock_matches(Ap *ap, uint32_t limit, bool fence)
             ++accepted;
     }
     if (timeouts)
-        printf("Bare86: shared clock AP response timeouts %u on APIC %u\n", timeouts, ap->cpu.apic);
-    bare_serial("Bare86: shared clock accepted probes, shortest, max ticks ");
+        printf("Fenix86: shared clock AP response timeouts %u on APIC %u\n", timeouts, ap->cpu.apic);
+    bare_serial("Fenix86: shared clock accepted probes, shortest, max ticks ");
     bare_serial_hex(accepted);
     bare_serial(" / ");
     bare_serial_hex(shortest);
@@ -473,7 +473,7 @@ static bool start_ap(Ap *ap, unsigned index)
 
 static void report_cpu(const Cpu *cpu, const char *state)
 {
-    printf("Bare86: CPU apic %u %s", cpu->apic, state);
+    printf("Fenix86: CPU apic %u %s", cpu->apic, state);
     if (cpu->known)
         printf(" package %u core %u thread %u", cpu->package, cpu->core, cpu->thread);
     else
@@ -494,7 +494,7 @@ void bare_smp_init(const BareBoot *boot)
     uint64_t apic_base = rdmsr(APIC_BASE_MSR);
     x2apic = (apic_base & APIC_X2) != 0;
     enumerate_cpus(madt);
-    printf("Bare86: ACPI CPUs %u, enabled helpers %u\n", advertised_count, enabled_count);
+    printf("Fenix86: ACPI CPUs %u, enabled helpers %u\n", advertised_count, enabled_count);
     if (!enabled_count || !boot->ap_pages.size)
         return;
 
@@ -517,7 +517,7 @@ void bare_smp_init(const BareBoot *boot)
         Ap *ap = &helpers[i];
         ap->cpu.apic = enabled_ids[i];
         if (!start_ap(ap, i)) {
-            printf("Bare86: CPU apic %u start timed out\n", enabled_ids[i]);
+            printf("Fenix86: CPU apic %u start timed out\n", enabled_ids[i]);
             continue;
         }
         have_smp = true;
@@ -557,7 +557,7 @@ static void qualify_worker_clock(Ap *const *workers, unsigned count)
     if (!count || !limit)
         return;
     if (!invariant_tsc()) {
-        bare_serial("Bare86: shared clock BSP lacks invariant TSC\n");
+        bare_serial("Fenix86: shared clock BSP lacks invariant TSC\n");
         bare_timer_before_workers();
         return;
     }
@@ -576,7 +576,11 @@ unsigned bare_smp_workers(void (*audio_worker)(void), void (*display_worker)(voi
 {
     Ap *audio = audio_worker ? find_worker_core(NULL) : NULL;
     Ap *display = display_worker ? find_worker_core(audio) : NULL;
-    if (display_worker && !display && allow_smt_display)
+    /* On a two-core host a dedicated audio thread can occupy the only
+     * other physical core. Keep scanout out of the guest timer loop if
+     * the BSP has a verified online sibling. A single physical core
+     * still requires the explicit shared-display option. */
+    if (display_worker && !display && (allow_smt_display || audio))
         display = find_display_sibling();
     late_audio_core = audio_worker ? NULL : find_worker_core(display);
     /* Leave audio, including a possible late USB handoff, and scanout
@@ -606,31 +610,31 @@ unsigned bare_smp_workers(void (*audio_worker)(void), void (*display_worker)(voi
         if (__atomic_load_n(&ap->state, __ATOMIC_ACQUIRE) != AP_ONLINE)
             continue;
         if (ap == audio) {
-            printf("Bare86: audio output on APIC %u\n", ap->cpu.apic);
+            printf("Fenix86: audio output on APIC %u\n", ap->cpu.apic);
             __atomic_store_n(&ap->worker, audio_worker, __ATOMIC_RELEASE);
             assigned |= BARE_WORKER_AUDIO;
         } else if (ap == display) {
             if (ap->cpu.core_key == bsp.core_key)
-                printf("Bare86: display on SMT sibling APIC %u\n", ap->cpu.apic);
+                printf("Fenix86: display on SMT sibling APIC %u\n", ap->cpu.apic);
             else {
-                printf("Bare86: display on APIC %u\n", ap->cpu.apic);
+                printf("Fenix86: display on APIC %u\n", ap->cpu.apic);
                 assigned |= BARE_WORKER_DISPLAY_PHYSICAL;
             }
             __atomic_store_n(&ap->worker, display_worker, __ATOMIC_RELEASE);
             assigned |= BARE_WORKER_DISPLAY;
         } else if (ap == render && bare_timer_fast()) {
-            printf("Bare86: render worker on APIC %u\n", ap->cpu.apic);
+            printf("Fenix86: render worker on APIC %u\n", ap->cpu.apic);
             __atomic_store_n(&ap->worker, render_worker, __ATOMIC_RELEASE);
             assigned |= BARE_WORKER_RENDER;
         } else {
-            printf("Bare86: APIC %u parked\n", ap->cpu.apic);
+            printf("Fenix86: APIC %u parked\n", ap->cpu.apic);
             __atomic_store_n(&ap->worker, bare_halt, __ATOMIC_RELEASE);
         }
     }
     if (audio_worker && !audio)
-        printf("Bare86: audio output on BSP\n");
+        printf("Fenix86: audio output on BSP\n");
     if (!display)
-        printf("Bare86: display on BSP\n");
+        printf("Fenix86: display on BSP\n");
     return assigned;
 }
 
@@ -652,13 +656,13 @@ bool bare_smp_start_late_audio(void (*worker)(void))
     __atomic_store_n(&ap->state, AP_WAITING, __ATOMIC_RELEASE);
     if (!start_ap(ap, index)) {
         __atomic_store_n(&ap->worker, bare_halt, __ATOMIC_RELEASE);
-        bare_serial("Bare86: late audio AP startup failed, using BSP\n");
+        bare_serial("Fenix86: late audio AP startup failed, using BSP\n");
         return false;
     }
 
     /* The audio worker reads DMA positions only. It needs no shared host
      * clock and does not change the clock already in use by display. */
-    printf("Bare86: late audio output on APIC %u\n", ap->cpu.apic);
+    printf("Fenix86: late audio output on APIC %u\n", ap->cpu.apic);
     __atomic_store_n(&ap->worker, worker, __ATOMIC_RELEASE);
     return true;
 }
@@ -695,7 +699,7 @@ bool bare_s3_park_workers(void)
                 ++waiting;
         }
         if (!waiting) {
-            bare_serial("Bare86: S3 ap quiesced\n");
+            bare_serial("Fenix86: S3 ap quiesced\n");
             return true;
         }
         cpu_pause();

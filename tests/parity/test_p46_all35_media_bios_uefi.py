@@ -12,8 +12,8 @@ Verifies:
      UEFI x64, UEFI IA-32, BIOS x64, BIOS IA-32.
   4. Real QEMU BIOS x64 ESP-loader proof: disk with NO BIOS-tail GPUFW.PAK (only FAT32 ESP
      GPUFW.PAK) -> proves BIOS runtime mounts MBR 0xEF FAT32 ESP via ATA in protected/long mode
-     and logs "Bare86: BIOS loaded SHA-256 verified GPUFW from ESP" (plus 1-bit corrupt ESP
-     negative test logging "Bare86: BIOS rejected corrupt ESP GPUFW (CPU fallback)").
+     and logs "Fenix86: BIOS loaded SHA-256 verified GPUFW from ESP" (plus 1-bit corrupt ESP
+     negative test logging "Fenix86: BIOS rejected corrupt ESP GPUFW (CPU fallback)").
 """
 import hashlib
 from pathlib import Path
@@ -31,10 +31,10 @@ FW_UP = ROOT / "work/wysedos-parity/firmware-upstream"
 LLVM = Path("C:/Program Files/LLVM/bin")
 OUT_JSON = ROOT / "tests/parity/verified-p46-all35-media.json"
 
-M_LOADED = "Bare86: loaded SHA-256 verified GPUFW.PAK bundle"
-M_BIOS_ESP = "Bare86: BIOS loaded SHA-256 verified GPUFW from ESP"
-M_BIOS_ESP_CORRUPT = "Bare86: BIOS rejected corrupt ESP GPUFW (CPU fallback)"
-M_READY = "Bare86: runtime ready"
+M_LOADED = "Fenix86: loaded SHA-256 verified GPUFW.PAK bundle"
+M_BIOS_ESP = "Fenix86: BIOS loaded SHA-256 verified GPUFW from ESP"
+M_BIOS_ESP_CORRUPT = "Fenix86: BIOS rejected corrupt ESP GPUFW (CPU fallback)"
+M_READY = "Fenix86: runtime ready"
 
 
 def run_disk_case(firmware: str, arch: str, label: str, disk_img: Path,
@@ -96,7 +96,7 @@ def build_bios_esp_only_disk(out_img: Path, payload: Path, esp_pak: Path) -> Non
             str(mkusb), str(out_img), "--esp-start", str(first), "--sector-size", "512",
             f"{REL / 'bootx64.efi'}=EFI/BOOT/BOOTX64.EFI",
             f"{REL / 'bootia32.efi'}=EFI/BOOT/BOOTIA32.EFI",
-            f"{payload}=BARE86.PAK",
+            f"{payload}=FENIX86.PAK",
             f"{esp_pak}=GPUFW.PAK",
         ], check=True)
         # Merge BIOS bootstrap into MBR/reserved sectors

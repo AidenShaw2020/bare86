@@ -224,6 +224,15 @@ static void check_scanout(void) {
         CHECK(pt[i % 512] == (a | TABLE_FLAGS | ((i && a + PAGE_SIZE <= end) ? 128u : CACHE_DISABLE)));
     }
     CHECK(pd[2] == large + 2 * LARGE_PAGE);
+    static _Alignas(4096) uint64_t mirror[512];
+    CHECK(finalize_page_root(NULL) == (uintptr_t)tables[0]);
+    /* Preserve addresses above 4 GiB, empty slots, and permission bits. */
+    tables[0][511] = UINT64_C(0x8000000141cc5003);
+    CHECK(finalize_page_root(mirror) == (uintptr_t)mirror);
+    CHECK(bare_scanout_root == (uintptr_t)mirror);
+    for (unsigned i=0; i<512; ++i) CHECK(mirror[i] == tables[0][i]);
+    bare_scanout_root = 0;
+    CHECK(finalize_page_root(mirror) == (uintptr_t)mirror && !bare_scanout_root);
 }
 #endif
 static void check_clocks(void) {

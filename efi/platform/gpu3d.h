@@ -54,7 +54,7 @@ typedef struct {
     bool additive;         /* use ONE as destination weight instead */
 } G3dTarget;
 
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 bool gpu3d_probe(void);
 #endif
 bool gpu3d_open(void);
@@ -107,7 +107,7 @@ void gpu3d_test(bool textured);
 struct voodoo_t;
 struct V2gBackend;
 bool gpu3d_v2_backend(struct voodoo_t *dev, struct V2gBackend *backend);
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 struct Voodoo2State;
 bool gpu3d_v2_attach_isolated(struct Voodoo2State *board);
 #endif

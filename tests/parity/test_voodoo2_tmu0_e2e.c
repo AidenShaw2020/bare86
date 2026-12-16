@@ -14,6 +14,10 @@
 #include "wgpu.h"
 #include "render.h"
 #include "render_universal.h"
+#include "render_gen8.h"
+#if defined(_WIN32)
+#include <malloc.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -139,7 +143,11 @@ static bool e2e_wgpu_submit(uint8_t *fb_mem, const WgpuTriangleCommand *cmd, con
     } else if (be.triangle) {
         ok = (be.triangle(be.opaque, cmd) == WGPU_SUBMIT_OK);
     }
+#if defined(_WIN32)
+    _aligned_free(be.aperture);
+#else
     free(be.aperture);
+#endif
     return ok;
 }
 
@@ -487,6 +495,18 @@ int main(void)
             voodoo2_write(v, BAR + 0x800000u + (2u << 17) + (ty << 9) + (tx << 1), 4u, (tx < 32u) ? 0x00000000u : 0xFFFFFFFFu);
     reg_w(v, 0x080u, 0u);
     if (g_e2e_calls != 7u) { fprintf(stderr, "FAIL Test7b: interior chromakey+bilinear was offloaded!\n"); return 14; }
+    /* Repeat an interior key, then rewrite the same texture to remove
+     * the key from its colour range. The very next draw must offload. */
+    reg_w(v, 0x080u, 0u);
+    if (g_e2e_calls != 7u) return 141;
+    for (uint32_t ty = 0u; ty < 64u; ++ty)
+        for (uint32_t tx = 0u; tx < 64u; tx += 2u)
+            voodoo2_write(v, BAR + 0x800000u + (2u << 17) + (ty << 9) + (tx << 1), 4u, 0xf800f800u);
+    reg_w(v, 0x080u, 0u);
+    if (g_e2e_calls != 8u || lfb_r16(v, 4u, 4u) != 0xf800u) return 142;
+    reg_w(v, 0x080u, 0u);
+    if (g_e2e_calls != 9u || lfb_r16(v, 4u, 4u) != 0xf800u) return 143;
+    g_e2e_calls -= 2u; /* retain existing call numbering below */
     /* Restore TEX_PAL8 texture for Test 8a */
     for (uint32_t ty = 0u; ty < 64u; ++ty) {
         for (uint32_t tx = 0u; tx < 64u; tx += 4u) {
@@ -607,6 +627,18 @@ int main(void)
                 g_e2e_calls, lfb_r16(v, 4u, 4u), lfb_r16(v, 20u, 20u));
         return 21;
     }
+    /* Red untextured C_OTHER cannot match green, but must still be
+     * rejected for red. Keep the existing clipping window. */
+    unsigned before_key = g_e2e_calls;
+    reg_w(v, 0x110u, (1u << 9) | 3u);
+    reg_w(v, 0x134u, 0x00ff00u);
+    reg_w(v, 0x080u, 0u);
+    if (g_e2e_calls == before_key || lfb_r16(v, 20u, 20u) != 0xf800u) return 144;
+    before_key = g_e2e_calls;
+    reg_w(v, 0x134u, 0xff0000u);
+    reg_w(v, 0x080u, 0u);
+    if (g_e2e_calls != before_key) return 145;
+    reg_w(v, 0x110u, (1u << 9) | 1u);
     g_e2e_calls = 12u; /* keep downstream call-count checkpoints aligned */
     reg_w(v, 0x118u, 640u); reg_w(v, 0x11Cu, 480u); /* restore full clip */
     reg_w(v, 0x104u, (1u << 27) | 1u); /* restore texture decal */
@@ -1478,7 +1510,7 @@ int main(void)
     reg_w(v, 0x05Cu, 0u); reg_w(v, 0x108u, 0u); /* fog off */
 
     /* TEST 28 (P201): Additional TMU1 combiners: PASSTHROUGH (mode 4), lerp(1-a1) (mode 5),
-     * lerp(a0) (mode 6), lerp(1-a0) (mode 7) — ALL verified vs 86Box CPU! */
+     * lerp(a0) (mode 6), lerp(1-a0) (mode 7) Ă˘â‚¬â€ť ALL verified vs 86Box CPU! */
     /* 28a: TEXTUREMODE_PASSTHROUGH (TMU0=RED ignored, TMU1=BLUE passed through in 1 pass!) */
     for (uint32_t ty = 0u; ty < 64u; ++ty)
         for (uint32_t tx = 0u; tx < 64u; tx += 2u) {
@@ -3102,3 +3134,18 @@ int main(void)
     printf("PASS VOODOO2 TMU0+TMU1 E2E (44 suites: 14/14 tex + 100%% fog + adaptive 128-sub-tri oscillating FOG_W + untextured & textured 8x4 stipple + textured varying iterA + chromakey+fog/blend/separable-bilinear + 9 TMU1 combiners incl. TC_MSELECT_DETAIL + 1-TMU & 2-TMU split trilinear + LOD_TMIRROR + trivial blends + P211 atomic mid-draw/partial-write rollback + P212 exact MMIO counters & stipple phase + P215/P216 mixed </==/> equal-depth + P218/P219 exact integer/odd/fractional/combined-axis/clipped Z gradients & rollback + P221/P222 FBZ_Y_ORIGIN boundary/H-edge/shared-edges/subpixel/clip/non-uniform-tex/stipple/pos-neg-grad/rollback + negative fail-closed)\n");
     return 0;
 }
+
+/* The host suite calls the software rasterizer. Device-only window
+ * callbacks reference no host GPU and must stay unavailable here. */
+#if defined(_WIN32)
+void *aligned_alloc(size_t alignment, size_t size) { return _aligned_malloc(size, alignment); }
+#endif
+bool bare_gen8_window_available(void) { return false; }
+bool bare_gen8_window_has_depth(void) { return false; }
+bool bare_gen8_window_begin(void *opaque, const WgpuColorWindow *w) { return false; }
+bool bare_gen8_window_stable(void *opaque, const WgpuColorWindow *w) { return false; }
+void bare_gen8_forget_samplers(void) { }
+bool bare_gen8_window_fill(void *opaque, const WgpuRectCommand *cmd) { return false; }
+bool bare_gen8_window_end(void *opaque) { return false; }
+bool bare_gen8_window_draw(void *opaque, const WgpuTextureTriangleCommand *list, unsigned count) { return false; }
+bool bare_gen8_window_flat(void *opaque, const WgpuTriangleCommand *cmd) { return false; }

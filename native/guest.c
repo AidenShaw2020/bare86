@@ -97,7 +97,7 @@ void wyse_log_write(const char *text, size_t size)
 _Noreturn void wyse_fatal(const char *message)
 {
     bool visible = bare_start_error(message, "Run Hardware test from the installer USB to check the disk.");
-    bare_serial("Bare86 fatal: ");
+    bare_serial("Fenix86 fatal: ");
     bare_serial(message);
     bare_serial("\n");
     if (visible) bare_failed_boot_wait();
@@ -135,7 +135,7 @@ uint32_t get_uticks(void) { return time_us_32(); }
 int get_core_num(void) { return (int)bare_cpu_slot(); }
 uint32_t get_uticks_fast(void) { return get_uticks(); }
 
-/* The optional 3D accelerator uses its portable renderer on Bare86. */
+/* The optional 3D accelerator uses its portable renderer on Fenix86. */
 void *voodoo2_platform_alloc_exec(size_t size) { (void)size; return NULL; }
 void voodoo2_platform_free_exec(void *pointer, size_t size) { (void)pointer; (void)size; }
 
@@ -749,13 +749,13 @@ static void picker_key(PC *pc, unsigned key)
             picker = PICK_DRIVE;
             pick_row = 2;
             menu_status = "Cannot read USB. Check FAT16 / FAT32 drive.";
-            bare_serial("Bare86: USB image scan failed\n");
+            bare_serial("Fenix86: USB image scan failed\n");
         } else {
             picker = PICK_FILE;
             pick_row = bare_images_count() ? 1 : 0;
             if (!pick_row)
                 menu_status = floppy ? "No IMG, IMA or FLP files" : "No ISO or hard disk images";
-            bare_serial("Bare86: USB image browser opened\n");
+            bare_serial("Fenix86: USB image browser opened\n");
         }
         picker_draw();
         return;
@@ -783,7 +783,7 @@ static void picker_key(PC *pc, unsigned key)
         if (eject) {
             picker = PICK_NONE;
             menu_status = "Drive busy. Resume guest, then try Eject again.";
-            bare_serial("Bare86: OSD eject deferred, drive busy\n");
+            bare_serial("Fenix86: OSD eject deferred, drive busy\n");
             menu_draw();
             return;
         }
@@ -797,7 +797,7 @@ static void picker_key(PC *pc, unsigned key)
     short_label(mounted_label[slot], eject ? "" : image ? bare_image_name(pick_row-1) :
                 pick_row == 1 ? "USB drive" : "Internal drive", 36);
     menu_status = eject ? "Media ejected" : NULL;
-    bare_serial(eject ? "Bare86: OSD media ejected\n" : "Bare86: OSD media inserted\n");
+    bare_serial(eject ? "Fenix86: OSD media ejected\n" : "Fenix86: OSD media inserted\n");
     picker = PICK_NONE;
     menu_draw();
 }
@@ -827,12 +827,12 @@ static void menu_open(unsigned row)
     menu_status = guest_powered_off ? "Guest powered off" : NULL;
     if (row == MENU_SETTINGS) {
         settingsui_open();
-        bare_serial("Bare86: settings opened\n");
+        bare_serial("Fenix86: settings opened\n");
     } else {
         osd_show();
         menu_draw();
     }
-    bare_serial("Bare86: OSD opened\n");
+    bare_serial("Fenix86: OSD opened\n");
 }
 
 static void menu_close(void)
@@ -862,7 +862,7 @@ static void menu_close(void)
     __atomic_store_n(&g_audio_pause, guest_powered_off, __ATOMIC_RELEASE);
     if (g_bare_vga_worker)
         pc_vga_hold(0);
-    bare_serial("Bare86: OSD closed\n");
+    bare_serial("Fenix86: OSD closed\n");
 }
 
 static bool shutdown_prompt, shutdown_selected, shutdown_from_menu, shutdown_confirmed;
@@ -887,14 +887,14 @@ static void shutdown_open(void)
     if (!guest_paused)
         menu_open(MENU_RESUME);
     if (!guest_paused) {
-        bare_serial("Bare86: no display for power confirmation\n");
+        bare_serial("Fenix86: no display for power confirmation\n");
         return;
     }
     shutdown_prompt = true;
     shutdown_selected = shutdown_confirmed = false;
     shutdown_error = NULL;
     shutdown_draw();
-    bare_serial("Bare86: host power confirmation opened\n");
+    bare_serial("Fenix86: host power confirmation opened\n");
 }
 
 static void shutdown_key(unsigned key)
@@ -909,7 +909,7 @@ static void shutdown_key(unsigned key)
             return;
         }
         shutdown_prompt = shutdown_confirmed = false;
-        bare_serial("Bare86: host power cancelled\n");
+        bare_serial("Fenix86: host power cancelled\n");
         if (!shutdown_from_menu) menu_close();
         else if (settingsui_is_open()) settingsui_redraw();
         else if (picker != PICK_NONE) picker_draw();
@@ -988,7 +988,7 @@ static void menu_key(PC *pc, unsigned key)
         if (menu_row == MENU_POWER) {
             menu_power_open = true;
             menu_power_draw();
-            bare_serial("Bare86: power OSD opened\n");
+            bare_serial("Fenix86: power OSD opened\n");
             return;
         }
         if (menu_row >= MENU_BOOT_FLOPPY && menu_row <= MENU_BOOT_CD) {
@@ -1029,8 +1029,8 @@ static void menu_key(PC *pc, unsigned key)
             menu_status = !success ? "Media operation failed" :
                           present ? "Media ejected" : "Media inserted";
             if (success)
-                bare_serial(present ? "Bare86: OSD media ejected\n" :
-                                      "Bare86: OSD media inserted\n");
+                bare_serial(present ? "Fenix86: OSD media ejected\n" :
+                                      "Fenix86: OSD media inserted\n");
         }
     } else {
         return;
@@ -1063,7 +1063,7 @@ static void mapped_action(unsigned action)
     config_set_volume(volume);
     config_set_mix_headphones(phones);
     char summary[64];
-    snprintf(summary, sizeof(summary), "Bare86: master volume %d headphones %d\n", volume, phones);
+    snprintf(summary, sizeof(summary), "Fenix86: master volume %d headphones %d\n", volume, phones);
     bare_serial(summary);
 }
 
@@ -1316,7 +1316,7 @@ static bool initialize_ps2_mouse(void)
         return false;
     ps2_mouse_packet_size = id == 3 ? 4 : 3;
     if (id == 3)
-        bare_serial("Bare86: PS/2 mouse wheel enabled\n");
+        bare_serial("Fenix86: PS/2 mouse wheel enabled\n");
     return true;
 }
 
@@ -1517,7 +1517,7 @@ _Noreturn void bare_failed_boot_wait(void)
         }
         cpu_pause();
     }
-    bare_serial("Bare86: startup restart requested\n");
+    bare_serial("Fenix86: startup restart requested\n");
     out8(0x64, 0xfe);
     for (unsigned i = 0; i < 100000; ++i) cpu_pause();
     out8(0xcf9, 0x06);
@@ -1539,7 +1539,7 @@ static bool test_ide_read(void *ctx, uint32_t lba, unsigned count, uint8_t *out)
 }
 
 /* Sector numbers passed to these drivers are always in guest 512-byte units.
- * Inspect the table and private header only when they claim a Bare86 install. */
+ * Inspect the table and private header only when they claim a Fenix86 install. */
 static void test_disk(const char *bus, unsigned port, uint64_t size, unsigned bytes,
                       BareEspBlockRead read, void *disk, const char *failure, const char *model)
 {
@@ -1557,9 +1557,9 @@ static void test_disk(const char *bus, unsigned port, uint64_t size, unsigned by
             ++reads;
             if (data[466] == VOLUME_TYPE && data[450] == 0xef) {
                 if (!volume_layout(data, bytes, last, volume_word(data+440), &v))
-                    failure = "Bare86 layout mismatch";
+                    failure = "Fenix86 layout mismatch";
                 else if (!read(disk, v.start * factor, factor, data) || memcmp(&v, data, sizeof(v)))
-                    failure = "Bare86 header mismatch";
+                    failure = "Fenix86 header mismatch";
                 else installed = true;
             }
         }
@@ -1579,9 +1579,9 @@ static void test_disk(const char *bus, unsigned port, uint64_t size, unsigned by
     } else {
         disk_installed += installed;
         snprintf(line, sizeof(line), "%s %u   PASS   %u MiB   %u B   %s", bus, port,
-                 (unsigned)(size >> 20), bytes, installed ? "Bare86 header OK" : "read only");
+                 (unsigned)(size >> 20), bytes, installed ? "Fenix86 header OK" : "read only");
     }
-    bare_serial("Bare86: native disk test ");
+    bare_serial("Fenix86: native disk test ");
     bare_serial(line);
     bare_serial("\n");
     if (disk_rows < DISK_RESULTS) {
@@ -1641,7 +1641,7 @@ static void removable_test(DiskReport *report, bool high, bool floppy)
             free(snapshot);
         }
         char line[80];
-        snprintf(line, sizeof(line), "Bare86: %s test %s %s %u blocks\n", floppy ? "Floppy" : "CD-ROM",
+        snprintf(line, sizeof(line), "Fenix86: %s test %s %s %u blocks\n", floppy ? "Floppy" : "CD-ROM",
                  name, !blocks ? "N/A" : r.reason[0] ? "FAIL" : "PASS", blocks);
         bare_serial(line);
         report->results[i] = r;
@@ -1690,7 +1690,7 @@ static void service_disk_test(PC *pc, bool high, const BareBoot *boot)
         memcpy(out->line, info.line, sizeof(info.line));
         out->count = info.count;
         __atomic_store_n(&out->state, REPORT_READY, __ATOMIC_RELEASE);
-        bare_serial("Bare86: computer info ready\n");
+        bare_serial("Fenix86: computer info ready\n");
         return;
     }
     report->count = disk_rows < DISK_RESULTS ? disk_rows : DISK_RESULTS;
@@ -1698,14 +1698,14 @@ static void service_disk_test(PC *pc, bool high, const BareBoot *boot)
     report->installed = disk_installed;
     memcpy(report->results, disk_results, sizeof(disk_results));
     __atomic_store_n(&report->state, REPORT_READY, __ATOMIC_RELEASE);
-    bare_serial("Bare86: native disk results ready\n");
+    bare_serial("Fenix86: native disk results ready\n");
 }
 
 static void boot_extras(const BareBoot *boot, const BareFramebuffer *fb)
 {
     if (!boot->setup_ftp) {
         bare_start_step("X  FTP server     Enter  Continue boot");
-        bare_serial("Bare86: FTP boot prompt\n");
+        bare_serial("Fenix86: FTP boot prompt\n");
         uint64_t start = bare_time_us();
         while (!skip_server && !boot_server && bare_time_us() - start < 3000000)
             poll_boot_input();
@@ -1756,7 +1756,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
     bare_gpu_driver_set_boot_info(boot);
     bare_start_step("Reading ACPI tables");
     menu_power_available = bare_laptop_start(boot, framebuffer);
-#ifdef BARE86_LAPTOP_ACPI
+#ifdef FENIX86_LAPTOP_ACPI
     acpi_select_laptop_profile(menu_power_available);
 #endif
     bool have_voodoo = (boot->flags & BARE_VOODOO2) != 0;
@@ -1885,8 +1885,8 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
         /* Qualification may have opened the render ring even on failure.
          * Let it sleep until a guest actually submits work. */
         gpu3d_idle_release();
-        bare_serial(attached ? "Bare86: isolated Gen8 Voodoo2 enabled after first swap\n" :
-                               "Bare86: Gen8 unavailable for Voodoo2, using CPU renderer\n");
+        bare_serial(attached ? "Fenix86: isolated Gen8 Voodoo2 enabled after first swap\n" :
+                               "Fenix86: Gen8 unavailable for Voodoo2, using CPU renderer\n");
     }
     bool translate_voodoo = false;
     if (pc->voodoo2) {
@@ -1895,8 +1895,10 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
             (void)bare_gpu_driver_probe(NULL, 0u);
         }
         translate_voodoo = bare_gpu_voodoo_route(bare_gpu_driver_caps(), isolated_gen8);
-        if (translate_voodoo)
+        if (translate_voodoo) {
+            voodoo2_track_buffer(pc->voodoo2, bare_gpu_v2_buffer);
             voodoo2_set_virgl_submit(pc->voodoo2, (Voodoo2VirglSubmitFn)bare_gpu_driver_triangle);
+        }
     }
     /* CPU choice is automatic, including for previously packaged guests. */
     const bool hardware_cpu = bare_auto_cpu(pc);
@@ -1904,7 +1906,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
     if (hardware_cpu)
         pace_pending = false;
     else
-        bare_serial("Bare86: software CPU backend\n");
+        bare_serial("Fenix86: software CPU backend\n");
     bare_start_step("Starting audio");
     const uint32_t audio_flags = bare_settings_audio_flags();
     const BareHdaAnalogPreference hda_analog = bare_settings_hda_analog_get();
@@ -1954,15 +1956,15 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
         if (queue_voodoo && (workers & BARE_WORKER_RENDER) &&
             voodoo2_set_async(voodoo_helper, true)) {
             __atomic_store_n(&voodoo_queue, voodoo_helper, __ATOMIC_RELEASE);
-            bare_serial("Bare86: dedicated Voodoo2 render worker\n");
+            bare_serial("Fenix86: dedicated Voodoo2 render worker\n");
         }
-        bare_serial("Bare86: Voodoo2 shares display core\n");
+        bare_serial("Fenix86: Voodoo2 shares display core\n");
     }
     bare_start_step("Starting keyboard and mouse");
     initialize_ps2();
     host_suspend_available = !hardware_cpu && menu_power_available && bare_s3_available(boot, framebuffer);
     if (host_suspend_available && bare_virgl_s3_ready())
-        bare_serial("Bare86: host S3 available\n");
+        bare_serial("Fenix86: host S3 available\n");
 
     uint32_t pcm_progress = pc->sb16_enabled ? sb16_dma_playback_progress(pc->sb16) : 0;
     uint64_t pcm_wall_until = 0;
@@ -2073,7 +2075,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
             physical_shutdown_deadline = 0;
             pc->reset_request = 0;
             if (testing_pc && bare_time_us() < reset_confirm) {
-                bare_serial("Bare86: confirmed diagnostic restart\n");
+                bare_serial("Fenix86: confirmed diagnostic restart\n");
                 out8(0x64, 0xfe);
                 for (unsigned i = 0; i < 100000; ++i)
                     cpu_pause();
@@ -2139,7 +2141,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
             }
             guest_powered_off = true;
             __atomic_store_n(&g_audio_pause, 1, __ATOMIC_RELEASE);
-            bare_serial("Bare86: Guest powered off\n");
+            bare_serial("Fenix86: Guest powered off\n");
             menu_open(MENU_RESET);
             if (physical) {
                 shutdown_open();
@@ -2147,24 +2149,24 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
                 /* A guest PM1 S5 is already an OS shutdown. Use the same
                  * disk checks and reversible host shutdown as the dialog.
                  * If firmware returns, keep the error and retry UI alive. */
-                bare_serial("Bare86: guest S5 requested host shutdown\n");
+                bare_serial("Fenix86: guest S5 requested host shutdown\n");
                 if (guest_paused) {
                     shutdown_from_menu = true;
                     shutdown_prompt = true;
                     shutdown_apply(pc, boot);
                 } else {
-                    bare_serial("Bare86: host shutdown requires a usable power menu\n");
+                    bare_serial("Fenix86: host shutdown requires a usable power menu\n");
                 }
             }
             continue;
         }
         if (!reported_ide_dma && g_ide_dma_completed) {
             reported_ide_dma = true;
-            bare_serial("Bare86: guest IDE DMA transfer completed\n");
+            bare_serial("Fenix86: guest IDE DMA transfer completed\n");
         }
         if (!reported_voodoo_helper && __atomic_load_n(&voodoo_helper_worked, __ATOMIC_ACQUIRE)) {
             reported_voodoo_helper = true;
-            bare_serial("Bare86: display core rendered Voodoo2 scanlines\n");
+            bare_serial("Fenix86: display core rendered Voodoo2 scanlines\n");
         }
         const uint64_t now = bare_time_us();
         bare_virgl_poll_front(now);
@@ -2192,7 +2194,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
             paced_clock = true;
             guest_clock_release();
             pace_pending = false;
-            bare_serial("Bare86: NT5 paced guest clock enabled\n");
+            bare_serial("Fenix86: NT5 paced guest clock enabled\n");
         }
         bool pcm_wall_rate = false;
         if (pace_at_wall_rate && paced_clock && pc->sb16_enabled) {
@@ -2219,12 +2221,12 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
             guest_clock_release();
             if (pcm_wall_rate && !reported_pcm_clock) {
                 reported_pcm_clock = true;
-                bare_serial("Bare86: NT5 active PCM uses wall clock\n");
+                bare_serial("Fenix86: NT5 active PCM uses wall clock\n");
             }
             static bool reported_idle_clock;
             if (pc->cpu->halt && !reported_idle_clock) {
                 reported_idle_clock = true;
-                bare_serial("Bare86: NT5 idle HALT uses wall clock\n");
+                bare_serial("Fenix86: NT5 idle HALT uses wall clock\n");
             }
         }
         /* Guest time never advances faster than wall time. A pause or

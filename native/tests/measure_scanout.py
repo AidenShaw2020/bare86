@@ -30,7 +30,7 @@ def measure(port, seconds, crop, name, capture_hz=None):
 
     interval = 0 if capture_hz is None else 1 / capture_hz
     with socket.create_connection(("127.0.0.1", port), timeout=5) as conn, \
-            conn.makefile("rwb") as stream, tempfile.TemporaryDirectory(prefix="bare86-fps-") as work:
+            conn.makefile("rwb") as stream, tempfile.TemporaryDirectory(prefix="fenix86-fps-") as work:
         if "QMP" not in json.loads(stream.readline()):
             raise ValueError("the connected service is not QMP")
         qmp_request(stream, "qmp_capabilities")

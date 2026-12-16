@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_FRAMEBUFFER_H
-#define BARE86_FRAMEBUFFER_H
+#ifndef FENIX86_FRAMEBUFFER_H
+#define FENIX86_FRAMEBUFFER_H
 
 #include "boot.h"
 

@@ -10,7 +10,7 @@
 #include <stdio.h>
 
 extern void wyse_udelay(uint32_t);
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 /* Training precedes native timer calibration. Drop the firmware callback
  * immediately after taking the snapshot. */
 void (*bare_chv_stall)(uint32_t);

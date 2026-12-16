@@ -111,18 +111,18 @@ static void bind_bios_gpu_firmware(const BiosInfo *info)
     /* Enforce strict BIOS memory ceiling BEFORE passing span to runtime/driver. */
     if (hdr->total_bytes > BARE_GPU_FW_BIOS_MAX_BYTES) {
         bare_serial_init();
-        bare_serial("Bare86: BIOS rejected oversized GPUFW.PAK (CPU fallback)\n");
+        bare_serial("Fenix86: BIOS rejected oversized GPUFW.PAK (CPU fallback)\n");
         return;
     }
     const size_t fw_bytes = bare_gpu_fw_bundle_bytes(hdr);
     if (fw_bytes == 0u) {
         bare_serial_init();
-        bare_serial("Bare86: BIOS rejected invalid GPUFW.PAK header (CPU fallback)\n");
+        bare_serial("Fenix86: BIOS rejected invalid GPUFW.PAK header (CPU fallback)\n");
         return;
     }
     if (fw_bytes > tail_size || fw_bytes > (size_t)(info->heap_base - fw_base)) {
         bare_serial_init();
-        bare_serial("Bare86: BIOS rejected truncated/out-of-bounds GPUFW.PAK (CPU fallback)\n");
+        bare_serial("Fenix86: BIOS rejected truncated/out-of-bounds GPUFW.PAK (CPU fallback)\n");
         return;
     }
     bare_gpu_driver_set_fw_bundle((BareSpan){fw_base, fw_bytes});
@@ -157,7 +157,7 @@ _Noreturn void bios_main(const BiosInfo *info)
     if (info->payload_size &&
         !bare_payload_bind(&boot, (BareSpan){info->payload_base, info->payload_size})) {
         bare_serial_init();
-        bare_serial("Bare86: invalid BIOS payload\n");
+        bare_serial("Fenix86: invalid BIOS payload\n");
         bare_halt();
     }
     /* The MBR remains at 0000:7c00 through the stage-two handoff. */

@@ -100,7 +100,7 @@ bool bare_ac97_start(PC *pc)
         if (initialize(device)) {
             if (pc)
                 bare_audio_bind(pc);
-            bare_serial("Bare86: AC97 analog PCM started\n");
+            bare_serial("Fenix86: AC97 analog PCM started\n");
             return true;
         }
     }
@@ -155,7 +155,7 @@ bool bare_s3_ac97_suspend(void)
                 return false;
             }
             suspend_ac97_stopped = true;
-            bare_serial("Bare86: S3 ac97_DMA_STOPPED\n");
+            bare_serial("Fenix86: S3 ac97_DMA_STOPPED\n");
             return true;
         }
         cpu_pause();
@@ -186,7 +186,7 @@ bool bare_s3_ac97_resume(void)
         return false;
     }
     suspend_ac97_stopped = false;
-    bare_serial("Bare86: S3 ac97_DMA_RESTORED\n");
+    bare_serial("Fenix86: S3 ac97_DMA_RESTORED\n");
     return true;
 }
 

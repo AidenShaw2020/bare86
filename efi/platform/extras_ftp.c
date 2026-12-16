@@ -1,9 +1,9 @@
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 #include "../../native/ftp/transport.h"
 #define BARE_FTP_DISPATCH
 #include "../../native/ftp/nt/ops.h"
-#define FTP_WELCOME "220 Bare86 FTP\r\n"
-#define FTP_OWNER "bare86 bare86"
+#define FTP_WELCOME "220 Fenix86 FTP\r\n"
+#define FTP_OWNER "fenix86 fenix86"
 #define FTP_NO_NET "Network adapter unavailable"
 #else
 #include "extras_net.h"
@@ -12,7 +12,7 @@
 #define FTP_NO_NET "UEFI TCP4 unavailable"
 #endif
 #include "extras_disk.h"
-#ifndef BARE86_BUILD
+#ifndef FENIX86_BUILD
 #include "ff.h"
 #endif
 #include "ctype.h"
@@ -417,7 +417,7 @@ static void poll_client(void) {
 }
 
 bool extras_ftp_poll(void) {
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     if (control.failed) { close_client(); status = running; return true; }
     if (data.failed) { if (op) end_transfer(false); else close_transfer(); }
 #endif

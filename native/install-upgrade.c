@@ -77,12 +77,12 @@ static uint32_t get32(const uint8_t *bytes)
     return get16(bytes) | (uint32_t)get16(bytes + 2) << 16;
 }
 
-/* Return SUCCESS for a complete Bare86 application, NOT_FOUND for an absent
+/* Return SUCCESS for a complete Fenix86 application, NOT_FOUND for an absent
  * name, and an error for an unrelated, truncated or unreadable file. */
 static EFI_STATUS fingerprint(EfiInstallFile *root, const CHAR16 *name, unsigned machine,
                               uint8_t *buffer, Fingerprint *result)
 {
-    static const char identity[] = "Bare86: native UEFI loader\n";
+    static const char identity[] = "Fenix86: native UEFI loader\n";
     EfiInstallFile *file;
     EFI_STATUS status = root->open(root, &file, name, FILE_READ, 0);
     if (status != EFI_SUCCESS)
@@ -127,7 +127,8 @@ static bool equal(Fingerprint a, Fingerprint b)
 static bool payload_present(EfiInstallFile *root)
 {
     EfiInstallFile *file;
-    if (root->open(root, &file, L"\\BARE86.PAK", FILE_READ, 0) != EFI_SUCCESS)
+    if (root->open(root, &file, L"\\FENIX86.PAK", FILE_READ, 0) != EFI_SUCCESS &&
+        root->open(root, &file, L"\\BARE86.PAK", FILE_READ, 0) != EFI_SUCCESS)
         return false;
     BarePayload payload;
     FileInfo info;
@@ -311,7 +312,7 @@ static bool publish(const Upgrade *upgrade, unsigned i)
         return false;
     if (!matches(upgrade, images[i].backup, i, previous))
         return false;
-    bare_serial(i ? "Bare86 updater: x64 backup verified\n" : "Bare86 updater: IA-32 backup verified\n");
+    bare_serial(i ? "Fenix86 updater: x64 backup verified\n" : "Fenix86 updater: IA-32 backup verified\n");
     return rename_file(upgrade, images[i].staged, images[i].live_leaf) &&
            matches(upgrade, images[i].live, i, next);
 }
@@ -339,7 +340,7 @@ EFI_STATUS bare_upgrade(EFI_SYSTEM_TABLE *system, EfiInstallFile *source,
     if (!source_prefix || EFI_ERROR(bs->AllocatePool(EfiLoaderData, CHUNK, &buffer)))
         return EFI_LOAD_ERROR;
     EFI_STATUS status = EFI_LOAD_ERROR;
-    if (!probe) update_screen("UEFI update", "Finding Bare86 installations...", 0);
+    if (!probe) update_screen("UEFI update", "Finding Fenix86 installations...", 0);
     Fingerprint next[2];
     bool package_ready = false;
     EFI_HANDLE *handles;
@@ -387,7 +388,7 @@ EFI_STATUS bare_upgrade(EFI_SYSTEM_TABLE *system, EfiInstallFile *source,
             if (probe) break;
             update_target(found, path, target.pending, target.can_rollback);
             if (target.pending)
-                bare_serial("Bare86 updater: resumable target\n");
+                bare_serial("Fenix86 updater: resumable target\n");
         } else {
             target.root->close(target.root);
         }
@@ -399,15 +400,15 @@ EFI_STATUS bare_upgrade(EFI_SYSTEM_TABLE *system, EfiInstallFile *source,
         goto close_targets;
     }
     if (!found) {
-        update_screen("No matching Bare86 EFI partition", "Press a key to exit.", 0);
-        bare_serial("Bare86 updater: no eligible target\n");
+        update_screen("No matching Fenix86 EFI partition", "Press a key to exit.", 0);
+        bare_serial("Fenix86 updater: no eligible target\n");
         goto release;
     }
-    bare_serial("Bare86 updater: select target\n");
+    bare_serial("Fenix86 updater: select target\n");
     unsigned chosen = update_select(found);
     if (chosen == found) goto canceled;
     Upgrade *target = &targets[chosen];
-    bare_serial("Bare86 updater: select action\n");
+    bare_serial("Fenix86 updater: select action\n");
     unsigned action = update_confirm(chosen, target->can_update, target->can_rollback);
     if (!action) goto canceled;
     const bool rollback = action == 2;
@@ -423,19 +424,19 @@ EFI_STATUS bare_upgrade(EFI_SYSTEM_TABLE *system, EfiInstallFile *source,
                         remove_file(target, journal_name))) {
             update_screen(rollback ? "UEFI rollback verified" : "UEFI update verified",
                           "Remove the USB drive before restarting.", 100);
-            bare_serial(rollback ? "Bare86 updater: rollback verified\n" : "Bare86 updater: update verified\n");
+            bare_serial(rollback ? "Fenix86 updater: rollback verified\n" : "Fenix86 updater: update verified\n");
             status = EFI_SUCCESS;
         }
     }
     if (status != EFI_SUCCESS) {
         update_screen("Update stopped", "Restart with the same USB drive to resume. Press a key to exit.", 0);
-        bare_serial("Bare86 updater: update failed\n");
+        bare_serial("Fenix86 updater: update failed\n");
     }
     goto close_targets;
 canceled:
     update_screen("Update canceled", "Press a key to exit.", 0);
     status = EFI_SUCCESS;
-    bare_serial("Bare86 updater: canceled\n");
+    bare_serial("Fenix86 updater: canceled\n");
 close_targets:
     for (unsigned i = 0; i < found; ++i)
         targets[i].root->close(targets[i].root);

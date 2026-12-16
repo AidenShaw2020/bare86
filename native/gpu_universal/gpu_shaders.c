@@ -95,7 +95,7 @@ BareGpuShaderIsa bare_gpu_shader_isa(BareGpuArch arch)
  * Intel Gen 8 / Gen 9 / Gen 9.5 / Gen 11 Native 128-bit Align1 EU ISA Encoder
  *
  * Bit positions match Mesa src/intel/compiler/elk/elk_inst.h (Gen8-11 columns)
- * and Bare86's efi/platform/gen8_asm.c, bit-for-bit verified against IGT GPU
+ * and Fenix86's efi/platform/gen8_asm.c, bit-for-bit verified against IGT GPU
  * Tools' physically-run blit.g7a and write-1.0 pixel shader kernels and
  * executable in tools/tests/gen8_sim.c.
  * ============================================================================ */

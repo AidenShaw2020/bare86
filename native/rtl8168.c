@@ -255,19 +255,19 @@ static const EphySetting ephy_g42[] = {{0, 8, 0}, {0x0c, 0x3ff0, 0x0820},
 static const EphySetting ephy_h46[] = {{0x1e, 0x0800, 1}, {0x1d, 0, 0x0800},
     {5, 0xffff, 0x2089}, {6, 0xffff, 0x5881}, {4, 0xffff, 0x854a}, {1, 0xffff, 0x068b}};
 
-static const char name_g[] = "Bare86: Realtek RTL8111G/8168G Ethernet attached\n";
-static const char name_h[] = "Bare86: Realtek RTL8111H/8168H Ethernet attached\n";
+static const char name_g[] = "Fenix86: Realtek RTL8111G/8168G Ethernet attached\n";
+static const char name_h[] = "Fenix86: Realtek RTL8111H/8168H Ethernet attached\n";
 extern const uint8_t bare_rtl8168g_2[], bare_rtl8168g_2_end[];
 extern const uint8_t bare_rtl8168g_3[], bare_rtl8168g_3_end[];
 extern const uint8_t bare_rtl8168h_2[], bare_rtl8168h_2_end[];
 
-static const char name_b[] = "Bare86: Realtek RTL8111B/8168B Ethernet attached\n";
-static const char name_c[] = "Bare86: Realtek RTL8111C/8168C Ethernet attached\n";
-static const char name_cp[] = "Bare86: Realtek RTL8111CP/8168CP Ethernet attached\n";
-static const char name_d[] = "Bare86: Realtek RTL8111D/8168D Ethernet attached\n";
+static const char name_b[] = "Fenix86: Realtek RTL8111B/8168B Ethernet attached\n";
+static const char name_c[] = "Fenix86: Realtek RTL8111C/8168C Ethernet attached\n";
+static const char name_cp[] = "Fenix86: Realtek RTL8111CP/8168CP Ethernet attached\n";
+static const char name_d[] = "Fenix86: Realtek RTL8111D/8168D Ethernet attached\n";
 
-static const char name_e[] = "Bare86: Realtek RTL8111E/8168E Ethernet attached\n";
-static const char name_f[] = "Bare86: Realtek RTL8111F/8168F Ethernet attached\n";
+static const char name_e[] = "Fenix86: Realtek RTL8111E/8168E Ethernet attached\n";
+static const char name_f[] = "Fenix86: Realtek RTL8111F/8168F Ethernet attached\n";
 extern const uint8_t bare_rtl8168f_1[], bare_rtl8168f_1_end[];
 extern const uint8_t bare_rtl8168f_2[], bare_rtl8168f_2_end[];
 
@@ -924,7 +924,7 @@ static bool rtl8168_drain_fifos(void)
 
     write32(MISC, misc);
     (void)read32(MISC);
-    bare_serial("Bare86: RTL8168 FIFOs did not quiesce\n");
+    bare_serial("Fenix86: RTL8168 FIFOs did not quiesce\n");
     return false;
 }
 

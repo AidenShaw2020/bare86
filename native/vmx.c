@@ -40,7 +40,7 @@ static struct {
 static void leave_vmx(void)
 {
     if (vmx_vmxoff()) {
-        bare_serial("Bare86: VMXOFF failed; cannot restore host control registers\n");
+        bare_serial("Fenix86: VMXOFF failed; cannot restore host control registers\n");
         bare_halt();
     }
 }
@@ -145,7 +145,7 @@ static const char *probe_vmx(void)
 
 void bare_vmx_probe(void)
 {
-    bare_serial("Bare86: VT-x probe: ");
+    bare_serial("Fenix86: VT-x probe: ");
     bare_serial(probe_vmx());
     bare_serial("\n");
 }
@@ -201,7 +201,7 @@ bool bare_vmx_start(PC *pc)
     if (!error)
         error = vm_create(&live_vmx.vm, pc->phys_mem, (size_t)pc->phys_mem_size);
     if (error) {
-        bare_serial("Bare86: VT-x guest unavailable: ");
+        bare_serial("Fenix86: VT-x guest unavailable: ");
         bare_serial(error);
         bare_serial("\n");
         return false;
@@ -209,7 +209,7 @@ bool bare_vmx_start(PC *pc)
     bare_vmx_bind_pc_cpu(&live_vmx.vm, pc->cpu);
     live_vmx.pc = pc;
     live_vmx.slice_ticks = ticks;
-    bare_serial("Bare86: Intel VT-x guest backend active\n");
+    bare_serial("Fenix86: Intel VT-x guest backend active\n");
     return true;
 }
 
@@ -223,7 +223,7 @@ bool bare_vmx_step(PC *pc)
     const BareVmxSliceResult result = bare_vmx_run_slice(vm, pc, live_vmx.slice_ticks);
     if (result == BARE_VMX_SLICE_EXIT_PENDING || result == BARE_VMX_SLICE_FAILED) {
         live_vmx.stopped = true;
-        bare_serial("Bare86: Intel VT-x guest stopped, exit ");
+        bare_serial("Fenix86: Intel VT-x guest stopped, exit ");
         bare_serial_hex(vm->exit_reason);
         bare_serial(" qualification ");
         bare_serial_hex(vm->exit_qual);
@@ -238,6 +238,6 @@ bool bare_vmx_reset_pc(PC *pc)
         return false;
     live_vmx.stopped = !bare_vmx_reset_guest(&live_vmx.vm);
     if (live_vmx.stopped)
-        bare_serial("Bare86: Intel VT-x guest reset failed\n");
+        bare_serial("Fenix86: Intel VT-x guest reset failed\n");
     return true;
 }

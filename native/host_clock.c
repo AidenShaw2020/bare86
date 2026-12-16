@@ -96,14 +96,14 @@ static void try_tsc(const BareBoot *boot)
     uint32_t cpu[4];
     cpuid(1, 0, cpu);
     if (!(cpu[3] & (1u << 4))) {
-        bare_serial("Bare86: TSC unavailable\n");
+        bare_serial("Fenix86: TSC unavailable\n");
         return;
     }
 
     pm_qualified = false;
     pm_port = acpi_pm_port(boot);
     if (!pm_port) {
-        bare_serial("Bare86: ACPI PM timer unavailable\n");
+        bare_serial("Fenix86: ACPI PM timer unavailable\n");
         return;
     }
 
@@ -128,7 +128,7 @@ static void try_tsc(const BareBoot *boot)
     pm_qualified = samples >= 16 && pm_ticks >= PM_HZ / 60;
     if (!pm_qualified) {
         startup_tsc_failed = true;
-        bare_serial("Bare86: ACPI PM calibration interval out of range\n");
+        bare_serial("Fenix86: ACPI PM calibration interval out of range\n");
         return;
     }
     const uint64_t duration = (uint64_t)pm_ticks * 1000000 / PM_HZ;
@@ -136,7 +136,7 @@ static void try_tsc(const BareBoot *boot)
     const uint64_t ticks = last - first;
     if (last <= first || ticks < duration * 100 || ticks > duration * 12000) {
         startup_tsc_failed = true;
-        bare_serial("Bare86: TSC calibration rate out of range\n");
+        bare_serial("Fenix86: TSC calibration rate out of range\n");
         return;
     }
 
@@ -147,7 +147,7 @@ static void try_tsc(const BareBoot *boot)
     tsc_start_us = pit_us;
     pm_us = pit_us;
     clock_us = pit_us;
-    bare_serial("Bare86: guarded TSC uses ACPI PM reference\n");
+    bare_serial("Fenix86: guarded TSC uses ACPI PM reference\n");
 }
 
 static void start_pit(void)
@@ -167,7 +167,7 @@ void bare_timer_init(const BareBoot *boot)
     if (boot && (boot->flags & BARE_FAST_HOST_TIMING))
         try_tsc(boot);
     else
-        bare_serial("Bare86: host timer uses PIT by configuration\n");
+        bare_serial("Fenix86: host timer uses PIT by configuration\n");
 }
 
 /* APs are still stopped. The saved clock epoch excludes the time asleep. */
@@ -181,7 +181,7 @@ void bare_timer_after_s3(void)
     pit_fraction = 0;
     start_pit();
     pm_qualified = false;
-    bare_serial("Bare86: host clock rebased to PIT after S3\n");
+    bare_serial("Fenix86: host clock rebased to PIT after S3\n");
 }
 
 /* The caller holds clock_lock or has yet to release the AP workers. */
@@ -203,8 +203,8 @@ void bare_timer_before_workers(void)
 {
     if (bare_timer_fast()) {
         switch_to_reference();
-        bare_serial(pm_qualified ? "Bare86: host timer uses ACPI PM with AP workers\n" :
-                                   "Bare86: host timer uses PIT with AP workers\n");
+        bare_serial(pm_qualified ? "Fenix86: host timer uses ACPI PM with AP workers\n" :
+                                   "Fenix86: host timer uses PIT with AP workers\n");
     }
 }
 
@@ -222,15 +222,15 @@ uint32_t bare_timer_sync_limit(void)
 void bare_timer_enable_shared(uint32_t limit)
 {
     shared_skew_ticks = limit;
-    bare_serial("Bare86: guarded TSC shared by AP workers\n");
+    bare_serial("Fenix86: guarded TSC shared by AP workers\n");
 }
 
 static uint64_t tsc_failure(const char *reason)
 {
     startup_tsc_failed = true;
     const uint64_t result = switch_to_reference();
-    bare_serial(pm_qualified ? "Bare86: guarded TSC fell back to ACPI PM\n" :
-                               "Bare86: guarded TSC fell back to PIT\n");
+    bare_serial(pm_qualified ? "Fenix86: guarded TSC fell back to ACPI PM\n" :
+                               "Fenix86: guarded TSC fell back to PIT\n");
     bare_serial(reason);
     return result;
 }
@@ -238,7 +238,7 @@ static uint64_t tsc_failure(const char *reason)
 static uint64_t tsc_reference_failure(const char *reason, uint32_t elapsed, uint32_t reference)
 {
     const uint64_t result = tsc_failure(reason);
-    bare_serial("Bare86: TSC and ACPI PM measured microseconds (hex) ");
+    bare_serial("Fenix86: TSC and ACPI PM measured microseconds (hex) ");
     bare_serial_hex(elapsed);
     bare_serial(" / ");
     bare_serial_hex(reference);
@@ -251,7 +251,7 @@ static uint64_t read_fast_clock(void)
     uint64_t stamp = read_tsc();
     if (stamp < tsc_previous) {
         if (tsc_previous - stamp > shared_skew_ticks)
-            return tsc_failure("Bare86: TSC moved backwards beyond allowed skew\n");
+            return tsc_failure("Fenix86: TSC moved backwards beyond allowed skew\n");
         stamp = tsc_previous;
     }
     const uint64_t ticks = stamp - tsc_start;
@@ -259,7 +259,7 @@ static uint64_t read_fast_clock(void)
     /* Bound conversion even after a counter jump. Two seconds is less
      * than half a 24-bit ACPI PM timer period. */
     if (long_gap && ticks >= tsc_limit * 3)
-        return tsc_failure("Bare86: TSC exceeded the maximum recoverable sampling interval\n");
+        return tsc_failure("Fenix86: TSC exceeded the maximum recoverable sampling interval\n");
     tsc_previous = stamp;
 
     const uint32_t elapsed = ((uint64_t)(uint32_t)ticks * tsc_us_q24 >> 24) +
@@ -280,16 +280,16 @@ static uint64_t read_fast_clock(void)
         /* A long interval must be confirmed immediately by the separate
          * timer. Allow brief skew filtering only at the normal cadence. */
         if (reference >= max_reference)
-            return tsc_reference_failure("Bare86: ACPI PM sampling interval out of range\n",
+            return tsc_reference_failure("Fenix86: ACPI PM sampling interval out of range\n",
                                          elapsed, reference);
         if (long_gap && direction)
-            return tsc_reference_failure("Bare86: ACPI PM did not confirm a long TSC interval\n",
+            return tsc_reference_failure("Fenix86: ACPI PM did not confirm a long TSC interval\n",
                                          elapsed, reference);
         if (!direction || pm_bad_direction != direction)
             pm_bad_samples = 0;
         pm_bad_direction = direction;
         if (direction && ++pm_bad_samples >= PM_BAD_SAMPLES)
-            return tsc_reference_failure("Bare86: repeated TSC and ACPI PM disagreement\n",
+            return tsc_reference_failure("Fenix86: repeated TSC and ACPI PM disagreement\n",
                                          elapsed, reference);
 
         pm_us += reference;
@@ -300,7 +300,7 @@ static uint64_t read_fast_clock(void)
         static bool logged_long_gap;
         if (long_gap && !logged_long_gap) {
             logged_long_gap = true;
-            bare_serial("Bare86: guarded TSC recovered a long gap against ACPI PM\n");
+            bare_serial("Fenix86: guarded TSC recovered a long gap against ACPI PM\n");
         }
     }
     if (result > clock_us)
@@ -323,7 +323,7 @@ static void advance_reference(void)
         pm_qualified = false;
         pit_previous = pit_count();
         pit_fraction = 0;
-        bare_serial("Bare86: ACPI PM reference lost, using PIT\n");
+        bare_serial("Fenix86: ACPI PM reference lost, using PIT\n");
         return;
     }
     if (!delta) return;
@@ -367,7 +367,7 @@ void bare_timer_retry_before_workers(const BareBoot *boot)
         return;
     const uint64_t before = bare_time_us();
     if (startup_tsc_failed && !bare_timer_fast() && requalify_tsc(boot, before))
-        bare_serial("Bare86: startup TSC requalified before workers\n");
+        bare_serial("Fenix86: startup TSC requalified before workers\n");
 }
 
 /* All AP workers are still unpublished. Audio-capable configurations
@@ -380,7 +380,7 @@ bool bare_timer_retry_without_audio_after_s3(const BareBoot *boot)
     resume_tsc_candidate = false;
     if (!requalify_tsc(boot, bare_time_us()))
         return false;
-    bare_serial("Bare86: BSP requalified guarded TSC after S3 before publishing workers\n");
+    bare_serial("Fenix86: BSP requalified guarded TSC after S3 before publishing workers\n");
     return true;
 }
 
@@ -392,5 +392,5 @@ void bare_timer_retry_after_s3(const BareBoot *boot)
         return;
     resume_tsc_candidate = false;
     if (requalify_tsc(boot, bare_time_us()))
-        bare_serial("Bare86: BSP requalified guarded TSC after S3 audio reselection\n");
+        bare_serial("Fenix86: BSP requalified guarded TSC after S3 audio reselection\n");
 }

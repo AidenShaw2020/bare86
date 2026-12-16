@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_COMPUTER_INFO_H
-#define BARE86_COMPUTER_INFO_H
+#ifndef FENIX86_COMPUTER_INFO_H
+#define FENIX86_COMPUTER_INFO_H
 #include "boot.h"
 #include "setup/info-report.h"
 void bare_board_ssp_mapped(void);

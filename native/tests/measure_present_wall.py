@@ -38,7 +38,7 @@ def marker(capture, point):
 
 def measure(port, name, point, timeout, enter=False):
     with socket.create_connection(("127.0.0.1", port), timeout=5) as conn, \
-            conn.makefile("rwb") as stream, tempfile.TemporaryDirectory(prefix="bare86-present-") as work:
+            conn.makefile("rwb") as stream, tempfile.TemporaryDirectory(prefix="fenix86-present-") as work:
         if "QMP" not in json.loads(stream.readline()):
             raise ValueError("the connected service is not QMP")
         qmp_request(stream, "qmp_capabilities")

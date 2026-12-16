@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_RENDER_H
-#define BARE86_RENDER_H
+#ifndef FENIX86_RENDER_H
+#define FENIX86_RENDER_H
 
 #include <stdbool.h>
 #include "wgpu_triangle.h"

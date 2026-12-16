@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_PLANAR_RUN_H
-#define BARE86_PLANAR_RUN_H
+#ifndef FENIX86_PLANAR_RUN_H
+#define FENIX86_PLANAR_RUN_H
 /* Fast paths for protected-mode planar VGA transfers. Require normal
  * flat data segments, either no paging or ordinary 4K pages with
  * already established A/D bits.

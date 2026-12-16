@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_EFI_FINAL_MAP_EXIT_H
-#define BARE86_EFI_FINAL_MAP_EXIT_H
+#ifndef FENIX86_EFI_FINAL_MAP_EXIT_H
+#define FENIX86_EFI_FINAL_MAP_EXIT_H
 
 #include "efi.h"
 #include "efi_final_map.h"

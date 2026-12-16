@@ -1,6 +1,6 @@
 # Porting to other hardware
 
-> **wyseDOS reference.** This page describes the original Dell Wyse 3040 project. See the [Bare86 guides](index.md) for the current host and installation instructions.
+> **wyseDOS reference.** This page describes the original Dell Wyse 3040 project. See the [Fenix86 guides](index.md) for the current host and installation instructions.
 
 <img src="img/portability-logo.png" alt="wyseDOS portability experiment logo" width="640">
 

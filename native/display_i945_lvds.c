@@ -151,7 +151,7 @@ BareDisplayResult bare_display_i945_lvds_window(BareFramebuffer *framebuffer, ui
     const PanelWindow previous = window(mmio);
     if (!owns_scanout(&original, framebuffer, offset) ||
         !same_window(previous, full_window(framebuffer))) {
-        bare_serial("Bare86: Intel 945 LVDS plane ownership unverified\n");
+        bare_serial("Fenix86: Intel 945 LVDS plane ownership unverified\n");
         return BARE_DISPLAY_UNCHANGED;
     }
 
@@ -166,7 +166,7 @@ BareDisplayResult bare_display_i945_lvds_window(BareFramebuffer *framebuffer, ui
         same_window(window(mmio), target)) {
         framebuffer->width = WINDOW_WIDTH;
         framebuffer->height = WINDOW_HEIGHT;
-        bare_serial("Bare86: Intel 945 LVDS plane centered with panel timing preserved\n");
+        bare_serial("Fenix86: Intel 945 LVDS plane centered with panel timing preserved\n");
         return BARE_DISPLAY_CHANGED;
     }
 
@@ -174,16 +174,16 @@ BareDisplayResult bare_display_i945_lvds_window(BareFramebuffer *framebuffer, ui
         arm_window(mmio, previous, original.address);
         if (wait_blank(mmio, active, total) && matches(mmio, &original) &&
             same_window(window(mmio), previous)) {
-            bare_serial("Bare86: Intel 945 LVDS restored firmware plane\n");
+            bare_serial("Fenix86: Intel 945 LVDS restored firmware plane\n");
             return BARE_DISPLAY_UNCHANGED;
         }
     }
 
-    bare_serial("Bare86: Intel 945 LVDS could not verify restored plane\n");
+    bare_serial("Fenix86: Intel 945 LVDS could not verify restored plane\n");
     return BARE_DISPLAY_LOST;
 }
 
-#ifdef BARE86_LAPTOP_ACPI
+#ifdef FENIX86_LAPTOP_ACPI
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "laptop/laptop_lid_i945.h"
 
@@ -407,8 +407,8 @@ static bool recover_panel(volatile uint32_t *mmio, const BareBoot *boot)
         panel_configuration_retained(mmio) && bare_display_i945_gtt_retained(boot)) {
         panel_write(mmio, I945_BACKLIGHT_PWM, pwm);
         if (panel_read(mmio, I945_BACKLIGHT_PWM) == pwm) {
-            bare_serial(restart ? "Bare86: S3 Intel 945 LVDS pipe and power restored\n" :
-                                  "Bare86: S3 Intel 945 LVDS power restored\n");
+            bare_serial(restart ? "Fenix86: S3 Intel 945 LVDS pipe and power restored\n" :
+                                  "Fenix86: S3 Intel 945 LVDS power restored\n");
             return true;
         }
     }
@@ -426,7 +426,7 @@ bool bare_display_i945_lvds_s3_resume(const BareBoot *boot)
         return false;
     saved_panel.valid = false;
     if (!bare_display_i945_gtt_retained(boot)) {
-        bare_serial("Bare86: S3 Intel 945 framebuffer mapping unavailable\n");
+        bare_serial("Fenix86: S3 Intel 945 framebuffer mapping unavailable\n");
         return false;
     }
     volatile uint32_t *mmio = (void *)(uintptr_t)boot->display_mmio;
@@ -434,7 +434,7 @@ bool bare_display_i945_lvds_s3_resume(const BareBoot *boot)
     if (!matches(mmio, route)) {
         if (recover_panel(mmio, boot))
             return true;
-        bare_serial("Bare86: S3 Intel 945 panel state changed\n");
+        bare_serial("Fenix86: S3 Intel 945 panel state changed\n");
         return false;
     }
     const unsigned active = (route->timings[3] & 0xffff) + 1;
@@ -443,7 +443,7 @@ bool bare_display_i945_lvds_s3_resume(const BareBoot *boot)
         return false;
     const PanelWindow observed = window(mmio);
     if (same_window(observed, saved_panel.active)) {
-        bare_serial("Bare86: S3 Intel 945 LVDS plane retained\n");
+        bare_serial("Fenix86: S3 Intel 945 LVDS plane retained\n");
         return true;
     }
     if (!same_window(observed, saved_panel.firmware))
@@ -453,7 +453,7 @@ bool bare_display_i945_lvds_s3_resume(const BareBoot *boot)
     if (!wait_blank(mmio, active, total) || !matches(mmio, route) ||
         !same_window(window(mmio), saved_panel.active) || !bare_display_i945_gtt_retained(boot))
         return false;
-    bare_serial("Bare86: S3 Intel 945 LVDS plane restored\n");
+    bare_serial("Fenix86: S3 Intel 945 LVDS plane restored\n");
     return true;
 }
 

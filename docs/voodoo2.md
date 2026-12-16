@@ -1,6 +1,6 @@
 # Voodoo2 and DOS Glide
 
-> **wyseDOS reference.** This page describes the original Dell Wyse 3040 project. See the [Bare86 guides](index.md) for the current host and installation instructions.
+> **wyseDOS reference.** This page describes the original Dell Wyse 3040 project. See the [Fenix86 guides](index.md) for the current host and installation instructions.
 
 wyseDOS models an 8 or 12 MB 3dfx Voodoo2 (CVG) PCI add-in board next to the
 standard VGA. It replaced an earlier Voodoo3 experiment: Voodoo3 Glide on

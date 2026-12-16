@@ -1,4 +1,4 @@
-"""Verify ACTIVE native/hda.c (33 HDA checks + strict compile) and ACTIVE pc/voodoo2_virgl.c (14 checks, zero libc) on IA-32 & x64."""
+"""Verify ACTIVE native/hda.c (37 HDA checks + strict compile) and ACTIVE pc/voodoo2_virgl.c (14 checks, zero libc) on IA-32 & x64."""
 from hashlib import sha256
 import importlib.util
 import json
@@ -53,10 +53,10 @@ def main():
         for width, (machine, *arch) in prior.ARCHES.items():
             opts = ("-safeseh:no",) if machine == "x86" else ()
 
-            # 1. Active native/hda.c strict compile + 33 HDA hosted checks
+            # 1. Active native/hda.c strict compile + 37 HDA hosted checks
             o_hda = prior.compile(ROOT / "native/hda.c", temp / f"{width}-hda.obj",
                                   *arch, "-I", ROOT / "pc", "-iquote", ROOT / "native",
-                                  *common, "-DBARE86_LAPTOP_ACPI=1")
+                                  *common, "-DFENIX86_LAPTOP_ACPI=1")
             hda_mod = prior.compile(ROOT / "tests/parity/model_live_osd.c",
                                     temp / f"{width}-model_hda.obj",
                                     *arch, "-O2", "-ffreestanding", "-fno-stack-protector", "-mno-stack-arg-probe",
@@ -84,7 +84,7 @@ def main():
 
             results[width] = {
                 "active_hda_obj_sha256": digest(o_hda),
-                "hda_33_checks_passed": True,
+                "hda_33_checks_passed": True, "dock_line_out_checks_passed": 4,
                 "active_voodoo2_virgl_obj_sha256": digest(o_v2),
                 "voodoo2_virgl_14_checks_passed": True,
                 "voodoo2_virgl_zero_libc": True,
@@ -98,7 +98,7 @@ def main():
         },
         "targets": results,
     }, indent=2) + "\n", encoding="ascii")
-    print(f"PASS ACTIVE HDA (33 checks) + ACTIVE VOODOO2_VIRGL (14 checks, zero libc) on IA-32 & x64: {receipt}")
+    print(f"PASS ACTIVE HDA (37 checks) + ACTIVE VOODOO2_VIRGL (14 checks, zero libc) on IA-32 & x64: {receipt}")
 
 
 if __name__ == "__main__":

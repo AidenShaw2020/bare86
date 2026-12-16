@@ -31,7 +31,7 @@ SB16State *sb16_new(
 void sb16_getsample(SB16State *s, int* r_v, int* l_v);
 /* Advance playback on the device thread when no host audio sink consumes it. */
 void sb16_pump_silent(SB16State *s);
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 /* Wrapping byte count of playback data supplied by DMA on the device thread. */
 uint32_t sb16_dma_playback_progress(const SB16State *s);
 #endif

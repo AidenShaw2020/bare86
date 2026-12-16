@@ -2,7 +2,7 @@
 
 #include "lib.h"
 #include "vm.h"
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 #include "vmx_session.h"
 #include "../../native/scalar_io.h"
 #include "pc.h"
@@ -52,12 +52,12 @@ static const char *native_vm_create_failed(vm_t *vm, const char *error)
 #define MSR_FS_BASE             0xC0000100
 #define MSR_GS_BASE             0xC0000101
 
-#ifndef BARE86_BUILD
+#ifndef FENIX86_BUILD
 static uint64_t vmxon_phys, vmcs_phys;
 #endif
 
 static void *alloc_pages(uint64_t pages, uint64_t align) {
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     /* Keep the underlying heap pointer so setup can release pages on failure. */
     if (pages != 1 || align != 4096)
         return NULL;
@@ -82,7 +82,7 @@ static void *alloc_pages(uint64_t pages, uint64_t align) {
 static inline __attribute__((unused)) void wrmsr(uint32_t msr, uint64_t v) {
     __asm__ volatile("wrmsr" :: "c"(msr), "a"((uint32_t)v), "d"((uint32_t)(v >> 32)));
 }
-#ifndef BARE86_BUILD
+#ifndef FENIX86_BUILD
 static inline void write_cr0(uint64_t v) { __asm__ volatile("mov %0, %%cr0" :: "r"(v)); }
 static inline void write_cr4(uint64_t v) { __asm__ volatile("mov %0, %%cr4" :: "r"(v)); }
 #endif
@@ -97,7 +97,7 @@ void vm_write(uint64_t field, uint64_t value) {
     }
 }
 
-#ifndef BARE86_BUILD
+#ifndef FENIX86_BUILD
 static uint32_t adjust_ctls(uint32_t want, uint32_t msr) {
     uint64_t v = rdmsr(msr);
     want |= (uint32_t)v;            // allowed-0: bits that must be 1
@@ -124,7 +124,7 @@ static bool host_gdt_prepare(void) {
     dtr_t gdtr;
     __asm__ volatile("sgdt %0" : "=m"(gdtr));
     uint32_t n = (gdtr.limit + 1) / 8;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     if (!gdtr.base || n == 0 || n > 60 || ((gdtr.limit + 1) & 7))
         return false;
 #else
@@ -149,7 +149,7 @@ static void host_gdt_load(void) {
 }
 
 const char *vmx_host_init(void) {
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     const char *error = bare_vmx_open(&native_controls);
     if (!error)
         native_host_ready = true;
@@ -226,7 +226,7 @@ static bool ept_build(vm_t *vm) {
         uint64_t gpa = p * 4096;
         if (gpa >= 0xA0000 && gpa < 0xC0000) continue;  // VGA window: trapped
         ept_pt_low[p] = ((uint64_t)vm->ram + gpa) | EPT_RWX | EPT_WB;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
         if (gpa >= 0xf0000 && gpa < 0x100000)
             ept_pt_low[p] &= ~(uint64_t)EPT_W;
 #endif
@@ -244,7 +244,7 @@ static bool ept_build(vm_t *vm) {
             gpa += 4096;
         }
     }
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     /* The PC ROM at F0000 is also visible at the x86 reset vector.
      * Keep the high alias read-only, with all neighboring MMIO unmapped. */
     for (uint64_t offset = 0; offset < 0x10000; offset += 4096) {
@@ -281,7 +281,7 @@ static uint64_t *ept_pte(uint64_t gpa) {
     return &pt[(gpa >> 12) & 511];
 }
 
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 /* Only guest RAM participates in the A20 alias. Do not alter the high
  * reset-ROM alias or allocate mappings beyond installed RAM. */
 static bool ept_set_a20(vm_t *vm, bool enabled)
@@ -393,7 +393,7 @@ static void vmcs_host_state(void) {
 }
 
 static void vmcs_controls(void) {
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     const uint32_t pin = native_controls.pin;
     const uint32_t proc = native_controls.primary;
     const uint32_t proc2 = native_controls.secondary;
@@ -438,7 +438,7 @@ static void vmcs_controls(void) {
 
 void vm_reset_real(vm_t *vm, uint16_t cs, uint16_t ip) {
     memset(&vm->regs, 0, sizeof(vm->regs));
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     vm->blocked = false;
     vm->halted = false;
     vm->cr2 = 0;
@@ -491,12 +491,12 @@ void vm_reset_real(vm_t *vm, uint16_t cs, uint16_t ip) {
 }
 
 const char *vm_create(vm_t *vm, void *ram, uint64_t ram_size) {
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     if (!native_host_ready || native_guest)
         return "VMX host is not ready to create a guest";
 #endif
     memset(vm, 0, sizeof(*vm));
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     if (!ram || ((uintptr_t)ram & 4095) || ram_size < 0x100000 || (ram_size & 4095) ||
         ram_size > 0xffff0000ULL ||
 #if UINTPTR_MAX > UINT32_MAX
@@ -515,7 +515,7 @@ const char *vm_create(vm_t *vm, void *ram, uint64_t ram_size) {
     if (!vm->ram) return "cannot allocate guest RAM";
     if ((uint64_t)vm->ram & 0x1fffff) return "guest RAM not 2 MB aligned";
 #endif
-#ifndef BARE86_BUILD
+#ifndef FENIX86_BUILD
     __asm__ volatile("fninit");
     __asm__ volatile("fxsave64 %0" : "=m"(guest_fx));
 #endif
@@ -524,7 +524,7 @@ const char *vm_create(vm_t *vm, void *ram, uint64_t ram_size) {
     io_bitmap_b = alloc_pages(1, 4096);
     msr_bitmap = alloc_pages(1, 4096);
     if (!io_bitmap_a || !io_bitmap_b || !msr_bitmap) {
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
         return native_vm_create_failed(vm, "cannot allocate VMX bitmaps");
 #else
         return "out of memory";
@@ -534,7 +534,7 @@ const char *vm_create(vm_t *vm, void *ram, uint64_t ram_size) {
     memset(io_bitmap_b, 0xff, 4096);
     memset(msr_bitmap, 0xff, 4096);     // every MSR traps
 
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     if (!ept_build(vm))
         return native_vm_create_failed(vm, "cannot allocate EPT");
     if (!ept_flush())
@@ -548,7 +548,7 @@ const char *vm_create(vm_t *vm, void *ram, uint64_t ram_size) {
     vmcs_host_state();
     vmcs_controls();
     vm_reset_real(vm, 0xf000, 0xfff0);
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     if (vmwrite_errors)
         return native_vm_create_failed(vm, "cannot initialize VMCS");
     host_gdt_load();
@@ -573,20 +573,20 @@ bool vm_run(vm_t *vm) {
     __asm__ volatile("cli");
     __asm__ volatile(WYSE_FXSAVE "%0" : "=m"(host_fx));
     __asm__ volatile(WYSE_FXRSTOR "%0" :: "m"(guest_fx));
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     uintptr_t host_cr2, guest_cr2 = vm->cr2;
     __asm__ volatile("mov %%cr2, %0" : "=r"(host_cr2));
     __asm__ volatile("mov %0, %%cr2" :: "r"(guest_cr2) : "memory");
 #endif
     int failed = vmx_run(&vm->regs, vm->launched);
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     __asm__ volatile("mov %%cr2, %0" : "=r"(guest_cr2));
     __asm__ volatile("mov %0, %%cr2" :: "r"(host_cr2) : "memory");
     vm->cr2 = (uint32_t)guest_cr2;
 #endif
     __asm__ volatile(WYSE_FXSAVE "%0" : "=m"(guest_fx));
     __asm__ volatile(WYSE_FXRSTOR "%0" :: "m"(host_fx));
-#ifndef BARE86_BUILD
+#ifndef FENIX86_BUILD
     __asm__ volatile("sti");
 #endif
     if (failed) {
@@ -613,7 +613,7 @@ void vm_skip_instr(vm_t *vm) {
     if (intr & 3) vm_write(VMCS_GUEST_INTERRUPTIBILITY, intr & ~3ULL);
 }
 
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 #include "video_windows.h"
 
 static bool vmx_vga_window(vm_t *vm, VGAState *v)

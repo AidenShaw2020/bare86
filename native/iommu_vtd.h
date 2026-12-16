@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_IOMMU_VTD_H
-#define BARE86_IOMMU_VTD_H
+#ifndef FENIX86_IOMMU_VTD_H
+#define FENIX86_IOMMU_VTD_H
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -9,7 +9,7 @@
 
 typedef enum {
     BARE_VTD_MODE_NONE = 0,         /* No dedicated unclaimed VT-d DRHD (or shared DRHD with TES=0 left untouched) */
-    BARE_VTD_MODE_OWNED,            /* Bare86 owns a dedicated single-endpoint GPU DRHD (INCLUDE_PCI_ALL=0, TES 0->1) */
+    BARE_VTD_MODE_OWNED,            /* Fenix86 owns a dedicated single-endpoint GPU DRHD (INCLUDE_PCI_ALL=0, TES 0->1) */
     BARE_VTD_MODE_BLOCKED,          /* Active foreign VT-d (TES=1, even with RMRR), timeout, unsupported SAGAW, or AMD-Vi IVRS */
 } BareIommuVtdMode;
 
@@ -34,4 +34,4 @@ void bare_iommu_vtd_detach(void);
 
 BareIommuVtdMode bare_iommu_vtd_mode(void);
 
-#endif /* BARE86_IOMMU_VTD_H */
+#endif /* FENIX86_IOMMU_VTD_H */

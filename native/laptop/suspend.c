@@ -69,7 +69,7 @@ static bool firmware_method(const char *method, unsigned sleep_state)
     const uacpi_status status = uacpi_execute(NULL, method, &args);
     uacpi_object_unref(state);
     if (status != UACPI_STATUS_OK && status != UACPI_STATUS_NOT_FOUND) {
-        bare_serial("Bare86: ACPI method error ");
+        bare_serial("Fenix86: ACPI method error ");
         bare_serial(method);
         bare_serial("\n");
         return false;
@@ -141,7 +141,7 @@ const char *bare_host_power_off(const BareBoot *boot)
     uint16_t control = in16(port);
     if (control != UINT16_MAX && (control & 1) && !(control & SLEEP_ENABLE)) {
         uint16_t off = (control & ~(SLEEP_TYPE | (1u << 2))) | (uint16_t)(type << 10);
-        bare_serial("Bare86: entering host S5\n");
+        bare_serial("Fenix86: entering host S5\n");
         out16(port, off);
         __asm__ volatile ("wbinvd" ::: "memory");
         out16(port, off | SLEEP_ENABLE);
@@ -255,7 +255,7 @@ static S3DisplayState save_display(const BareFramebuffer *framebuffer)
         if (id == S3_VGA_VIRTIO) {
             vga_attribute_address_phase();
             found.attribute_address = in8(0x3c0) & 0x3f;
-            bare_serial("Bare86: S3 primary VirtIO VGA VBE qualified\n");
+            bare_serial("Fenix86: S3 primary VirtIO VGA VBE qualified\n");
         }
         saved = found;
         break;
@@ -273,7 +273,7 @@ static bool display_mode_matches(const S3DisplayState *saved, bool report)
         if (!((observed ^ expected) & mask))
             continue;
         if (report) {
-            bare_serial("Bare86: S3 vga mode mismatch reg ");
+            bare_serial("Fenix86: S3 vga mode mismatch reg ");
             bare_serial_hex(index);
             bare_serial(" expected ");
             bare_serial_hex(expected);
@@ -303,16 +303,16 @@ static bool restore_display(const S3DisplayState *saved)
         if (bare_pci_read(saved->device, 0x10) != saved->vram_bar ||
             ((uint16_t)bare_pci_read(saved->device, 4) & 7) != (expected & 7))
             return false;
-        bare_serial("Bare86: S3 vga pci restored\n");
+        bare_serial("Fenix86: S3 vga pci restored\n");
     }
     /* A full virtual VGA reset can leave the Bochs interface in ID0. */
     if (vbe_read(saved, 0) == 0xb0c0) {
         vbe_write(saved, 0, 0xb0c5);
         if (vbe_read(saved, 0) == 0xb0c5)
-            bare_serial("Bare86: S3 Bochs VBE revision restored\n");
+            bare_serial("Fenix86: S3 Bochs VBE revision restored\n");
     }
     if (vbe_read(saved, 0) != 0xb0c5) {
-        bare_serial("Bare86: S3 vga not found\n");
+        bare_serial("Fenix86: S3 vga not found\n");
         return false;
     }
     if (!display_mode_matches(saved, false)) {
@@ -327,9 +327,9 @@ static bool restore_display(const S3DisplayState *saved)
         vbe_write(saved, 9, saved->mode[9]);
         if (!display_mode_matches(saved, true))
             return false;
-        bare_serial("Bare86: S3 vga mode restored\n");
+        bare_serial("Fenix86: S3 vga mode restored\n");
     } else {
-        bare_serial("Bare86: S3 vga mode retained\n");
+        bare_serial("Fenix86: S3 vga mode retained\n");
     }
     if (saved->id == S3_VGA_VIRTIO) {
         /* The VBE mode registers do not restore the VGA display-enable bit. */
@@ -338,7 +338,7 @@ static bool restore_display(const S3DisplayState *saved)
         vga_attribute_address_phase();
         if ((in8(0x3c0) & 0x3f) != saved->attribute_address)
             return false;
-        bare_serial("Bare86: S3 primary VGA attribute address restored\n");
+        bare_serial("Fenix86: S3 primary VGA attribute address restored\n");
     }
     return true;
 }
@@ -477,7 +477,7 @@ bool bare_s3_suspend(const BareBoot *boot, const BareFramebuffer *framebuffer)
     out16(plan.status, WAKE_STATUS);
     const uint16_t control = in16(plan.control) & ~(SLEEP_TYPE | SLEEP_ENABLE | (1u << 2));
     const uint16_t sleep_control = control | (plan.type << 10);
-    bare_serial("Bare86: entering host S3\n");
+    bare_serial("Fenix86: entering host S3\n");
     out16(plan.control, sleep_control);
     const int resumed = bare_s3_switch(&saved_stack, plan.control, sleep_control | SLEEP_ENABLE);
 
@@ -500,7 +500,7 @@ bool bare_s3_suspend(const BareBoot *boot, const BareFramebuffer *framebuffer)
     }
 
     if ((plan.display.id && !restore_display(&plan.display)) || !(in16(plan.status) & WAKE_STATUS)) {
-        bare_serial("Bare86: host S3 platform restore incomplete\n");
+        bare_serial("Fenix86: host S3 platform restore incomplete\n");
         bare_halt();
     }
     out16(plan.status, WAKE_STATUS);
@@ -509,7 +509,7 @@ bool bare_s3_suspend(const BareBoot *boot, const BareFramebuffer *framebuffer)
         (plan.i945_vga && !bare_display_i945_vga_s3_resume(boot)) ||
         (plan.ddi && !bare_display_ddi_s3_resume(boot)) ||
         !restore_devices()) {
-        bare_serial("Bare86: host S3 device restore incomplete\n");
+        bare_serial("Fenix86: host S3 device restore incomplete\n");
         bare_halt();
     }
     if (!bare_s3_pata_disks_resume() || !bare_virgl_s3_resume(plan.display.id == S3_VGA_VIRTIO))
@@ -519,10 +519,10 @@ bool bare_s3_suspend(const BareBoot *boot, const BareFramebuffer *framebuffer)
     bare_s3_pata_optical_resume();
     bare_fdc_s3_resume();
     if (!bare_s3_restart_workers(boot)) {
-        bare_serial("Bare86: host S3 worker restore incomplete\n");
+        bare_serial("Fenix86: host S3 worker restore incomplete\n");
         bare_halt();
     }
-    bare_serial("Bare86: resumed from host S3\n");
+    bare_serial("Fenix86: resumed from host S3\n");
     return true;
 
 cancelled:
@@ -534,6 +534,6 @@ cancelled:
         bare_s3_pata_optical_resume();
     bare_fdc_s3_cancel();
     bare_s3_unpark_workers();
-    bare_serial("Bare86: host S3 cancelled\n");
+    bare_serial("Fenix86: host S3 cancelled\n");
     return false;
 }

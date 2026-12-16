@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_USB_NET_H
-#define BARE86_USB_NET_H
+#ifndef FENIX86_USB_NET_H
+#define FENIX86_USB_NET_H
 #include <stdint.h>
 
 enum { BARE_USB_NET_RX_FRAMES = 256 };

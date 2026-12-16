@@ -459,7 +459,7 @@ static Result bot_transfer(const BotTarget *target, const uint8_t *command, unsi
         return result;
     /* Only reads may request one replay with a fresh tag. */
     if (transport->recover()) {
-        bare_serial("Bare86: USB mass storage transport reset completed\n");
+        bare_serial("Fenix86: USB mass storage transport reset completed\n");
         if (!retry || !in)
             return BOT_ERROR;
         result = storage_attempt(target, command, command_bytes, data, bytes, in, false);
@@ -467,7 +467,7 @@ static Result bot_transfer(const BotTarget *target, const uint8_t *command, unsi
             return result;
     }
     transport->failed = true;
-    bare_serial("Bare86: USB mass storage transport failed\n");
+    bare_serial("Fenix86: USB mass storage transport failed\n");
     return BOT_ERROR;
 }
 
@@ -496,11 +496,11 @@ static bool fetch_blocks(uint32_t index, unsigned blocks, void *output)
     cache_store(index, blocks, output);
     if (blocks * disk.block_bytes > BARE_STORAGE_PAGE_BYTES && !reported_wide) {
         reported_wide = true;
-        bare_serial("Bare86: USB mass storage read exceeded 4 KiB\n");
+        bare_serial("Fenix86: USB mass storage read exceeded 4 KiB\n");
     }
     if (blocks > 1 && !reported_batch) {
         reported_batch = true;
-        bare_serial("Bare86: USB mass storage multi-block read completed\n");
+        bare_serial("Fenix86: USB mass storage multi-block read completed\n");
     }
     return true;
 }
@@ -553,8 +553,8 @@ static uint64_t probe_lun(BotTarget *target, BotMedia media, bool restoring)
         if (result != BOT_SUCCESS && result != BOT_SHORT)
             return 0;
         if (restoring && media != BOT_DISK && removable_medium_changed(response)) {
-            bare_serial(optical ? "Bare86: S3 usb optical medium change reported\n" :
-                                  "Bare86: S3 usb floppy medium change reported\n");
+            bare_serial(optical ? "Fenix86: S3 usb optical medium change reported\n" :
+                                  "Fenix86: S3 usb floppy medium change reported\n");
             return 0;
         }
     }
@@ -721,9 +721,9 @@ uint64_t bare_usb_storage_open(bool high_mmio, bool separate_floppy)
     read_ahead_disabled = false;
     read_page = (BareStoragePage){.size = disk.size, .data = block,
                                   .block_bytes = disk.block_bytes, .buffer_bytes = buffer_bytes, .fetch = fetch_blocks};
-    bare_serial("Bare86: USB mass storage companion attached\n");
+    bare_serial("Fenix86: USB mass storage companion attached\n");
     if (disk.lun)
-        bare_serial("Bare86: USB mass storage selected a nonzero LUN\n");
+        bare_serial("Fenix86: USB mass storage selected a nonzero LUN\n");
     return disk.size;
 }
 
@@ -733,7 +733,7 @@ uint64_t bare_usb_optical_open(bool high_mmio)
         return 0;
     optical_medium_state = OPTICAL_CURRENT;
     if (optical_disc.lun)
-        bare_serial("Bare86: USB optical selected a nonzero LUN\n");
+        bare_serial("Fenix86: USB optical selected a nonzero LUN\n");
     return optical_disc.size;
 }
 
@@ -829,7 +829,7 @@ unsigned bare_usb_floppy_open(bool high_mmio, uint8_t **image)
     }
     floppy_disk = candidate;
     *image = snapshot;
-    bare_serial("Bare86: USB floppy disc available\n");
+    bare_serial("Fenix86: USB floppy disc available\n");
     return (unsigned)(floppy_disk.size / 512);
 }
 
@@ -852,11 +852,11 @@ static void optical_hold(OpticalMediumState state)
 {
     optical_medium_state = state;
     if (state == OPTICAL_MEDIUM_CHANGED)
-        bare_serial("Bare86: USB optical medium change reported\n");
+        bare_serial("Fenix86: USB optical medium change reported\n");
     else if (state == OPTICAL_MEDIUM_ABSENT)
-        bare_serial("Bare86: USB optical medium not present\n");
+        bare_serial("Fenix86: USB optical medium not present\n");
     else
-        bare_serial("Bare86: USB optical medium cannot be verified\n");
+        bare_serial("Fenix86: USB optical medium cannot be verified\n");
 }
 
 static Result mounted_optical_attempt(const BotTarget *target, const uint8_t *command, unsigned length,
@@ -991,7 +991,7 @@ bool bare_usb_storage_write(uint32_t lba, const uint8_t *input)
     if (read_blocks(&disk, footer_block, 1, write_block, false) != BOT_SUCCESS ||
         !bare_storage_persistent_identity(write_block, block_bytes, data_bytes)) {
         disk_media_invalid = true;
-        bare_serial("Bare86: USB persistent media identity unavailable\n");
+        bare_serial("Fenix86: USB persistent media identity unavailable\n");
         return false;
     }
     if (sectors_per_block > 1 && read_blocks(&disk, index, 1, write_block, true) != BOT_SUCCESS)
@@ -1218,11 +1218,11 @@ static void s3_restore_optical(void)
     if (s3_optical.prepared && s3_reopen_usb_target(&s3_optical.binding, &optical_disc, BOT_OPTICAL, &candidate) &&
         s3_check_optical_samples(&candidate, true)) {
         optical_disc = candidate;
-        bare_serial("Bare86: S3 usb optical rebound\n");
+        bare_serial("Fenix86: S3 usb optical rebound\n");
     } else {
         /* Fail subsequent reads from the old mount until the user remounts. */
         optical_disc = (BotTarget){0};
-        bare_serial("Bare86: S3 usb optical unavailable\n");
+        bare_serial("Fenix86: S3 usb optical unavailable\n");
     }
 }
 
@@ -1242,11 +1242,11 @@ static void s3_restore_floppy(void)
     if (s3_floppy.prepared && s3_reopen_usb_target(&s3_floppy.binding, &floppy_disk, BOT_FLOPPY, &candidate) &&
         read_floppy_image(&candidate, NULL, digest) && !memcmp(digest, floppy_original_digest, sizeof(digest))) {
         floppy_disk = candidate;
-        bare_serial("Bare86: S3 usb floppy rebound\n");
+        bare_serial("Fenix86: S3 usb floppy rebound\n");
     } else {
         /* Keep the old image inaccessible until an explicit eject and remount. */
         bare_usb_floppy_close();
-        bare_serial("Bare86: S3 usb floppy unavailable\n");
+        bare_serial("Fenix86: S3 usb floppy unavailable\n");
     }
 }
 
@@ -1323,7 +1323,7 @@ static bool s3_restore_disk(void)
     cache_invalidate();
     next_read_lba = UINT64_MAX;
     consecutive_reads = 0;
-    bare_serial("Bare86: S3 usb disk rebound\n");
+    bare_serial("Fenix86: S3 usb disk rebound\n");
     return true;
 }
 
@@ -1351,6 +1351,6 @@ bool bare_s3_usb_resume(void)
     disk_media_invalid = true;
     read_page.blocks = 0;
     bare_s3_usb_abort();
-    bare_serial("Bare86: S3 usb resume rejected\n");
+    bare_serial("Fenix86: S3 usb resume rejected\n");
     return false;
 }

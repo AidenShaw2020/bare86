@@ -1217,7 +1217,7 @@ static const char *probe_svm(const CPU_CB *bus, void *ram, size_t ram_bytes)
 
 void bare_svm_probe(const CPU_CB *bus, void *ram, size_t ram_bytes)
 {
-    bare_serial("Bare86: AMD-V probe: ");
+    bare_serial("Fenix86: AMD-V probe: ");
     bare_serial(probe_svm(bus, ram, ram_bytes));
     bare_serial("\n");
 }
@@ -1311,7 +1311,7 @@ static void svm_sync_vga(PC *pc)
     vga_npt_size = size;
     __atomic_store_n(&pc->vga->direct_vram, true, __ATOMIC_RELEASE);
     vmcb_write32(VMCB_TLB, 1);
-    bare_serial("Bare86: AMD-V linear VGA mapped\n");
+    bare_serial("Fenix86: AMD-V linear VGA mapped\n");
 }
 
 static void svm_map_live_ram(PC *pc)
@@ -1420,7 +1420,7 @@ bool bare_svm_start(PC *pc)
         error = svm_deadline_open(&live_svm.deadline);
     if (error) {
         free(storage);
-        bare_serial("Bare86: AMD-V guest unavailable: ");
+        bare_serial("Fenix86: AMD-V guest unavailable: ");
         bare_serial(error);
         bare_serial("\n");
         return false;
@@ -1431,7 +1431,7 @@ bool bare_svm_start(PC *pc)
     bare_svm_reset(pc);
     wrmsr(MSR_EFER, host_efer | EFER_SVME);
     wrmsr(MSR_VM_HSAVE_PA, (uintptr_t)host_save);
-    bare_serial("Bare86: AMD-V guest backend active\n");
+    bare_serial("Fenix86: AMD-V guest backend active\n");
     return true;
 }
 
@@ -1585,7 +1585,7 @@ static bool svm_vga_copy(PC *pc)
     vmcb[VMCB_RIP / 8] = result ? rip - 4 : rip + sizeof(copy_loop) - 4;
     vmcb[VMCB_INT_STATE / 8] &= ~(uint64_t)SVM_INT_SHADOW;
     if (!live_svm.vga_copy_bytes)
-        bare_serial("Bare86: AMD-V VGA copy loop batched\n");
+        bare_serial("Fenix86: AMD-V VGA copy loop batched\n");
     live_svm.vga_copy_bytes += count;
     return true;
 }
@@ -1611,7 +1611,7 @@ static bool svm_vga_byte_store(PC *pc)
     svm_advance(2);
     if (!live_svm.vga_fast_reported) {
         live_svm.vga_fast_reported = true;
-        bare_serial("Bare86: AMD-V VGA byte store dispatched\n");
+        bare_serial("Fenix86: AMD-V VGA byte store dispatched\n");
     }
     return true;
 }
@@ -1676,11 +1676,11 @@ static bool svm_emulate_device(PC *pc, SvmDeviceRun run)
         return false;
     if (run == SVM_VGA_BURST) {
         if (!live_svm.vga_burst_insns)
-            bare_serial("Bare86: AMD-V VGA instruction burst executed\n");
+            bare_serial("Fenix86: AMD-V VGA instruction burst executed\n");
         live_svm.vga_burst_insns += instructions;
     } else if (run == SVM_IDE_BURST) {
         if (!live_svm.ide_burst_insns)
-            bare_serial("Bare86: AMD-V IDE instruction burst executed\n");
+            bare_serial("Fenix86: AMD-V IDE instruction burst executed\n");
         live_svm.ide_burst_insns += instructions;
     }
     cpui386_export_state(cpu, &state);
@@ -1740,7 +1740,7 @@ static bool svm_guest_msr(void)
 static void svm_stop_live(void)
 {
     live_svm.stopped = true;
-    bare_serial("Bare86: AMD-V guest stopped, exit ");
+    bare_serial("Fenix86: AMD-V guest stopped, exit ");
     bare_serial_hex(vmcb[VMCB_EXIT / 8]);
     bare_serial(" address ");
     bare_serial_hex(svm_guest_address());
@@ -1776,7 +1776,7 @@ static void svm_report_live(void)
     if (now < live_svm.next_report)
         return;
     live_svm.next_report = now + 3000000;
-    bare_serial("Bare86: SVM progress ip=");
+    bare_serial("Fenix86: SVM progress ip=");
     bare_serial_hex(svm_guest_address());
     bare_serial(" exit=");
     bare_serial_hex(vmcb[VMCB_EXIT / 8]);
@@ -1839,17 +1839,17 @@ static bool svm_inject_live_pic(PC *pc)
     if ((real_mode || paged_32bit) && !(vmcb[VMCB_EFER / 8] & (1u << 10)) &&
         !(vmcb[VMCB_DR7 / 8] & 0xff)) {
         if (!svm_emulate_device(pc, SVM_PIC_DELIVERY)) {
-            bare_serial("Bare86: AMD-V guest stopped during PIC delivery\n");
+            bare_serial("Fenix86: AMD-V guest stopped during PIC delivery\n");
             live_svm.stopped = true;
             return false;
         }
         vmcb[VMCB_EVENT_INJ / 8] = 0;
         if (real_mode && !live_svm.pic)
-            bare_serial("Bare86: AMD-V real-mode PIC frame delivered\n");
+            bare_serial("Fenix86: AMD-V real-mode PIC frame delivered\n");
         static bool reported_protected;
         if (paged_32bit && !reported_protected) {
             reported_protected = true;
-            bare_serial("Bare86: AMD-V protected-mode PIC frame delivered\n");
+            bare_serial("Fenix86: AMD-V protected-mode PIC frame delivered\n");
         }
     }
     return true;
@@ -1895,7 +1895,7 @@ bool bare_svm_step(PC *pc)
         vmcb[VMCB_EXIT_INT_INFO / 8] = 0;
         uint64_t reason = vmcb[VMCB_EXIT / 8];
         if (++live_svm.exits == 1) {
-            bare_serial("Bare86: AMD-V entered guest firmware, first exit ");
+            bare_serial("Fenix86: AMD-V entered guest firmware, first exit ");
             bare_serial_hex(reason);
             bare_serial(" at ");
             bare_serial_hex(svm_guest_address());

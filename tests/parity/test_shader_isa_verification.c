@@ -3,7 +3,7 @@
  * Independent Shader ISA Verification, Disassembly, Execution & Negative Mutation Test
  *
  * 1. Verifies Intel Gen 8-11 EU shaders bit-for-bit against IGT GPU Tools' blit.g7a
- *    and executes ALL 4 shader kinds on Bare86's real 128-bit EU interpreter
+ *    and executes ALL 4 shader kinds on Fenix86's real 128-bit EU interpreter
  *    (tools/tests/gen8_sim.c -> gen8_sim_run()) checking exact numerical RGBA & alpha discard.
  * 2. Independently decodes, disassembles, and executes AMD GCN 1..5 (GFX6/7 & GFX8/9)
  *    shaders on a simulated wavefront checking exact numerical RGBA & EXEC alpha discard.
@@ -140,7 +140,7 @@ static void setup_gen8_thread(Gen8Thread *t)
 
 /* Independent Gen7 (IVB/HSW PRM Vol 4 Part 3) -> Gen8 field lifter so every emitted
  * Gen7/7.5 128-bit EU instruction is decoded from Gen7 bit positions (DW1[46:32], DW0[9])
- * and executed on Bare86's real EU interpreter (tools/tests/gen8_sim.c). */
+ * and executed on Fenix86's real EU interpreter (tools/tests/gen8_sim.c). */
 static uint32_t g7_get(const uint32_t dw[4], unsigned hi, unsigned lo)
 {
     uint32_t v = 0u;
@@ -272,7 +272,7 @@ static bool test_intel_gen8_11_execution(void)
                 }
             }
 
-            /* Execute on Bare86's independent Gen8 EU simulator (tools/tests/gen8_sim.c) */
+            /* Execute on Fenix86's independent Gen8 EU simulator (tools/tests/gen8_sim.c) */
             Gen8Thread thr;
             Gen8ExecCapture cap;
             memset(&cap, 0, sizeof(cap));

@@ -388,16 +388,16 @@ void bare_fdc_s3_resume(void)
         if (bare_fdc_ready()) {
             uint8_t digest[32];
             if (reset() && fdc_media_digest(digest) && !memcmp(digest, s3_fdc.digest, sizeof(digest))) {
-                bare_serial("Bare86: S3 host FDC diskette restored\n");
+                bare_serial("Fenix86: S3 host FDC diskette restored\n");
                 return;
             }
         } else {
-            bare_serial("Bare86: S3 host FDC change latch set\n");
+            bare_serial("Fenix86: S3 host FDC change latch set\n");
         }
     }
     media_lost = true;
     out8(DOR, 0);
     motor_until = 0;
     track = UINT32_MAX;
-    bare_serial("Bare86: S3 host FDC diskette unavailable\n");
+    bare_serial("Fenix86: S3 host FDC diskette unavailable\n");
 }

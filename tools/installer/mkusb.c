@@ -275,7 +275,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "formatting failed\n");
         return 1;
     }
-    f_setlabel(esp_first ? "0:BARE86" : (dos ? "0:GAMES" : "0:WYSEDOS"));
+    f_setlabel(esp_first ? "0:FENIX86" : (dos ? "0:GAMES" : "0:WYSEDOS"));
     // FatFs wrote the volume as if it started at sector 0; FAT readers want
     // the partition's offset in the boot sector's hidden sectors field
     unsigned char vbr[512];

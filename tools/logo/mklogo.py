@@ -1,4 +1,4 @@
-"""Turn the wyseDOS logo into 386/logo.bin for the monitor's splash screen.
+"""Turn the Fenix86 logo into 386/logo.bin for the monitor's splash screen.
 
   mklogo.py [png] [out]
 
@@ -9,10 +9,10 @@ import struct
 import sys
 from PIL import Image
 
-src = sys.argv[1] if len(sys.argv) > 1 else "wysedos-logo.png"
+src = sys.argv[1] if len(sys.argv) > 1 else "../../native/assets/fenix86-splash.png"
 out = sys.argv[2] if len(sys.argv) > 2 else "../../disks/386/logo.bin"
 im = Image.open(src).convert("RGB")
-w = 1280
+w = min(1280, int(720 * im.width / im.height))
 h = round(im.height * w / im.width)
 im = im.resize((w, h), Image.LANCZOS)
 bg = im.getpixel((4, 4))

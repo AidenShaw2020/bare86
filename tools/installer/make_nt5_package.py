@@ -1,4 +1,4 @@
-"""Build the NT5 package ISO accepted by the Bare86 driver CD builder."""
+"""Build the NT5 package ISO accepted by the Fenix86 driver CD builder."""
 import argparse
 import hashlib
 import io
@@ -76,7 +76,7 @@ def main():
     }, indent=2).encode("ascii")
     iso = pycdlib.PyCdlib()
     try:
-        iso.new(interchange_level=3, joliet=3, vol_ident="BARE86_NT5")
+        iso.new(interchange_level=3, joliet=3, vol_ident="FENIX86_NT5")
         for name, data in files.items():
             iso.add_fp(io.BytesIO(data), len(data), iso_path=f"/{name};1", joliet_path=f"/{name}")
         iso.write(str(args.output))

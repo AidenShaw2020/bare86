@@ -1521,7 +1521,10 @@ static void execute_intel_ring(bool is_rcs, uint32_t ring_gva, uint32_t head_b, 
                 const uint32_t d1 = (prof.arch <= BARE_GPU_INTEL_GEN5) ? 4u : 0u;
                 const uint32_t d2 = (prof.arch <= BARE_GPU_INTEL_GEN5) ? 8u : 0u;
                 const uint32_t d3 = (prof.arch <= BARE_GPU_INTEL_GEN5) ? 12u : 0u;
-                if (dwords != 9u || pkt[2] != 0x22220000u || pkt[4] != (0x11110000u | d1) ||
+                const uint32_t valid = d1 ? 0x04000000u : 0x02000000u;
+                if (dwords != 9u || pkt[1] != valid || pkt[3] != valid ||
+                    pkt[5] != (valid | 16u) || pkt[7] != (valid | 0x00850020u) ||
+                    pkt[2] != 0x22220000u || pkt[4] != (0x11110000u | d1) ||
                     pkt[6] != (0x11110000u | d2) || pkt[8] != (0x11230000u | d3)) {
                     g_mock.spec_rejects++; return;
                 }
@@ -5739,6 +5742,11 @@ static int run_all_tests(void) {
     };
     for (unsigned k = 0; k < 3u; ++k) {
         reset_mock(0x0300u, dma_cases[k].v, dma_cases[k].d);
+        /* Firmware scanout must survive guest VRAM setup and a live fill. */
+        if (dma_cases[k].v == 0x8086u) {
+            g_intel_ggtt64[0] = 0x12000001u;
+            g_intel_ggtt64[512] = 0x12200001u;
+        }
         g_mock.dma_bias = 0x10000000ull; /* Physical DMA != CPU VA (+256 MiB!) */
         WgpuBackend be_dma;
         if (!wgpu_platform_backend(1u, g_lfb, sizeof(g_lfb), &be_dma)) return 310 + (int)k;
@@ -5750,7 +5758,8 @@ static int run_all_tests(void) {
         if (*(uint32_t *)(g_lfb + 0x200000u) != 0x00BEEF99u || g_mock.exec_2d_count < 1u) return 320 + (int)k;
         if (dma_cases[k].v == 0x8086u) {
             const uint64_t expected_phys = (uint64_t)(uintptr_t)(g_lfb + 0x200000u) + 0x10000000ull;
-            if ((g_intel_ggtt64[0x200000u / 4096u] & ~0xFFFull) != expected_phys) return 325;
+            if (g_intel_ggtt64[0] != 0x12000001u || g_intel_ggtt64[512] != 0x12200001u) return 326;
+            if ((g_intel_ggtt64[8192u + 0x200000u / 4096u] & ~0xFFFull) != expected_phys) return 325;
         }
     }
 
@@ -5791,7 +5800,7 @@ static int run_all_tests(void) {
 
     reset_mock(0x0300u, 0x8086u, 0x56a0u);
     bare_gpu_driver_probe(g_lfb, sizeof(g_lfb));
-    g_intel_ggtt64[1] = ((uint64_t)(uintptr_t)g_scratch_page & ~0xFFFull) | 1ull;
+    g_intel_ggtt64[8192u + 1u] = ((uint64_t)(uintptr_t)g_scratch_page & ~0xFFFull) | 1ull;
     if (!bare_gpu_driver_fill(g_lfb + 4096u, 64u, 4u, 4u, 4u, 0x778899AAu)) return 342;
     if (*(uint32_t *)g_scratch_page != 0x778899AAu || *(uint32_t *)(g_lfb + 4096u) != 0u) return 343;
 
@@ -7918,7 +7927,7 @@ static int run_all_tests(void) {
     }
 
     /* Test 34 (P89): Native 35-arch texture batching (bare_gpu_driver_texture_prefix) across Intel Gen 9,
-     * AMD RDNA 3, and NVIDIA Ada — 4-triangle Z16 depth-ordered batch, partial heterogeneous batch boundary,
+     * AMD RDNA 3, and NVIDIA Ada â€” 4-triangle Z16 depth-ordered batch, partial heterogeneous batch boundary,
      * negative OOB fail-closed, and AMD sub-256B handoff to staging! */
     {
         static const struct { uint16_t vid, did; } batch_gpus[3] = {
@@ -10160,6 +10169,13 @@ static int run_all_tests(void) {
         static BareBoot boot84; zero_mem(&boot84, sizeof(boot84));
         boot84.rsdp = 0x000E0000u;
         const BareGpuDmaOps *vops = NULL;
+        /* A guest-only domain cannot preserve a live firmware scanout. */
+        boot84.framebuffer.span.size = 8u << 20;
+        boot84.display_pci = 0x80001000u;
+        if (bare_iommu_vtd_attach(&boot84, boot84.display_pci, &vops) || vops ||
+            bare_iommu_vtd_mode() != BARE_VTD_MODE_BLOCKED) return 2089;
+        boot84.framebuffer.span.size = 0;
+        boot84.display_pci = 0;
         if (!bare_iommu_vtd_attach(&boot84, 0x80001000u, &vops) || !vops) {
             g_mock_dmar_tbl = NULL; bare_iommu_vtd_set_mmio_hooks(NULL); return 2090;
         }
@@ -10458,7 +10474,7 @@ static int run_all_tests(void) {
     }
 
     /* 91. P224 Permanent Standalone Regression: AMD 16-bit RGB565 CP_DMA & DMA_DATA FILL + resident_fill
-     *     across ALL 12 AMD architectures (TeraScale 1..RDNA 4) — positive & negative bounds! */
+     *     across ALL 12 AMD architectures (TeraScale 1..RDNA 4) â€” positive & negative bounds! */
     {
         static const uint16_t amd12[12] = {
             0x9440u, 0x6898u, 0x6718u, /* TeraScale 1, 2, 3 (CP_DMA) */
@@ -11346,7 +11362,7 @@ static int run_all_tests(void) {
         bare_gpu_driver_teardown();
         if (g_live_allocs != 0) return 3878;
 
-        /* Test 98a-3: Negative — refused 2nd page translation, >40-bit addr, missing GPCCS/CSDATA, bit0-only, 0 ctx_size! */
+        /* Test 98a-3: Negative â€” refused 2nd page translation, >40-bit addr, missing GPCCS/CSDATA, bit0-only, 0 ctx_size! */
         reset_mock_base(0x0300u, 0x10DEu, 0x1180u, false);
         g_mock.nv_fecs_ready = false;
         g_mock.scatter_dma_active = true;
@@ -13719,6 +13735,77 @@ static int run_all_tests(void) {
     return 0;
 }
 
+static int check_gen9_list(void)
+{
+    static BareVelocityBridge b;
+    static uint32_t state[1025], expected[29][30], packet[512];
+    static WgpuTextureTriangleCommand items[30];
+    b.profile.vendor = BARE_GPU_VENDOR_INTEL;
+    b.profile.arch = BARE_GPU_INTEL_GEN9;
+    b.ready = b.shaders_ready = true;
+    b.state_cpu_ptr = state;
+    b.state_gpu_addr = 0x300000;
+    b.shader_gpu_addr = 0x400000;
+    b.fence_gpu_addr = 0x500000;
+    state[1024] = 0x87654321;
+    for (unsigned i = 0; i < 29; ++i) {
+        WgpuTriangleCommand *t = &items[i].triangle;
+        WgpuTriangleTexture *x = &items[i].texture;
+        t->color_pitch = 1280;
+        t->width = 640;
+        t->height = 480;
+        t->flags = WGPU_TRIANGLE_GOURAUD;
+        t->color = i * 0x050403u;
+        x->width = x->height = 64;
+        x->pitch = 128;
+        x->flags = WGPU_TEXTURE_MODULATE;
+        for (unsigned j = 0; j < 3; ++j) {
+            t->vertices[j].x = i*100 + (j == 1 ? 64 : 0);
+            t->vertices[j].y = i*110 + (j == 2 ? 80 : 0);
+            x->vertices[j].q = i + j + 1;
+            x->vertices[j].u = j * 256;
+        }
+        if (!bare_velocity_bridge_encode_wgpu_tri_addrs(&b,t,x,0x100000,0,0x200000,NULL,packet,512)) return 1;
+        for (unsigned j = 0; j < 30; ++j) expected[i][j] = state[128+j];
+    }
+#define LIST_DRAW(n) bare_velocity_bridge_encode_wgpu_tri_list(&b, items, n, \
+        0x100000, 0, 0x200000, NULL, packet, 512)
+    for (unsigned n = 2; n <= 29; ++n) {
+        unsigned before = b.next_fence;
+        size_t len = LIST_DRAW(n);
+        if (!len || b.next_fence != before + 1 || state[1024] != 0x87654321) return 2;
+        unsigned found = 0;
+        for (size_t j = 0; j + 4 < len; ++j) {
+            if (packet[j] == 0x78080003 && packet[j+4] == 120*n) ++found;
+            if (packet[j] == 0x7b000005 && packet[j+1] == 4 && packet[j+2] == 3*n) ++found;
+        }
+        if (found != 2) return 3;
+        for (unsigned i = 0; i < n; ++i)
+            for (unsigned j = 0; j < 30; ++j)
+                if (state[128+i*30+j] != expected[i][j]) return 4;
+    }
+    unsigned fence = b.next_fence;
+    if (LIST_DRAW(30)) return 5;
+    items[1].texture.offset = 4096;
+    if (LIST_DRAW(2)) return 6;
+    items[1].texture.offset = 0;
+    items[1].triangle.flags |= WGPU_TRIANGLE_BLEND_ADDITIVE;
+    if (LIST_DRAW(2)) return 7;
+    items[1].triangle.flags = items[0].triangle.flags;
+    items[1].texture.vertices[0].q = 0;
+    if (LIST_DRAW(2) || b.next_fence != fence) return 8;
+#undef LIST_DRAW
+    return 0;
+}
+
 void start(void) {
+    const int list_error = check_gen9_list();
+    if (list_error) ExitProcess(15000 + list_error);
     ExitProcess((unsigned)run_all_tests());
 }
+
+/* Host mocks have no mapped firmware scanout. */
+bool bare_display_ddi_ggtt_capture(const BareBoot *boot, const BareFramebuffer *fb)
+{ (void)boot; (void)fb; return false; }
+bool bare_display_ddi_ggtt_retained(const BareBoot *boot)
+{ (void)boot; return false; }

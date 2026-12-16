@@ -703,5 +703,6 @@ voodoo_tex_writel(uint32_t addr, uint32_t val, void *priv)
 #endif
         flush_texture_cache(voodoo, addr & other_texture_mask, tmu ^ 1);
     }
+    voodoo_port_texture_written(voodoo);
     *(uint32_t *) (&voodoo->tex_mem[tmu][addr & texture_mask]) = val;
 }

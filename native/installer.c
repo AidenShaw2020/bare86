@@ -61,7 +61,7 @@ static void fill(unsigned x, unsigned y, unsigned w, unsigned h, uint32_t color)
     }
 }
 
-static const uint32_t palette[] = {0x00071d, 0x39435a, 0xc9d4e3, 0x8fd3e8, 0xffffff, 0xf2c66d, 0x1e2634, 0x2b3341, 0x3b6ea5, [ERROR_INK] = 0xff646e};
+static const uint32_t palette[] = {0x0d0908, 0x71402b, 0xf6e5c4, 0xffc079, 0xffffff, 0xffcf64, 0x281a16, 0x40251a, 0xad3b0d, [ERROR_INK] = 0xff6356};
 
 static void rectangle(unsigned x, unsigned y, unsigned w, unsigned h, unsigned color)
 {
@@ -120,7 +120,7 @@ static void setup_screen(EFI_SYSTEM_TABLE *system)
     top = (h - 480 * scale) / 2;
     for (unsigned y = 0; y < h; ++y)
         for (unsigned x = 0; x < w; ++x)
-            pixels[y * stride + x] = device_color(0x00071d);
+            pixels[y * stride + x] = device_color(0x0d0908);
     for (unsigned y = 0; y < 318; ++y)
         for (unsigned x = 0; x < 480; ++x) {
             const uint8_t *p = bare_logo_pixels + (y * 424 / 318 * 640 + x * 640 / 480) * 3;
@@ -450,7 +450,7 @@ EFI_STATUS bare_install_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
     if (EFI_ERROR(status))
         goto release;
     setup_screen(system);
-    message("Bare86    /    UEFI setup", "Finding disks...", 0);
+    message("Fenix86    /    UEFI setup", "Finding disks...", 0);
     Target targets[MAX_TARGETS];
     Choice items[MAX_TARGETS];
     unsigned count = find_targets(bs, source, bundles, bundle_count, verify, targets, items);
@@ -467,7 +467,7 @@ EFI_STATUS bare_install_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
         setup_ftp = selected == FTP_SETUP;
         if (selected != DIAGNOSTICS || host_tests((void *)data, items, count)) {
             if (setup_ftp) {
-                trace("Bare86 installer: FTP selected\n");
+                trace("Fenix86 installer: FTP selected\n");
                 message("FTP server", "Starting network services...", 0);
             } else message(selected == DEBUG_SETUP ? "DEBUG" : "HARDWARE TEST", "Starting the diagnostic PC...", 0);
             for (unsigned i = 0; i < bundle_count; ++i)
@@ -522,13 +522,13 @@ EFI_STATUS bare_install_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
     } else {
         status = EFI_DEVICE_ERROR;
         failure_screen("Installation stopped", "Disk or verification error. Press any key to exit.");
-        bare_serial("Bare86 installer: installation failed\n");
+        bare_serial("Fenix86 installer: installation failed\n");
     }
     key();
     goto release;
 canceled:
     message("Installation canceled", "No changes made.", 0);
-    bare_serial("Bare86 installer: canceled\n");
+    bare_serial("Fenix86 installer: canceled\n");
 release:
     bs->FreePages(allocation, pages);
 close:

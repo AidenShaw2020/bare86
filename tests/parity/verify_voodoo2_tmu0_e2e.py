@@ -29,7 +29,7 @@ def main():
         exe = Path(td) / "voodoo2-tmu0-e2e.exe"
         cmd = [
             CLANG, "-O2", "-std=gnu11", "-Wno-everything",
-            "-DVOODOO_PORT_NO_JIT=1", "-DBARE86_BUILD=1",
+            "-DVOODOO_PORT_NO_JIT=1", "-DFENIX86_BUILD=1",
             *includes, *srcs, "-o", str(exe),
         ]
         subprocess.run(cmd, check=True)

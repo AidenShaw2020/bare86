@@ -65,13 +65,13 @@ volatile int g_audio_pause;    // the monitor's menu is open: silence
  * With Voodoo2, its worker also services the FIFO between render batches;
  * analog_feed serializes these offers without waiting for the other core. */
 static void audio_service_analog(void) {
-#ifndef BARE86_BUILD
+#ifndef FENIX86_BUILD
     if (!analog_owns_core()) analog_feed();
 #endif
 }
 
 static void audio_publish_analog(const int16_t *frames, int count) {
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     (void)frames;
     (void)count;
 #else
@@ -172,7 +172,7 @@ static void mix(int16_t *dst, int frames) {
     audio_service_analog();
 }
 
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 void bare_audio_bind(PC *pc) { apc = pc; }
 void bare_audio_render(int16_t *dst, int frames) { mix(dst, frames); }
 #else

@@ -1,15 +1,15 @@
-# Bare86 documentation
+# Fenix86 documentation
 
 | Start here | What you will find |
 |---|---|
-| [Build Bare86](../native/README.md#build) | Toolchain, firmware targets and guest payload options |
+| [Build Fenix86](../native/README.md#build) | Toolchain, firmware targets and guest payload options |
 | [Boot and install](../native/README.md#installation-from-bios-or-uefi) | Live USB, one installer, target selection and updates |
-| [Bare86 driver CD](../native/README.md#bare86-driver-cd) | DOS and Windows drivers |
+| [Fenix86 driver CD](../native/README.md#fenix86-driver-cd) | DOS and Windows drivers |
 | [Tested devices](tested-devices/) | Gameplay videos and measurements by device |
 | [Host hardware](../native/hardware.md) | Device families, implemented paths and outstanding physical checks |
 | [Software verification](testing.md) | Repeatable tests, prerequisites and boundaries of the results |
 | [Hardware test checklist](hardware-testing.md) | First boot and evidence to collect on a real machine |
-| [Change history](../CHANGELOG.md) | Bare86 development milestones |
+| [Change history](../CHANGELOG.md) | Fenix86 development milestones |
 
 ## Reference material from wyseDOS
 

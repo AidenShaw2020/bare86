@@ -443,8 +443,8 @@ static bool helper_enabled;
 void bare_render_enable_helper(bool enabled)
 {
     helper_enabled = enabled;
-    bare_serial(enabled ? "Bare86: WGPU can share the physical display core\n" :
-                          "Bare86: WGPU uses BSP, no separate display core\n");
+    bare_serial(enabled ? "Fenix86: WGPU can share the physical display core\n" :
+                          "Fenix86: WGPU uses BSP, no separate display core\n");
 }
 
 bool bare_render_helper(void)
@@ -484,7 +484,7 @@ static void raster_dispatch(const RasterRows *job)
     static bool reported;
     if (!reported) {
         reported = true;
-        bare_serial("Bare86: display core completed WGPU rows\n");
+        bare_serial("Fenix86: display core completed WGPU rows\n");
     }
 }
 
@@ -599,7 +599,7 @@ static int render_resident_disjoint_fill(void *opaque, const WgpuRectCommand *cm
     static bool reported;
     if (result == WGPU_SUBMIT_OK && !reported) {
         reported = true;
-        bare_serial("Bare86: WGPU filled a disjoint surface without ending residency\n");
+        bare_serial("Fenix86: WGPU filled a disjoint surface without ending residency\n");
     }
     return result;
 }
@@ -662,6 +662,6 @@ bool wgpu_platform_backend(unsigned aperture_mb, uint8_t *lfb, uint32_t lfb_size
         .texture_address_uv = true,
         .texture_mirror = true,
     };
-    bare_serial("Bare86: WGPU rectangle backend uses native CPU\n");
+    bare_serial("Fenix86: WGPU rectangle backend uses native CPU\n");
     return true;
 }

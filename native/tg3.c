@@ -261,6 +261,6 @@ bool bare_tg3_attach(BarePci pci, NE2000State *card, bool high_mmio)
     ne2000_set_mac(card, mac);
     ne2000_set_host(&adapter);
     bare_ethernet_set_sleep_ops(pci, &tg3_sleep_ops);
-    bare_serial("Bare86: Broadcom NetXtreme Ethernet attached\n");
+    bare_serial("Fenix86: Broadcom NetXtreme Ethernet attached\n");
     return true;
 }

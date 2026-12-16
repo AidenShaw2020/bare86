@@ -24,7 +24,7 @@
 #include "uhci.h"
 #include "voodoo2.h"
 #include "wgpu.h"
-#ifdef BARE86_LAPTOP_ACPI
+#ifdef FENIX86_LAPTOP_ACPI
 #include "acpi_power.h"
 #endif
 
@@ -52,7 +52,7 @@ typedef struct PC {
 	VGAState *vga;
 	char *phys_mem;
 	long phys_mem_size;
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
     uint32_t pci_vga_edid_addr;
 #endif
 	/* What was actually allocated.  The machine is built with room for the
@@ -83,7 +83,7 @@ typedef struct PC {
 	NE2000State *ne2000;
 	I8257State *isa_dma, *isa_hdma;
 	FDCState   *fdc;
-#ifdef BARE86_LAPTOP_ACPI
+#ifdef FENIX86_LAPTOP_ACPI
 	AcpiPower acpi_power;
 	bool acpi_power_sampled;
 	uint8_t acpi_lid_state;  /* Bit 0 present, bit 1 open. Retained on guest reset. */
@@ -196,7 +196,7 @@ void pc_set_machine(PC *pc, long mem_size, long vga_mem_size,
 static inline void pc_request_poweroff(PC *pc)
 {
     pc->shutdown_state = 8;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     pc->cpu->halt = true;
 #endif
 }

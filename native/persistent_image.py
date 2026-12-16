@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Copy a raw guest hard disk into a prepared Bare86 persistent SATA, NVMe or USB image."""
+"""Copy a raw guest hard disk into a prepared Fenix86 persistent SATA, NVMe or USB image."""
 
 import argparse
 import os
@@ -28,7 +28,7 @@ def prepare(source, target, block_size=512, *, ide=False):
                 continue
             guest.seek(size - candidate)
             if guest.read(16).rstrip(b'\0') in (IDE_IDENTITY, PCI_IDENTITY):
-                raise ValueError('source already has a Bare86 persistent disk identity')
+                raise ValueError('source already has a Fenix86 persistent disk identity')
         footer = (IDE_FOOTER.pack(IDE_IDENTITY, size // 512) if ide else
                   PCI_HEADER.pack(PCI_IDENTITY, size, block_size).ljust(block_size, b'\0'))
         guest.seek(0)
@@ -44,7 +44,7 @@ def prepare(source, target, block_size=512, *, ide=False):
 
 
 def main(*, ide=False):
-    description = 'Copy a raw guest disk into a prepared Bare86 persistent IDE image.' if ide else __doc__
+    description = 'Copy a raw guest disk into a prepared Fenix86 persistent IDE image.' if ide else __doc__
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument('source', type=Path)
     parser.add_argument('target', type=Path)

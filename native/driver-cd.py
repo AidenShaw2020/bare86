@@ -1,4 +1,4 @@
-"""Build and verify a local Bare86 driver CD for DOS, Windows 98 and optional NT5."""
+"""Build and verify a local Fenix86 driver CD for DOS, Windows 98 and optional NT5."""
 
 import argparse
 import hashlib
@@ -19,7 +19,7 @@ from prepare_drivers import PACKAGES
 
 VELOCITY = ROOT / 'drivers' / 'windows9x' / 'velocity9x'
 SOURCE_ARCHIVE = 'velocity9x-wysedos-g5k-src.zip'
-BUILD_ID = 'bare86-wgpu'
+BUILD_ID = 'fenix86-wgpu'
 WIRE_HEADERS = ('wgpu_triangle.h', 'wgpu_rect.h')
 
 
@@ -70,7 +70,7 @@ def build_velocity(files, work):
     # Build from private copies of the exact inputs that will accompany the HAL.
     tree = work / 'workspace'
     builder = tree / VELOCITY.relative_to(ROOT)
-    recipe = ('build-bare86-wgpu.ps1', 'bare86-wgpu.patch')
+    recipe = ('build-fenix86-wgpu.ps1', 'fenix86-wgpu.patch')
     builder.mkdir(parents=True)
     (tree / 'pc').mkdir()
     sources = {('drivers', 'windows9x', 'velocity9x', name): (VELOCITY / name).read_bytes()
@@ -89,13 +89,13 @@ def build_velocity(files, work):
                     '-WorkDir', str(output), '-BuildId', BUILD_ID], check=True)
     hal = (output / 'velocity9x' / 'build' / 'ddraw-hal' / 'v9xhal.dll').read_bytes()
 
-    instructions = text('''Bare86 HAL source
+    instructions = text('''Fenix86 HAL source
 -----------------
 Extract this ZIP. Copy the CD's original SRC.ZIP alongside
-build-bare86-wgpu.ps1 and name the copy velocity9x-wysedos-g5k-src.zip.
+build-fenix86-wgpu.ps1 and name the copy velocity9x-wysedos-g5k-src.zip.
 Set WATCOM to the Open Watcom v2 installation. Run the recipe from
 PowerShell with -WorkDir pointing to a fresh directory and
--BuildId bare86-wgpu. This rebuilds V9XHAL.DLL and GLIDE3X.DLL.
+-BuildId fenix86-wgpu. This rebuilds V9XHAL.DLL and GLIDE3X.DLL.
 The Velocity9x sources and license are in SRC.ZIP.
 ''')
     supplement = io.BytesIO()
@@ -109,15 +109,15 @@ The Velocity9x sources and license are in SRC.ZIP.
     label = b'Velocity9x VBE-generic display'
     if label not in inf:
         raise ValueError('Unknown Velocity9x device label')
-    files[('VELOCITY9X.INF',)] = inf.replace(label, b'Bare86 Velocity9x display')
-    files[('BARE86.TXT',)] = text((VELOCITY / 'INSTALL.TXT').read_text(encoding='ascii'))
+    files[('VELOCITY9X.INF',)] = inf.replace(label, b'Fenix86 Velocity9x display')
+    files[('FENIX86.TXT',)] = text((VELOCITY / 'INSTALL.TXT').read_text(encoding='ascii'))
     del files[('WYSE.TXT',)]
     files[('V9XHAL.DLL',)] = hal
     files[('GLIDE3X.DLL',)] = (output / 'velocity9x' / 'build' / 'glide3' / 'glide3x.dll').read_bytes()
     files[('HALSRC.ZIP',)] = supplement.getvalue()
     for name in ('MANIFEST.TXT', 'SOURCE.TXT'):
         files[(name,)] += text(
-            '\nBare86 replaces V9XHAL.DLL and GLIDE3X.DLL with the WGPU builds. '
+            '\nFenix86 replaces V9XHAL.DLL and GLIDE3X.DLL with the WGPU builds. '
             'See HALSRC.ZIP and SRC.ZIP for corresponding source.\n')
     del files[('SHA256.TXT',)]
     files[('SHA256.TXT',)] = checksum_list(files)
@@ -138,14 +138,14 @@ def make_payload(packages, nt_media):
         files.update(nt_payload(nt_media))
     nt_help = ('NT5 contains the selected Windows 2000/XP x86 WGPU driver.\n'
                'Read NT5\\README.TXT before installing.\n' if nt_media else '')
-    files[('README.TXT',)] = text('''Bare86 driver CD
+    files[('README.TXT',)] = text('''Fenix86 driver CD
 ================
 Install the guest operating system first.
 
-Windows 98: Read VELOCITY\\BARE86.TXT and RECOVER.TXT. Choose
+Windows 98: Read VELOCITY\\FENIX86.TXT and RECOVER.TXT. Choose
 VELOCITY\\VELOCITY9X.INF in Windows from the CD. V9XHAL.DLL contains
-the Bare86 WGPU build. Its source is in SRC.ZIP and HALSRC.ZIP.
-This route requires a Bare86 payload with WGPU enabled.
+the Fenix86 WGPU build. Its source is in SRC.ZIP and HALSRC.ZIP.
+This route requires a Fenix86 payload with WGPU enabled.
 
 DOS: Copy USBDOS and the USB batch files to C:\\DRIVERS.
 Run USBON.BAT from DOS. Run USBOFF.BAT before starting Windows.
@@ -161,14 +161,14 @@ def build_cd(output, nt_media):
     if output.exists():
         raise FileExistsError(output)
     packages = driver_archives()
-    with tempfile.TemporaryDirectory(prefix='bare86-driver-cd-', dir=output.parent,
+    with tempfile.TemporaryDirectory(prefix='fenix86-driver-cd-', dir=output.parent,
                                      ignore_cleanup_errors=True) as tmp:
         work = Path(tmp)
         hal = build_velocity(packages['VELOCITY'], work)
         files = make_payload(packages, nt_media)
         staged = work / 'drivers.iso'
         image = pycdlib.PyCdlib()
-        image.new(interchange_level=3, joliet=3, vol_ident='BARE86_DRIVERS')
+        image.new(interchange_level=3, joliet=3, vol_ident='FENIX86_DRIVERS')
         try:
             payload = sorted(files.items())
             manifest = list(add_payload(image, payload))

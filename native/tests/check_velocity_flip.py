@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests/parity'))
 import host_build as b
 
-patch = (ROOT / 'drivers/windows9x/velocity9x/bare86-wgpu.patch').read_text()
+patch = (ROOT / 'drivers/windows9x/velocity9x/fenix86-wgpu.patch').read_text()
 start = patch.index('+static int v9x_present_buffers_overlap(')
 end = patch.index('\n int v9x_present_gdi_may_draw(', start)
 lines = patch[start:end].rstrip().splitlines()

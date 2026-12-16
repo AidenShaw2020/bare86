@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_USB_IMAGES_H
-#define BARE86_USB_IMAGES_H
+#ifndef FENIX86_USB_IMAGES_H
+#define FENIX86_USB_IMAGES_H
 #include <stdint.h>
 #include <stdbool.h>
 enum { IMAGE_A, IMAGE_B, IMAGE_IDE1, IMAGE_IDE2, IMAGE_IDE3, IMAGE_SLOTS };

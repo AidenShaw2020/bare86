@@ -1,6 +1,6 @@
 # Native VGA page flips
 
-> **wyseDOS reference.** This page describes the original Dell Wyse 3040 project. See the [Bare86 guides](index.md) for the current host and installation instructions.
+> **wyseDOS reference.** This page describes the original Dell Wyse 3040 project. See the [Fenix86 guides](index.md) for the current host and installation instructions.
 
 The native VGA backend lets the guest draw into the Atom legacy VGA memory.
 The display core copies that memory and converts it to the GOP surface.

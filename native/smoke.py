@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Run Bare86 in QEMU TCG using a disposable boot image and optional image overlays."""
+"""Run Fenix86 in QEMU TCG using a disposable boot image and optional image overlays."""
 
 import argparse
 import atexit
@@ -16,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "efi/build/native-laptop"
-MARKERS = [b"Bare86: host time advanced", b"Bare86: runtime ready"]
+MARKERS = [b"Fenix86: host time advanced", b"Fenix86: runtime ready"]
 
 
 def test_lid_ssdt():
@@ -29,7 +29,7 @@ def test_lid_ssdt():
     device = b"BTLD" + hid + lid
     aml = b"\x5b\x82" + bytes([len(device) + 1]) + device
     header = struct.pack("<4sIBB6s8sI4sI", b"SSDT", 36 + len(aml), 2, 0,
-                         b"BARE86", b"SCI_TEST", 1, b"BARE", 1)
+                         b"FENX86", b"SCI_TEST", 1, b"BARE", 1)
     table = bytearray(header + aml)
     table[9] = (-sum(table)) & 255
     return table
@@ -96,7 +96,7 @@ def keyboard_hotplug(vm, monitor, log, bus, controller, port):
     for attempt in range(1, 11):
         name = f"hot-keyboard-{attempt}"
         monitor.call("device_add", driver="usb-kbd", id=name, bus=bus, port=port)
-        wait_serial(vm, log, f"Bare86: {controller} boot keyboard ready", 12, attempt)
+        wait_serial(vm, log, f"Fenix86: {controller} boot keyboard ready", 12, attempt)
         key = {"type": "qcode", "data": "b"}
         monitor.call("input-send-event", events=[{"type": "key", "data": {"down": True, "key": key}}])
         wait_serial(vm, log, "guest USB hotplug key OK", 12, attempt)
@@ -115,7 +115,7 @@ def mouse_hotplug(vm, monitor, log, bus, controller, port):
     for attempt in range(1, 3):
         name = f"hot-mouse-{attempt}"
         monitor.call("device_add", driver="usb-mouse", id=name, bus=bus, port=port)
-        wait_serial(vm, log, f"Bare86: {controller} boot mouse ready", 12, attempt)
+        wait_serial(vm, log, f"Fenix86: {controller} boot mouse ready", 12, attempt)
         if attempt == 1:
             monitor.call("human-monitor-command", **{"command-line": "mouse_move 10 -5"})
             wait_serial(vm, log, "guest USB mouse movement OK", 12)
@@ -149,8 +149,8 @@ def companion_keyboard(vm, monitor, log):
         key = {"type": "qcode", "data": name}
         monitor.call("input-send-event", events=[{"type": "key", "data": {"down": down, "key": key}}])
 
-    wait_serial(vm, log, "Bare86: EHCI port handed to USB companion", 12)
-    wait_serial(vm, log, "Bare86: UHCI boot keyboard ready", 12)
+    wait_serial(vm, log, "Fenix86: EHCI port handed to USB companion", 12)
+    wait_serial(vm, log, "Fenix86: UHCI boot keyboard ready", 12)
     key_event("b", True)
     wait_serial(vm, log, "guest USB keyboard and disk OK", 12)
     key_event("b", False)
@@ -159,15 +159,15 @@ def companion_keyboard(vm, monitor, log):
     monitor.call("device_del", id="companion-keyboard")
     wait_serial(vm, log, "guest companion Shift released", 12)
     monitor.call("device_add", driver="usb-kbd", id="companion-keyboard-new", bus="ehci.0", port="2", usb_version=1)
-    wait_serial(vm, log, "Bare86: EHCI port handed to USB companion", 12, 2)
-    wait_serial(vm, log, "Bare86: UHCI boot keyboard ready", 12, 2)
+    wait_serial(vm, log, "Fenix86: EHCI port handed to USB companion", 12, 2)
+    wait_serial(vm, log, "Fenix86: UHCI boot keyboard ready", 12, 2)
     key_event("b", True)
     wait_serial(vm, log, "guest companion keyboard reconnected and disk read OK", 12)
     key_event("b", False)
 
 
 def wait_host_s5(vm, monitor, log, seconds):
-    wait_serial(vm, log, "Bare86: entering host S5", seconds)
+    wait_serial(vm, log, "Fenix86: entering host S5", seconds)
     deadline = time.monotonic() + seconds
     while monitor.call("query-status")["status"] != "shutdown":
         if time.monotonic() >= deadline:
@@ -181,7 +181,7 @@ def main():
     parser.add_argument("arch", choices=("ia32", "x64"))
     parser.add_argument("work", type=Path, help="New directory for VM images and captures")
     parser.add_argument("--payload", type=Path)
-    parser.add_argument("--boot-image", type=Path, help="Use a copy of a prebuilt Bare86 image")
+    parser.add_argument("--boot-image", type=Path, help="Use a copy of a prebuilt Fenix86 image")
     parser.add_argument("--companion", type=Path, help="Primary guest disk image")
     parser.add_argument("--gpu-fw", type=Path, help="Optional GPUFW.PAK bundle for UEFI ESP or BIOS boot image")
     parser.add_argument("--build-dir", type=Path, help="Override directory containing built firmware PEs")
@@ -233,7 +233,7 @@ def main():
     parser.add_argument("--seconds", type=float, default=12)
     parser.add_argument("--ready-exit", action="store_true",
                         help="Finish once required serial markers arrive, using --seconds as the timeout. "
-                             "Retain captures and discard generated media unless BARE86_KEEP_TEST_IMAGES=1.")
+                             "Retain captures and discard generated media unless FENIX86_KEEP_TEST_IMAGES=1.")
     parser.add_argument("--capture-splash", action="store_true",
                         help="Capture the boot logo before the guest owns the display")
     parser.add_argument("--inject", action="append", default=[],
@@ -315,10 +315,10 @@ def main():
     payload = regular_file(parser, args.payload) if args.payload else None
     gpu_fw = regular_file(parser, args.gpu_fw) if args.gpu_fw else None
     build_dir = args.build_dir.resolve() if args.build_dir else OUTPUT
-    if args.ready_exit and os.environ.get("BARE86_KEEP_TEST_IMAGES") != "1":
+    if args.ready_exit and os.environ.get("FENIX86_KEEP_TEST_IMAGES") != "1":
         def dispose_test_media():
             for name in ("boot.img", "vars.fd", "overlay-1.qcow2", "overlay-2.qcow2", "companion.iso",
-                         "esp/BARE86.PAK", "esp/GPUFW.PAK", f"esp/EFI/BOOT/BOOT{args.arch.upper()}.EFI"):
+                         "esp/FENIX86.PAK", "esp/GPUFW.PAK", f"esp/EFI/BOOT/BOOT{args.arch.upper()}.EFI"):
                 (temp / name).unlink(missing_ok=True)
             for name in ("esp/EFI/BOOT", "esp/EFI", "esp"):
                 if (temp / name).is_dir():
@@ -330,9 +330,9 @@ def main():
     cpu = b"x86-64" if args.arch == "x64" else b"IA-32"
     required = MARKERS + [handoff + b" " + cpu]
     if args.svm_test:
-        required += [b"Bare86: AMD-V guest backend active", b"Bare86: AMD-V entered guest firmware"]
+        required += [b"Fenix86: AMD-V guest backend active", b"Fenix86: AMD-V entered guest firmware"]
     elif payload:
-        required.append(b"Bare86: software CPU backend")
+        required.append(b"Fenix86: software CPU backend")
     required.extend(item.encode() for item in args.expect)
 
     machine = "qemu-system-x86_64.exe" if args.arch == "x64" or args.svm_test else "qemu-system-i386.exe"
@@ -360,7 +360,7 @@ def main():
             efi_name = f"boot{args.arch}.efi"
             shutil.copyfile(build_dir / efi_name, bootdir / efi_name.upper())
             if payload:
-                shutil.copyfile(payload, temp / "esp/BARE86.PAK")
+                shutil.copyfile(payload, temp / "esp/FENIX86.PAK")
             if gpu_fw:
                 shutil.copyfile(gpu_fw, temp / "esp/GPUFW.PAK")
         kind = "x86_64" if args.arch == "x64" else "i386"
@@ -451,10 +451,10 @@ def main():
                 geometry = f"logical_block_size={size},physical_block_size={size}"
                 if args.games:
                     if index == 1:
-                        command += ["-device", "nvme,id=nvme,serial=Bare86-test"]
+                        command += ["-device", "nvme,id=nvme,serial=Fenix86-test"]
                     command += ["-device", f"nvme-ns,bus=nvme,nsid={index},drive={disk_id},{geometry}"]
                 else:
-                    command += ["-device", f"nvme,serial=Bare86-test,drive={disk_id},{geometry}"]
+                    command += ["-device", f"nvme,serial=Fenix86-test,drive={disk_id},{geometry}"]
             elif args.storage == "usb":
                 size = args.block_size
                 usb_bus = "ehci.0" if args.ehci_model else input_bus
@@ -508,8 +508,8 @@ def main():
             log = temp / "serial.log"
             if late_bot:
                 # Avoid an OVMF USB driver fault with this emulated multi-LUN
-                # device. Attach after firmware hands control to Bare86.
-                wait_serial(vm, log, "Bare86: after ExitBootServices", 45, poll_interval=0.001)
+                # device. Attach after firmware hands control to Fenix86.
+                wait_serial(vm, log, "Fenix86: after ExitBootServices", 45, poll_interval=0.001)
                 monitor.call("stop")
                 bus, port = late_bot
                 monitor.call("device_add", driver="usb-bot", id="bot", bus=bus, port=port)
@@ -519,7 +519,7 @@ def main():
                 monitor.call("qom-set", path="/machine/peripheral/bot", property="attached", value=True)
                 monitor.call("cont")
             if args.capture_splash:
-                wait_serial(vm, log, "Bare86: splash displayed", 30)
+                wait_serial(vm, log, "Fenix86: splash displayed", 30)
                 monitor.call("screendump", filename="splash.ppm")
             if args.ethernet_link_cycle:
                 wait_serial(vm, log, "ARP before OK", args.seconds)
@@ -536,8 +536,8 @@ def main():
                     wait_serial(vm, log, prompt, args.seconds)
                     monitor.call("system_powerdown")
                 wait_serial(vm, log, "guest host SCI delivery OK", args.seconds)
-                opened = "Bare86: host power confirmation opened"
-                cancelled = "Bare86: host power cancelled"
+                opened = "Fenix86: host power confirmation opened"
+                cancelled = "Fenix86: host power cancelled"
                 if opened.encode() in log.read_bytes():
                     raise AssertionError("power prompt intercepted the ACPI guest")
                 for attempt in (1, 2, 3):
@@ -565,30 +565,30 @@ def main():
             elif args.wait_for:
                 wait_serial(vm, log, args.wait_for, args.seconds)
             elif args.ready_exit:
-                wait_serial(vm, log, "Bare86: runtime ready", args.seconds)
+                wait_serial(vm, log, "Fenix86: runtime ready", args.seconds)
             else:
                 time.sleep(args.seconds)
             if args.ehci_companion:
                 companion_keyboard(vm, monitor, log)
             if args.xhci_hubs:
-                wait_serial(vm, log, "Bare86: xHCI USB 2 hub ready", args.seconds, args.xhci_hubs)
+                wait_serial(vm, log, "Fenix86: xHCI USB 2 hub ready", args.seconds, args.xhci_hubs)
             if args.xhci_keyboard_hotplug:
                 keyboard_hotplug(vm, monitor, log, input_bus, controller, hub_path + "1")
             if args.xhci_mouse_hotplug:
                 mouse_hotplug(vm, monitor, log, input_bus, controller, hub_path + "1")
             if args.uhci_input_hubs:
                 if args.xhci_keyboard or args.xhci_keyboard_hotplug:
-                    wait_serial(vm, log, "Bare86: UHCI keyboard behind hub ready", args.seconds)
+                    wait_serial(vm, log, "Fenix86: UHCI keyboard behind hub ready", args.seconds)
                 if args.xhci_mouse or args.xhci_mouse_hotplug:
-                    wait_serial(vm, log, "Bare86: UHCI mouse behind hub ready", args.seconds)
+                    wait_serial(vm, log, "Fenix86: UHCI mouse behind hub ready", args.seconds)
             if args.ohci and args.xhci_keyboard and args.xhci_mouse:
-                wait_serial(vm, log, "Bare86: OHCI boot keyboard ready", args.seconds)
-                wait_serial(vm, log, "Bare86: OHCI boot mouse ready", args.seconds)
+                wait_serial(vm, log, "Fenix86: OHCI boot keyboard ready", args.seconds)
+                wait_serial(vm, log, "Fenix86: OHCI boot mouse ready", args.seconds)
             if args.uhci_split or args.mixed_usb_input:
                 keyboard_controller = "xHCI" if args.mixed_usb_input == "xhci-keyboard" else "UHCI"
                 mouse_controller = "xHCI" if args.mixed_usb_input == "uhci-keyboard" else "UHCI"
-                wait_serial(vm, log, f"Bare86: {keyboard_controller} boot keyboard ready", args.seconds)
-                wait_serial(vm, log, f"Bare86: {mouse_controller} boot mouse ready", args.seconds)
+                wait_serial(vm, log, f"Fenix86: {keyboard_controller} boot keyboard ready", args.seconds)
+                wait_serial(vm, log, f"Fenix86: {mouse_controller} boot mouse ready", args.seconds)
             if args.ps2_wheel:
                 ps2_wheel(vm, monitor, log)
             if args.mouse_move:
@@ -614,7 +614,7 @@ def main():
     sys.stdout.write(serial.decode("ascii", errors="replace"))
     reached = status["status"] == "shutdown" if args.acpi_button_test or args.guest_s5_test else status["running"]
     if not reached or any(marker not in serial for marker in required):
-        raise SystemExit(f"Bare86 boot gate failed. See {temp}")
+        raise SystemExit(f"Fenix86 boot gate failed. See {temp}")
 
 
 if __name__ == "__main__":

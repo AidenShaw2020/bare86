@@ -11,12 +11,12 @@
  * each component as a plane of four floats.
  */
 #include "gpu3d.h"
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
 #include "gen8_asm.h"
 #include "igt/gen8_render.h"
 #include <stdio.h>
 #include <string.h>
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 #include <stdlib.h>
 #include "../../native/boot.h"
 #include "../../native/pci_host.h"
@@ -31,7 +31,7 @@ uint64_t wyse_ticks_us(void);
 #define GGTT_LIMIT_PAGES 65536u       /* 256 MB of mappings */
 #define RING_PAGES 8u
 #define RING_BYTES (RING_PAGES * 4096u)
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 #define PRIVATE_LIST_LIMIT 96u
 #define BATCH_PAGES 192u
 #define STATE_OFFSET (256u * 1024u)    /* in the batch: commands below, state and vertices above */
@@ -69,7 +69,7 @@ static void unlock(void) { __atomic_store_n(&ring_lock, 0, __ATOMIC_RELEASE); }
 static uint32_t rd(uint32_t reg) { return *(volatile uint32_t *)(g.mmio + reg); }
 static void wr(uint32_t reg, uint32_t v) { *(volatile uint32_t *)(g.mmio + reg) = v; }
 
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 static BarePci gpu_pci;
 
 static bool cherryview_registers(BarePci device, uintptr_t *mmio)
@@ -143,7 +143,7 @@ static bool wake_existing(void)
     return true;
 }
 
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 /* Cherryview render C-state control. The firmware may leave the GT in
  * evaluation-interval mode. Use its timeout mode while we own the engine.
  * Match the known register pair, preserving any other firmware policy. */
@@ -246,7 +246,7 @@ uint32_t gpu3d_map(const void *cpu, uint32_t bytes)
 
 static void *alloc_pages(uint32_t pages, uint32_t *gpu)
 {
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     /* Native BIOS/UEFI both supply an identity-mapped heap below 4 GiB. */
     void *memory = aligned_alloc(4096, pages * 4096u);
     if (!memory || (uintptr_t)memory > UINT32_MAX - pages * 4096u) return NULL;
@@ -258,7 +258,7 @@ static void *alloc_pages(uint32_t pages, uint32_t *gpu)
     memset(memory, 0, pages * 4096u);
     gpu3d_flush_cpu(memory, pages * 4096u);
     *gpu = gpu3d_map(memory, pages * 4096u);
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     if (!*gpu) return NULL;
 #endif
     return memory;
@@ -372,7 +372,7 @@ bool gpu3d_open(void)
         unlock();
         return ready;
     }
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     uintptr_t mmio;
     if ((!gpu_pci.address && !gpu3d_probe()) || !cherryview_registers(gpu_pci, &mmio))
         return false;
@@ -426,7 +426,7 @@ bool gpu3d_open(void)
         g.broken = true;
         return false;
     }
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     configure_render_idle();
 #endif
     printf("gpu3d: render engine taken; ring %08x batch %08x kernels %08x\n", g.ring_gpu, g.batch_gpu, g.kernels_gpu);
@@ -443,7 +443,7 @@ void gpu3d_close(void)
     /* Diagnostic close must still work on a broken engine. */
     if (!g.awake && (!forcewake(0x1300b0, true) || !forcewake(0x1300b8, true))) return;
     wr(RCS + 0x3c, 0);
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     restore_render_idle();
 #endif
     forcewake(0x1300b0, false);
@@ -962,7 +962,7 @@ static bool queue_batch(uint32_t batch_gpu, uint32_t timeout_us, uint32_t *fence
         g.ring_seqno = mine;
         *epoch = g.resets;
         *fence = mine;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
         release_after_tail();
 #endif
     } else recover("the ring did not drain");
@@ -1064,7 +1064,7 @@ void gpu3d_idle_release(void)
         bool media = forcewake(0x1300b8, false);
         if (render && media) {
             g.awake = false;
-#ifndef BARE86_BUILD
+#ifndef FENIX86_BUILD
             printf("gpu3d: idle DOS ring suspended, forcewake released\n");
 #endif
         } else {

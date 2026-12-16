@@ -87,7 +87,7 @@ static bool add_share(Device *dev, unsigned partition, uint32_t start, uint32_t 
     *s = (Share){dev, start, sectors, partition ? 512 : dev->bytes, "", !partition, ntfs};
     if (!mount_share(s, false)) return false;
     if (partition) snprintf(s->name, sizeof(s->name), "Guest%u", partition);
-    else strcpy(s->name, "Bare86");
+    else strcpy(s->name, "Fenix86");
     if (disks > 1) snprintf(s->name+strlen(s->name), 12, "-Disk%u", disks);
     ++count;
     unmount();

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_INSTALL_DISPLAY_H
-#define BARE86_INSTALL_DISPLAY_H
+#ifndef FENIX86_INSTALL_DISPLAY_H
+#define FENIX86_INSTALL_DISPLAY_H
 enum { BACKGROUND = 0, TRACK = 1, MUTED = 2, CYAN = 3, WHITE = 4, WARNING = 5, PANEL, SLATE, BLUE,
        ERROR_INK = 15, KEY_UP = 256, KEY_DOWN, UPDATE = 100, CANCEL = 101, DIAGNOSTICS = 102, RESTART = 103, FTP_SETUP = 104, DEBUG_SETUP = 105 };
 static void rectangle(unsigned x, unsigned y, unsigned w, unsigned h, unsigned color);
@@ -162,7 +162,7 @@ static inline unsigned select_update(const DiskRow *names, unsigned count, bool 
     unsigned sel = 0;
     for (;;) {
         clear_panel();
-        heading(21, "Choose a Bare86 installation");
+        heading(21, "Choose a Fenix86 installation");
         disk_heading(esp);
         unsigned first = (sel == count ? count-1 : sel) / 4 * 4;
         for (unsigned i = first; i < count && i < first+4; ++i)
@@ -184,7 +184,7 @@ static inline unsigned update_action(const DiskRow *name, bool update, bool rest
     unsigned action = buttons("Cancel", update ? "Update" : "Restore", update && restore ? "Restore" : 0);
     if (!action) return 0;
     bool rollback = !update || action == 2;
-    popup(rollback ? "Restore the previous runtime?" : "Update the Bare86 runtime?");
+    popup(rollback ? "Restore the previous runtime?" : "Update the Fenix86 runtime?");
     disk_heading(esp);
     disk_entry(name, 0, false);
     return buttons("Cancel", rollback ? "Restore" : "Update", 0) ? (rollback ? 2 : 1) : 0;

@@ -702,7 +702,7 @@ static void wait_worker_idle(void)
 
 /* Non-strict asynchronous behaviour: live progress registers, the worker's
  * own scanout and a full write queue. */
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 static Voodoo2Stats render_counted_scene(uint16_t *pixels)
 {
     reg(SST_nopCMD, 1);
@@ -807,7 +807,7 @@ static void async_tests(void)
     printf("Voodoo2 split rendering (odd lines on a helper thread, %llu taken) matches one thread: PASS\n",
            helper_jobs - jobs);
 
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     assert(voodoo2_set_split(state, false, false));
     Voodoo2Stats unsplit_counts = render_counted_scene(whole);
     assert(voodoo2_set_split(state, true, true));
@@ -822,7 +822,7 @@ static void async_tests(void)
         assert(split_counts.alpha_fail == unsplit_counts.alpha_fail);
     }
     assert(helper_jobs > claimed);
-    puts("Bare86 split Voodoo2 FBI counters and RGB565 match single-worker results: PASS");
+    puts("Fenix86 split Voodoo2 FBI counters and RGB565 match single-worker results: PASS");
 #endif
 
     /* Textures used while rendering with one thread, then split again: the
@@ -867,7 +867,7 @@ static void new_board(void)
     voodoo_devfn = pci_device_get_devfn(voodoo2_pci_device(state));
 }
 
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 /* An always-passing alpha test forces the general pipeline without
  * changing the output. Compare the complete framebuffer, including depth. */
 static void modulated_w_tests(void)
@@ -939,7 +939,7 @@ static void modulated_w_tests(void)
 
 int main(void)
 {
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     modulated_w_tests();
 #endif
     new_board();

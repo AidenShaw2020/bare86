@@ -1,6 +1,6 @@
 # Input timing and cursor updates
 
-> **wyseDOS reference.** This page describes the original Dell Wyse 3040 project. See the [Bare86 guides](index.md) for the current host and installation instructions.
+> **wyseDOS reference.** This page describes the original Dell Wyse 3040 project. See the [Fenix86 guides](index.md) for the current host and installation instructions.
 
 The Wyse firmware's original hardware timer period was 54.9254 ms. USB mouse
 reports arrived at about 125 Hz but were delivered to the guest in batches.

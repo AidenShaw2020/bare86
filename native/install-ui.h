@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Startup artwork over the same dark status strip as the wyseDOS installer.
  * Both firmware adapters draw an logical grid with firmware-specific cell heights. */
-#ifndef BARE86_INSTALL_UI_H
-#define BARE86_INSTALL_UI_H
+#ifndef FENIX86_INSTALL_UI_H
+#define FENIX86_INSTALL_UI_H
 #include "install-display.h"
 
 typedef struct {
@@ -39,7 +39,7 @@ static bool describe(Choice *item, const InstallIo *io, const InstallImage *imag
 static void progress_ui(bool checking, unsigned percent)
 {
     if (!percent)
-        message(checking ? "Checking the destination" : "Installing Bare86",
+        message(checking ? "Checking the destination" : "Installing Fenix86",
                 checking ? "Checking for existing data" : "Writing and verifying the new filesystem", 0);
     char value[8];
     append(number_text(value, percent), "%");
@@ -69,9 +69,9 @@ static void installed_screen(void)
     popup("Installation verified");
     line(24, "Remove the USB drive before restarting.", WHITE);
     button(40, "Restart computer", true);
-    trace("Bare86 installer: target installed and verified\n");
+    trace("Fenix86 installer: target installed and verified\n");
     while (key() != 13) { }
-    trace("Bare86 installer: restart requested\n");
+    trace("Fenix86 installer: restart requested\n");
 }
 
 #include "setup/host.h"
@@ -85,12 +85,12 @@ static unsigned choose(Choice *items, unsigned count, bool installed)
         for (unsigned i = 0; i < count; ++i)
             if ((items[i].kind == INSTALL_OCCUPIED) == pass) {
                 if (items[i].kind == INSTALL_RESUME)
-                    trace("Bare86 installer: resumable target\n");
+                    trace("Fenix86 installer: resumable target\n");
                 order[n++] = i;
             }
     const char *labels[6];
     unsigned total = 0;
-    labels[total++] = "Install Bare86";
+    labels[total++] = "Install Fenix86";
     if (installed) labels[total++] = "Update or restore";
     labels[total++] = "Hardware test";
     labels[total++] = "Debug";
@@ -98,9 +98,9 @@ static unsigned choose(Choice *items, unsigned count, bool installed)
     labels[total++] = "Restart computer";
     for (;;) {
         clear_panel();
-        if (installed) trace("Bare86 installer: update available\n");
-        trace("Bare86 installer: main menu\n");
-        if (!count) trace("Bare86 installer: no eligible target\n");
+        if (installed) trace("Fenix86 installer: update available\n");
+        trace("Fenix86 installer: main menu\n");
+        if (!count) trace("Fenix86 installer: no eligible target\n");
         unsigned page = menu(labels, total, installed ? 332 : 344, 24, 0);
         if (page == CANCEL) return CANCEL;
         if (page == 0) {
@@ -117,7 +117,7 @@ static unsigned choose(Choice *items, unsigned count, bool installed)
                 for (unsigned i = start; i < count && i < start+4; ++i)
                     disk_entry(&items[order[i]].row, i-start, selected == i);
                 button(40, "Back", selected == count);
-                trace("Bare86 installer: select target\n");
+                trace("Fenix86 installer: select target\n");
                 unsigned c = key();
                 if (!c || c == 27 || (c == 13 && selected == count)) break;
                 if (c == KEY_UP || c == KEY_DOWN) {
@@ -126,27 +126,27 @@ static unsigned choose(Choice *items, unsigned count, bool installed)
                 }
                 if (c != 13) continue;
                 Choice *item = &items[order[selected]];
-                trace(item->is4k ? "Bare86 installer: selected 4Kn target\n" :
-                                   "Bare86 installer: selected 512B target\n");
+                trace(item->is4k ? "Fenix86 installer: selected 4Kn target\n" :
+                                   "Fenix86 installer: selected 512B target\n");
                 bool format = item->kind == INSTALL_OCCUPIED;
-                popup(format ? "Format disk and install Bare86?" :
-                      item->kind == INSTALL_RESUME ? "Resume installation?" : "Install Bare86?");
+                popup(format ? "Format disk and install Fenix86?" :
+                      item->kind == INSTALL_RESUME ? "Resume installation?" : "Install Fenix86?");
                 disk_heading(false);
                 disk_entry(&item->row, 0, false);
                 if (format) {
                     line(25, "All partitions and data on this disk will be lost.", WARNING);
-                    trace("Bare86 installer: format option\n");
+                    trace("Fenix86 installer: format option\n");
                 }
-                trace("Bare86 installer: confirm target\n");
+                trace("Fenix86 installer: confirm target\n");
                 if (buttons("Cancel", format ? "Format and install" : "Install", 0))
                     return order[selected];
-                trace("Bare86 installer: canceled\n");
+                trace("Fenix86 installer: canceled\n");
                 painted = 99;
             }
         } else if (page == total-1) {
             popup("Restart computer?");
             line(24, "Remove USB to boot from disk.", WHITE);
-            trace("Bare86 installer: restart dialog\n");
+            trace("Fenix86 installer: restart dialog\n");
             if (buttons("Cancel", "Restart", 0)) return RESTART;
         } else if (page == total-2) return FTP_SETUP;
         else if (page == total-3) return DEBUG_SETUP;

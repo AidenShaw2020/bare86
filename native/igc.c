@@ -278,6 +278,6 @@ bool bare_igc_attach(BarePci pci, NE2000State *card, bool high_mmio)
     ne2000_set_mac(card, mac);
     ne2000_set_host(&adapter);
     bare_ethernet_set_sleep_ops(pci, &igc_sleep_ops);
-    bare_serial("Bare86: Intel I225/I226 Ethernet attached\n");
+    bare_serial("Fenix86: Intel I225/I226 Ethernet attached\n");
     return true;
 }

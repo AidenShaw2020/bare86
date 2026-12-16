@@ -13,7 +13,7 @@
 #include "misc.h"
 #include "gameport.h"
 #include "gmsynth.h"
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
 #include "acpi.h"
 #include "edid.h"
 #endif
@@ -279,7 +279,7 @@ void debug_write(const char *fmt, ...) {
 #define debug_write(...) (void)0
 #endif
 
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
 static inline void count_burst_port(PC *pc, unsigned port)
 {
 	if (pc->cpu->burst_quiet_max &&
@@ -297,7 +297,7 @@ static __always_inline u8 _pc_io_read(void *o, int addr)
 	uint32_t usb_value;
 	if (uhci_io(pc->uhci, addr, 1, 0, &usb_value)) return usb_value;
 	if (ide_bmdma_io(pc->ide, addr, 1, 0, &usb_value)) return usb_value;
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
     uint32_t acpi_value;if (acpi_io_read(addr,1,&acpi_value)) return acpi_value;
 #endif
 	u8 val;
@@ -596,7 +596,7 @@ static __always_inline u16 _pc_io_read16(void *o, int addr)
 	if (ide_bmdma_io(pc->ide, addr, 2, 0, &usb_value)) return usb_value;
 	uint32_t nic_value;
 	if (ne2000_isa_read(pc->ne2000, addr, 2, &nic_value)) return nic_value;
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
     uint32_t acpi_value;if (acpi_io_read(addr,2,&acpi_value)) return acpi_value;
 #endif
 	u16 val;
@@ -657,7 +657,7 @@ static __always_inline u32 _pc_io_read32(void *o, int addr)
 	uint32_t usb_value;
 	if (uhci_io(pc->uhci, addr, 4, 0, &usb_value)) return usb_value;
 	if (ide_bmdma_io(pc->ide, addr, 4, 0, &usb_value)) return usb_value;
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
     uint32_t acpi_value;if (acpi_io_read(addr,4,&acpi_value)) return acpi_value;
 #endif
 	u32 val;
@@ -728,7 +728,7 @@ inline static void out_ems(const uint16_t port, const uint8_t data) {
 
 static void pc_io_write_impl(void *o, int addr, u8 val)
 {
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
     if (acpi_io_write(addr,1,val)) return;
 #endif
 	frank_diag_port((uint32_t)addr, 1);
@@ -968,7 +968,7 @@ static void pc_io_write(void *o, int addr, u8 val)
 
 static void pc_io_write16_impl(void *o, int addr, u16 val)
 {
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
     if (acpi_io_write(addr,2,val)) return;
 #endif
 	frank_diag_port((uint32_t)addr, 1);
@@ -1030,7 +1030,7 @@ static void pc_io_write16(void *o, int addr, u16 val)
 
 static void pc_io_write32_impl(void *o, int addr, u32 val)
 {
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
     if (acpi_io_write(addr,4,val)) return;
 #endif
 	frank_diag_port((uint32_t)addr, 1);
@@ -1106,7 +1106,7 @@ static void pc_display_refresh(PC *pc, int full_update)
 #if defined(WYSE_BUILD)
 	extern bool wyse_voodoo_surface(PC *pc);
 	if (pc->voodoo2 && wyse_voodoo_surface(pc)) return;
-#elif defined(BARE86_BUILD)
+#elif defined(FENIX86_BUILD)
 	extern bool bare_voodoo_scanout(PC *pc, int *full_update);
 	if (pc->voodoo2 && bare_voodoo_scanout(pc, &full_update)) return;
 #endif
@@ -1232,7 +1232,7 @@ void pc_vga_step(void *o)
  * timers and keyboard, DMA, SB16, FDC, network, poll hook. */
 uint32_t g_step_dev_us[6], g_step_steps;
 
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
 bool bare_debug_measuring;
 uint64_t bare_debug_cpu_us;
 #endif
@@ -1281,11 +1281,11 @@ void pc_step(PC *pc)
 	if (pc->ne2000) ne2000_step(pc->ne2000);
 	STEP_T(4);
 	FRANK_PROF_ADD(ft_dev, prof_dev);
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
 	/* Draw on a helper once one has been assigned, here until then. */
 	if (pc->poll) pc->poll(pc->redraw_data);
 	if (refresh && pc->redraw) {
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
 		extern bool g_bare_vga_worker;
 		const bool worker_online = g_bare_vga_worker;
 #else
@@ -1320,7 +1320,7 @@ void pc_step(PC *pc)
 #endif
 #if defined(WYSE_BUILD)
 	wyse_cpu_step(pc);
-#elif defined(BARE86_BUILD)
+#elif defined(FENIX86_BUILD)
 	extern bool bare_svm_step(PC *pc);
 	extern bool bare_vmx_step(PC *pc);
 	extern uint64_t bare_time_us(void);
@@ -1488,7 +1488,7 @@ __attribute__((weak)) bool wgpu_platform_backend(unsigned aperture_mb, uint8_t *
 static void set_pci_vga_bar(void *opaque, int bar_num, uint32_t addr, bool enabled)
 {
 	PC *pc = opaque;
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
     if (bar_num==2) {
         pc->pci_vga_edid_addr=enabled?addr:0;
 #if defined(WYSE_BUILD)
@@ -1515,7 +1515,7 @@ static void set_pci_vga_bar(void *opaque, int bar_num, uint32_t addr, bool enabl
 #endif
 }
 
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
 static inline void count_vga_burst(PC *pc, uword addr)
 {
 	if (addr >= 0xa0000 && addr < 0xc0000 && pc->cpu->burst_quiet_max)
@@ -1537,7 +1537,7 @@ static u8 iomem_read8(void *iomem, uword addr)
 		return voodoo_value;
 	if (pc->voodoo2 && voodoo2_read(pc->voodoo2, addr, 1, &voodoo_value))
 		return voodoo_value;
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
     if (pc->pci_vga_edid_addr && (uint32_t)(addr-pc->pci_vga_edid_addr)<4096)
         return guest_edid_read(addr-pc->pci_vga_edid_addr,1);
 #endif
@@ -1564,7 +1564,7 @@ static void iomem_write8(void *iomem, uword addr, u8 val)
 	count_vga_burst(pc, addr);
 	if (pc->wgpu && wgpu_write(pc->wgpu, addr, 1, val)) return;
 	if (pc->voodoo2 && voodoo2_write(pc->voodoo2, addr, 1, val)) return;
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
     if (pc->pci_vga_edid_addr && (uint32_t)(addr-pc->pci_vga_edid_addr)<4096) return;
 #endif
 	uword vga_addr2 = pc->pci_vga_ram_addr;
@@ -1597,7 +1597,7 @@ static u16 iomem_read16(void *iomem, uword addr)
 		return voodoo_value;
 	if (pc->voodoo2 && voodoo2_read(pc->voodoo2, addr, 2, &voodoo_value))
 		return voodoo_value;
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
     if (pc->pci_vga_edid_addr && (uint32_t)(addr-pc->pci_vga_edid_addr)<4096)
         return guest_edid_read(addr-pc->pci_vga_edid_addr,2);
 #endif
@@ -1621,7 +1621,7 @@ static void iomem_write16(void *iomem, uword addr, u16 val)
 	count_vga_burst(pc, addr);
 	if (pc->wgpu && wgpu_write(pc->wgpu, addr, 2, val)) return;
 	if (pc->voodoo2 && voodoo2_write(pc->voodoo2, addr, 2, val)) return;
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
     if (pc->pci_vga_edid_addr && (uint32_t)(addr-pc->pci_vga_edid_addr)<4096) return;
 #endif
 	// fast path for vga ram
@@ -1648,7 +1648,7 @@ static u32 iomem_read32(void *iomem, uword addr)
 		return voodoo_value;
 	if (pc->voodoo2 && voodoo2_read(pc->voodoo2, addr, 4, &voodoo_value))
 		return voodoo_value;
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
     if (pc->pci_vga_edid_addr && (uint32_t)(addr-pc->pci_vga_edid_addr)<4096)
         return guest_edid_read(addr-pc->pci_vga_edid_addr,4);
 #endif
@@ -1672,7 +1672,7 @@ static void iomem_write32(void *iomem, uword addr, u32 val)
 	count_vga_burst(pc, addr);
 	if (pc->wgpu && wgpu_write(pc->wgpu, addr, 4, val)) return;
 	if (pc->voodoo2 && voodoo2_write(pc->voodoo2, addr, 4, val)) return;
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
     if (pc->pci_vga_edid_addr && (uint32_t)(addr-pc->pci_vga_edid_addr)<4096) return;
 #endif
 	// fast path for vga ram
@@ -1698,7 +1698,7 @@ static bool iomem_write_string(void *iomem, uword addr, uint8_t *buf, int len)
 		return true;
 	if (pc->voodoo2 && voodoo2_decode(pc->voodoo2, addr, 1, &voodoo_offset))
 		return len > 0 && voodoo2_write_buffer(pc->voodoo2, addr, buf, len);
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
     if (pc->pci_vga_edid_addr && (uint32_t)(addr-pc->pci_vga_edid_addr)<4096) return true;
 #endif
 	// fast path for vga ram
@@ -1782,7 +1782,7 @@ static void cdrom_change_notify(int drivenum, const char *filename, int was_pres
 
 static void *pc_alloc_vga(long capacity)
 {
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
     if (capacity > 0 && !(capacity & 4095)) {
         void *memory = aligned_alloc(4096, (size_t)capacity);
         if (memory)
@@ -1800,9 +1800,9 @@ PC *pc_new(SimpleFBDrawFunc *redraw, void (*poll)(void *), void *redraw_data,
 #endif
 	PC *pc = pcmalloc(sizeof(PC));
 #ifdef CIRCLE_BUILD
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     long mem_capacity = conf->mem_size;
-    /* Bare86 owns this RAM for the lifetime of the virtual PC. Its pages
+    /* Fenix86 owns this RAM for the lifetime of the virtual PC. Its pages
      * back both the interpreter and hardware-assisted guest mappings. */
     char *mem = mem_capacity > 0 && !(mem_capacity & 4095) ?
         aligned_alloc(4096, (size_t)mem_capacity) : NULL;
@@ -2221,7 +2221,7 @@ static void hide_pnp_bios(PC *pc)
 
 void load_bios_and_reset(PC *pc)
 {
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
     acpi_reset(pc);
 #endif
 	voodoo2_reset(pc->voodoo2);
@@ -2292,16 +2292,16 @@ void load_bios_and_reset(PC *pc)
 	// Only load VGA BIOS if main BIOS doesn't overlap with 0xC0000
 	// 256KB BIOS starts at 0xC0000, so VGA BIOS would overwrite it
 	int bios_start = 0x100000 - bios_size;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     pc->cpu->vga_rom_size = 0;
 #endif
 	if (pc->vga_bios && pc->vga_bios[0] && bios_start >= 0xC8000) {
 		int vga_size=load_rom(pc->phys_mem, pc->vga_bios, 0xc0000, 0);
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
         if (vga_size > 0)
             pc->cpu->vga_rom_size = (uword)vga_size;
 #endif
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
         if (pc->pci_vga && vga_size>0 && guest_vga_bind(pc->phys_mem+0xc0000,vga_size,pci_device_get_devfn(pc->pci_vga)))
             printf("rom: VGA BIOS bound to PCI %02x\n",pci_device_get_devfn(pc->pci_vga));
 #endif
@@ -2309,7 +2309,7 @@ void load_bios_and_reset(PC *pc)
 		printf("Skipping VGA BIOS - main BIOS overlaps at 0x%x\n", bios_start);
 	}
 	sn76489_reset();
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
 	/* The bus reset reaches the sound chips and the DMA controllers too: no
 	 * note and no auto-initialised transfer survives it. */
 	if (pc->adlib)

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Booted inside the Bare86 guest. Load three tracks below the 64 KiB DMA boundary. */
+/* Booted inside the Fenix86 guest. Load three tracks below the 64 KiB DMA boundary. */
 .code16
 .section .text.entry,"ax"
 .globl _start

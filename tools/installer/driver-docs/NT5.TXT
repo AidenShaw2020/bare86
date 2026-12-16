@@ -1,9 +1,9 @@
-Bare86 NT5 graphics preview
+Fenix86 NT5 graphics preview
 ===========================
 
-For 32-bit Windows 2000 SP4 and Windows XP SP3 under Bare86.
-Install Windows from your own media. Enable Windows 3D in Bare86,
-mount the Bare86 driver CD and open NT5.
+For 32-bit Windows 2000 SP4 and Windows XP SP3 under Fenix86.
+Install Windows from your own media. Enable Windows 3D in Fenix86,
+mount the Fenix86 driver CD and open NT5.
 
 From an Administrator command prompt in this directory run:
 

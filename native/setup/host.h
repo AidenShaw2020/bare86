@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Host-side preflight. PCI mechanism 1 reads only, no device reconfiguration. */
-#ifndef BARE86_SETUP_HOST_H
-#define BARE86_SETUP_HOST_H
+#ifndef FENIX86_SETUP_HOST_H
+#define FENIX86_SETUP_HOST_H
 static unsigned config_read(unsigned address)
 {
     unsigned v;
@@ -56,7 +56,7 @@ static bool host_tests(volatile uint32_t *scratch, Choice *items, unsigned count
     for (;;) {
         clear_panel();
         heading(21, "HARDWARE TEST");
-        trace("Bare86 installer: host ready\n");
+        trace("Fenix86 installer: host ready\n");
         pos = menu(labels, 6, 360, 16, pos);
         if (pos == CANCEL || pos == 5) return false;
         if (!pos) return true;
@@ -98,7 +98,7 @@ static bool host_tests(volatile uint32_t *scratch, Choice *items, unsigned count
             trace(result);
             trace("\n");
         }
-        trace("Bare86 installer: test result\n");
+        trace("Fenix86 installer: test result\n");
         buttons("OK", 0, 0);
     }
 }

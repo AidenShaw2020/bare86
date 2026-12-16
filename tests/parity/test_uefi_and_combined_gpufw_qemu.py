@@ -112,11 +112,11 @@ def main():
     oversized_pak = build_oversized_uefi_pak()
     truncated_pak = build_truncated_uefi_pak()
 
-    M_LOADED = "Bare86: loaded SHA-256 verified GPUFW.PAK bundle"
-    M_CORRUPT = "Bare86: rejected corrupt GPUFW.PAK bundle (CPU fallback)"
-    M_OVERSIZED = "Bare86: UEFI rejected invalid/oversized GPUFW.PAK (CPU fallback)"
-    M_TRUNC = "Bare86: UEFI rejected truncated GPUFW.PAK (CPU fallback)"
-    M_READY = "Bare86: runtime ready"
+    M_LOADED = "Fenix86: loaded SHA-256 verified GPUFW.PAK bundle"
+    M_CORRUPT = "Fenix86: rejected corrupt GPUFW.PAK bundle (CPU fallback)"
+    M_OVERSIZED = "Fenix86: UEFI rejected invalid/oversized GPUFW.PAK (CPU fallback)"
+    M_TRUNC = "Fenix86: UEFI rejected truncated GPUFW.PAK (CPU fallback)"
+    M_READY = "Fenix86: runtime ready"
 
     results = []
     controls = []

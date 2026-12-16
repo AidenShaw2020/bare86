@@ -23,6 +23,30 @@ static bool read_eld(HdaVerb verb, unsigned pin, unsigned offset, uint8_t *data,
     return true;
 }
 
+/* The AUX reader validates both EDID checksums. Require an explicit
+ * stereo LPCM descriptor for the stream format programmed by HDA. */
+bool bare_hda_cta_stereo(const uint8_t cta[128])
+{
+    if (!cta || cta[0] != 2 || cta[1] < 3 || cta[2] < 4 || cta[2] > 127)
+        return false;
+    bool found = false;
+    for (unsigned i = 4; i < cta[2];) {
+        const unsigned header = cta[i++], length = header & 31;
+        if (length > cta[2] - i)
+            return false;
+        if (header >> 5 == 1) {
+            if (!length || length % 3)
+                return false;
+            for (unsigned j = i; j < i + length; j += 3)
+                if ((cta[j] >> 3) == PCM && (cta[j] & 7) >= 1 &&
+                    (cta[j + 1] & RATE_48KHZ) && (cta[j + 2] & SAMPLE_16BIT))
+                    found = true;
+        }
+        i += length;
+    }
+    return found;
+}
+
 bool bare_hda_display_capable(unsigned pin_caps)
 {
     return (pin_caps & (PIN_HDMI | PIN_DP)) != 0;

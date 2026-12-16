@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_RENDER_VIRGL_H
-#define BARE86_RENDER_VIRGL_H
+#ifndef FENIX86_RENDER_VIRGL_H
+#define FENIX86_RENDER_VIRGL_H
 #include "boot.h"
 #include "wgpu_triangle.h"
 #include "wgpu_rect.h"

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_PCM_COPY_H
-#define BARE86_PCM_COPY_H
+#ifndef FENIX86_PCM_COPY_H
+#define FENIX86_PCM_COPY_H
 #include <stdint.h>
 #include <string.h>
 

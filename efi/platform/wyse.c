@@ -746,7 +746,7 @@ static void display_init(int output) {
 // or wider monitor it is the monitor's scaler that takes it from there.
 static int layout_mode = -1;
 
-// The wyseDOS logo while the machine is put together (386/logo.bin, made by
+// The Fenix86 logo while the machine is put together (386/logo.bin, made by
 // tools/logo/mklogo.py: "WDLG", width, height, background, a 256-colour
 // palette and the pixels). The firmware's own logo cannot be replaced - the
 // flash is locked against writes (BLE, SMM_BWP) - so this is the first

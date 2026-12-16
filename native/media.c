@@ -82,7 +82,7 @@ static bool open_persistent_ide(Medium *disk)
     }
     disk->size = (uint64_t)sectors * SECTOR_SIZE;
     disk->persistent = true;
-    bare_serial("Bare86: persistent IDE guest disk ready\n");
+    bare_serial("Fenix86: persistent IDE guest disk ready\n");
     return true;
 }
 
@@ -227,7 +227,7 @@ static bool open_system_volume(Medium *disk, uint32_t id)
     disk->base_sector = at + 2048;
     disk->size = (uint64_t)vol.count * bytes - 1048576u;
     disk->persistent = true;
-    bare_serial("Bare86: isolated persistent guest partition ready\n");
+    bare_serial("Fenix86: isolated persistent guest partition ready\n");
     return true;
 }
 
@@ -255,7 +255,7 @@ bool bare_media_init(const BareBoot *boot)
         overlay_spans = boot->disk_overlay;
     }
     if (shared_overlay_limit)
-        bare_serial("Bare86: guest disk shared RAM overlay expanded\n");
+        bare_serial("Fenix86: guest disk shared RAM overlay expanded\n");
     if (boot->emmc_guest) {
         if (boot->firmware != BARE_UEFI || (!!shared_overlay_limit == boot->persistent_disk) ||
             boot->local_disk || boot->setup_test || boot->disk.size ||
@@ -268,8 +268,8 @@ bool bare_media_init(const BareBoot *boot)
         disk->read_blocks = bare_emmc_read;
         disk->persistent = boot->persistent_disk;
         disk->write_sector = disk->persistent ? bare_emmc_write : NULL;
-        bare_serial(disk->persistent ? "Bare86: verified eMMC guest writes enabled\n" :
-                                       "Bare86: eMMC guest container, writes in RAM\n");
+        bare_serial(disk->persistent ? "Fenix86: verified eMMC guest writes enabled\n" :
+                                       "Fenix86: eMMC guest container, writes in RAM\n");
     }
     if (boot->disk.size) {
         media[0].ram = (void *)(uintptr_t)boot->disk.base;
@@ -297,7 +297,7 @@ bool bare_media_init(const BareBoot *boot)
                 media[slot].size = (uint64_t)media[slot].ata.sectors * SECTOR_SIZE;
         }
         if (boot->persistent_disk && !open_persistent_ide(&media[BARE_MEDIA_PRIMARY])) {
-            bare_serial("Bare86: persistent IDE guest disk missing or invalid\n");
+            bare_serial("Fenix86: persistent IDE guest disk missing or invalid\n");
             return false;
         }
         if (!media[0].size)
@@ -312,12 +312,12 @@ bool bare_media_init(const BareBoot *boot)
             return false;
         if (boot->persistent_disk) {
             if (!open_persistent_block_disk(disk, ahci ? bare_ahci_block_bytes() : bare_nvme_block_bytes())) {
-                bare_serial("Bare86: persistent PCI guest disk missing or invalid\n");
+                bare_serial("Fenix86: persistent PCI guest disk missing or invalid\n");
                 return false;
             }
             disk->write_sector = ahci ? bare_ahci_write : bare_nvme_write;
-            bare_serial(ahci ? "Bare86: persistent AHCI guest disk ready\n" :
-                               "Bare86: persistent NVMe guest disk ready\n");
+            bare_serial(ahci ? "Fenix86: persistent AHCI guest disk ready\n" :
+                               "Fenix86: persistent NVMe guest disk ready\n");
         }
         if (boot->flags & BARE_PCI_GAMES) {
             Medium *games = &media[BARE_MEDIA_SECONDARY];
@@ -333,11 +333,11 @@ bool bare_media_init(const BareBoot *boot)
             return false;
         if (boot->persistent_disk) {
             if (!open_persistent_block_disk(disk, bare_usb_storage_block_bytes())) {
-                bare_serial("Bare86: persistent USB guest disk missing or invalid\n");
+                bare_serial("Fenix86: persistent USB guest disk missing or invalid\n");
                 return false;
             }
             disk->write_sector = bare_usb_storage_write;
-            bare_serial("Bare86: persistent USB guest disk ready\n");
+            bare_serial("Fenix86: persistent USB guest disk ready\n");
         }
     }
     optical_usb = boot->usb_optical;
@@ -517,7 +517,7 @@ static bool open_fdc_floppy(Medium *medium)
     }
     medium->size = sectors * SECTOR_SIZE;
     memset(fdc_loaded, 0, sizeof(fdc_loaded));
-    bare_serial("Bare86: Host FDC diskette available\n");
+    bare_serial("Fenix86: Host FDC diskette available\n");
     return true;
 }
 
@@ -559,11 +559,11 @@ bool bare_s3_pata_disks_suspend(void)
             continue;
         medium->ata.sectors = 0;
         if (slot == BARE_MEDIA_PRIMARY) {
-            bare_serial("Bare86: S3 PATA primary unavailable\n");
+            bare_serial("Fenix86: S3 PATA primary unavailable\n");
             return false;
         }
         if (medium->size)
-            bare_serial("Bare86: S3 PATA secondary unavailable\n");
+            bare_serial("Fenix86: S3 PATA secondary unavailable\n");
     }
     return true;
 }
@@ -578,11 +578,11 @@ bool bare_s3_pata_disks_resume(void)
         const bool restored = bare_ata_s3_restore(&media[slot].ata, pata_digest[slot]);
         if (slot == BARE_MEDIA_PRIMARY) {
             primary_ready = restored;
-            bare_serial(restored ? "Bare86: S3 PATA primary restored\n" :
-                                   "Bare86: S3 PATA primary unavailable\n");
+            bare_serial(restored ? "Fenix86: S3 PATA primary restored\n" :
+                                   "Fenix86: S3 PATA primary unavailable\n");
         } else {
-            bare_serial(restored ? "Bare86: S3 PATA secondary restored\n" :
-                                   "Bare86: S3 PATA secondary unavailable\n");
+            bare_serial(restored ? "Fenix86: S3 PATA secondary restored\n" :
+                                   "Fenix86: S3 PATA secondary unavailable\n");
         }
     }
     return primary_ready;
@@ -655,11 +655,11 @@ void bare_s3_pata_optical_resume(void)
     if (pata_optical_saved && bare_atapi_s3_probe(&candidate, medium->ata.sectors, digest) &&
         !memcmp(digest, pata_optical_digest, sizeof(digest))) {
         medium->ata = candidate;
-        bare_serial("Bare86: S3 PATA optical rebound\n");
+        bare_serial("Fenix86: S3 PATA optical rebound\n");
     } else {
         /* Retain the mounted handle, but make it stop serving the old disc. */
         medium->ata.sectors = 0;
-        bare_serial("Bare86: S3 PATA optical unavailable\n");
+        bare_serial("Fenix86: S3 PATA optical unavailable\n");
     }
 }
 
@@ -692,8 +692,8 @@ FRESULT f_open(FIL *file, const TCHAR *path, BYTE mode)
         medium->size = 0;
         if (optical_usb) {
             medium->size = bare_usb_optical_open(high_usb_mmio);
-            bare_serial(medium->size ? "Bare86: USB optical disc available\n" :
-                                      "Bare86: USB optical disc unavailable\n");
+            bare_serial(medium->size ? "Fenix86: USB optical disc available\n" :
+                                      "Fenix86: USB optical disc unavailable\n");
         } else {
             if (bare_atapi_open(&medium->ata)) {
                 pata_optical_mounted = true;
@@ -702,8 +702,8 @@ FRESULT f_open(FIL *file, const TCHAR *path, BYTE mode)
                 medium->size = (uint64_t)bare_ahci_optical_open() * CD_SECTOR_SIZE;
                 optical_ahci = medium->size != 0;
             }
-            bare_serial(optical_ahci ? "Bare86: AHCI ATAPI disc available\n" :
-                        medium->size ? "Bare86: ATAPI disc available\n" : "Bare86: ATAPI disc unavailable\n");
+            bare_serial(optical_ahci ? "Fenix86: AHCI ATAPI disc available\n" :
+                        medium->size ? "Fenix86: ATAPI disc available\n" : "Fenix86: ATAPI disc unavailable\n");
         }
         if (!medium->size)
             return FR_NO_FILE;
@@ -1006,21 +1006,21 @@ FRESULT f_write(FIL *file, const void *buffer, UINT size, UINT *done)
             if (shared_overlay_limit ? overlay_written_total >= shared_overlay_limit :
                                 medium->written >= MAX_WRITTEN_SECTORS)
                 return overlay_failure(medium, FR_NOT_ENOUGH_CORE,
-                                       "Bare86: guest disk RAM overlay sector limit reached\n");
+                                       "Fenix86: guest disk RAM overlay sector limit reached\n");
             /* Group allocations to keep the firmware heap's first-fit walk
              * bounded when Windows writes thousands of small sectors. */
             if (!medium->batch || medium->batch->used == OVERLAY_BATCH_SECTORS) {
                 OverlayBatch *next = allocate_overlay_batch();
                 if (!next)
                     return overlay_failure(medium, FR_NOT_ENOUGH_CORE,
-                                           "Bare86: guest disk RAM overlay allocation failed\n");
+                                           "Fenix86: guest disk RAM overlay allocation failed\n");
                 next->used = 0;
                 medium->batch = next;
             }
             sector = &medium->batch->sectors[medium->batch->used];
             if (count != SECTOR_SIZE && !backing_read(medium, lba, 1, sector->data))
                 return overlay_failure(medium, FR_DISK_ERR,
-                                       "Bare86: guest disk RAM overlay backing read failed\n");
+                                       "Fenix86: guest disk RAM overlay backing read failed\n");
             ++medium->batch->used;
             unsigned index = bucket(lba);
             sector->lba = lba;

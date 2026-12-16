@@ -330,7 +330,7 @@ static uacpi_iteration_decision register_controller(void *user, uacpi_namespace_
     const EcRegisterPair *pair = memory ? &registers.mmio : &registers.ports;
     if (status == UACPI_STATUS_OK && pair->count == 2 && pair->address[0] != pair->address[1]) {
         if (register_endpoints(discovery->boot, node, pair->address[0], pair->address[1], memory, shared) && memory)
-            bare_serial("Bare86: host EC using CRS MMIO\n");
+            bare_serial("Fenix86: host EC using CRS MMIO\n");
     } else if (node == boot->node && (status == UACPI_STATUS_NOT_FOUND ||
                                       (status == UACPI_STATUS_OK && !registers.has_resources))) {
         uacpi_u64 uid;
@@ -350,7 +350,7 @@ unsigned bare_laptop_acpi_register_ec(const BareBoot *boot)
     const EcBootResources *ecdt = &discovery.ecdt;
     if (ecdt->use_fallback && controller_count < MAX_EC &&
         register_endpoints(boot, ecdt->node, ecdt->data, ecdt->control, ecdt->memory, ecdt->shared))
-        bare_serial(ecdt->memory ? "Bare86: host EC using ECDT MMIO\n" : "Bare86: host EC using ECDT I/O\n");
+        bare_serial(ecdt->memory ? "Fenix86: host EC using ECDT MMIO\n" : "Fenix86: host EC using ECDT I/O\n");
     return controller_count;
 }
 

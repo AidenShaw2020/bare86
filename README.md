@@ -1,28 +1,28 @@
 <p align="center">
-  <img src="native/assets/bare86-splash.png" alt="Bare86" width="300">
+  <img src="native/assets/fenix86-splash.png" alt="Fenix86" width="300">
 </p>
 
 <p align="center">
   <b>Boot DOS, Windows 9x, Windows 2000 or XP on an x86 PC without a host OS.</b><br>
-  Bare86 starts from BIOS or UEFI and gives your guest a virtual PC with VGA, Sound Blaster 16 and more.
+  Fenix86 starts from BIOS or UEFI and gives your guest a virtual PC with VGA, Sound Blaster 16 and more.
 </p>
 
 <p align="center">
-  <a href="#help-test-bare86"><img src="docs/assets/badge-project.svg" alt="Experimental project"></a>
-  <a href="https://github.com/AidenShaw2020/bare86/releases/tag/v0.1.0-alpha.2"><img src="docs/assets/badge-status.svg" alt="Active development"></a>
+  <a href="#help-test-fenix86"><img src="docs/assets/badge-project.svg" alt="Experimental project"></a>
+  <a href="https://github.com/AidenShaw2020/fenix86/releases/tag/v0.1.0-alpha.3"><img src="docs/assets/badge-status.svg" alt="Active development"></a>
   <a href="LICENSE"><img src="docs/assets/badge-license.svg" alt="GPL-3.0"></a>
-  <a href="https://github.com/AidenShaw2020/bare86/actions/workflows/firmware.yml"><img src="https://github.com/AidenShaw2020/bare86/actions/workflows/firmware.yml/badge.svg?branch=main" alt="Firmware build and tests"></a>
+  <a href="https://github.com/AidenShaw2020/fenix86/actions/workflows/firmware.yml"><img src="https://github.com/AidenShaw2020/fenix86/actions/workflows/firmware.yml/badge.svg?branch=main" alt="Firmware build and tests"></a>
 </p>
 
 <p align="center">
-  <a href="https://youtu.be/eN-OpiPS9L8"><b>Watch the 90-second demo</b></a> &nbsp; · &nbsp;
+  <a href="docs/media/Fenix86-trailer.mp4"><b>Watch the 90-second demo</b></a> &nbsp; · &nbsp;
   <a href="#quick-start"><b>Try it from USB</b></a> &nbsp; · &nbsp;
-  <a href="https://github.com/AidenShaw2020/bare86/releases/tag/v0.1.0-alpha.2"><b>Download alpha.2</b></a>
+  <a href="https://github.com/AidenShaw2020/fenix86/releases/tag/v0.1.0-alpha.3"><b>Download alpha.3</b></a>
 </p>
 
 | Prince of Persia | Tomb Raider | Need for Speed III |
 |:---:|:---:|:---:|
-| https://github.com/user-attachments/assets/0d476338-08e1-40bc-9cd3-2d589398db36 | https://github.com/user-attachments/assets/6d9767f0-66fe-48a4-83b0-327d89d82c9c | https://github.com/user-attachments/assets/223a99a7-9e4b-4190-a99c-d836dd007ba7 |
+| [![Play prince of persia](docs/tested-devices/asus-eee-pc-1005ha/video/05-prince-of-persia.jpg)](docs/tested-devices/asus-eee-pc-1005ha/video/05-prince-of-persia.mp4) | [![Play tombraider dos glide](docs/tested-devices/dell-wyse-3040/video/05-tombraider-dos-glide.jpg)](docs/tested-devices/dell-wyse-3040/video/05-tombraider-dos-glide.mp4) | [![Play nfs3 windows2000 dx5](docs/tested-devices/dell-wyse-3040/video/07-nfs3-windows2000-dx5.jpg)](docs/tested-devices/dell-wyse-3040/video/07-nfs3-windows2000-dx5.mp4) |
 | [ASUS Eee PC · DOS · 12 s](docs/tested-devices/asus-eee-pc-1005ha/video/05-prince-of-persia.mp4) | [Dell Wyse · DOS Glide · 11 s](docs/tested-devices/dell-wyse-3040/video/05-tombraider-dos-glide.mp4) | [Dell Wyse · Windows 2000 · 24 s](docs/tested-devices/dell-wyse-3040/video/07-nfs3-windows2000-dx5.mp4) |
 
 On the [Dell Wyse 3040](docs/tested-devices/dell-wyse-3040/), Need for Speed III
@@ -33,37 +33,37 @@ ran in DOS, but Doom reached only **1.91 FPS** in a sound-off timedemo.
 
 ## Quick start
 
-**Test your PC without installing Bare86.** This is an
+**Test your PC without installing Fenix86.** This is an
 experimental preview. Back up your data and use a spare USB drive of at least 2 GB.
 
-1. [Download the alpha.2 installer ZIP](https://github.com/AidenShaw2020/bare86/releases/download/v0.1.0-alpha.2/bare86-installer-universal.img.zip)
-   (356 MB). [Check its SHA-256](https://github.com/AidenShaw2020/bare86/releases/download/v0.1.0-alpha.2/bare86-installer-universal.img.zip.sha256)
-   and extract `bare86-installer-universal.img` (1.31 GB).
+1. [Download the alpha.3 installer ZIP](https://github.com/AidenShaw2020/fenix86/releases/download/v0.1.0-alpha.3/fenix86-installer-universal.img.zip)
+   (354 MB). [Check its SHA-256](https://github.com/AidenShaw2020/fenix86/releases/download/v0.1.0-alpha.3/SHA256SUMS.txt)
+   and extract `fenix86-installer-universal.img` (1.32 GB).
 2. Write the IMG to the USB drive with a raw image writer such as Rufus.
    **This erases the selected drive.** Check its model and capacity before writing.
 3. Select the USB drive in your PC's boot menu. Choose **Hardware test** in
-   Bare86. Stay out of the installation and formatting menus during the test.
+   Fenix86. Stay out of the installation and formatting menus during the test.
 
 To run your own DOS or Windows media, start the [Live USB image](#boot-media)
 and press **Win+F12** for Disk Manager. **Win+F11** opens Settings.
 No guest OS or games are included. See [installation and updates](native/README.md#installation-from-bios-or-uefi)
 when you are ready to use a dedicated disk.
 
-## Help test Bare86
+## Help test Fenix86
 
 We welcome successful tests as well as bug reports. In the installer, open
 [Debug](native/README.md#debug) and select **Computer Info** or **Run all**.
 Choose **Export all** to save results in `LOGS` on the USB drive.
 Remove personal identifiers before sharing any excerpts.
 
-[Report hardware compatibility](https://github.com/AidenShaw2020/bare86/issues/new?template=hardware.yml)
-or [open a bug report](https://github.com/AidenShaw2020/bare86/issues/new).
+[Report hardware compatibility](https://github.com/AidenShaw2020/fenix86/issues/new?template=hardware.yml)
+or [open a bug report](https://github.com/AidenShaw2020/fenix86/issues/new).
 See the [hardware testing guide](docs/hardware-testing.md) for what to check.
 
 ## How it works
 
-Bare86 grew out of [wyseDOS](https://github.com/AidenShaw2020/wysedos).
-The original project targets the Dell Wyse 3040. Bare86 adds native host
+Fenix86 grew out of [wyseDOS](https://github.com/AidenShaw2020/wysedos).
+The original project targets the Dell Wyse 3040. Fenix86 adds native host
 drivers and boot paths for a wider range of IA-32 and x86-64 machines.
 
 | Guest system | Graphics path | Driver notes |
@@ -74,28 +74,28 @@ drivers and boot paths for a wider range of IA-32 and x86-64 machines.
 
 ## Architecture
 
-Bare86 starts from the PC firmware. Inside the virtual PC, SeaBIOS boots
+Fenix86 starts from the PC firmware. Inside the virtual PC, SeaBIOS boots
 the guest OS from a virtual disk or removable media.
 
-[![BIOS or UEFI starts Bare86. SeaBIOS boots the guest. Bare86 maps virtual devices and CPU execution to the physical PC.](docs/assets/architecture.svg)](docs/assets/architecture.svg)
+[![BIOS or UEFI starts Fenix86. SeaBIOS boots the guest. Fenix86 maps virtual devices and CPU execution to the physical PC.](docs/assets/architecture.svg)](docs/assets/architecture.svg)
 
-Bare86 selects the CPU backend at startup. Graphics acceleration depends
+Fenix86 selects the CPU backend at startup. Graphics acceleration depends
 on the guest driver, the operation and the host GPU.
 
 ## Documentation
 
 | Guide | Contents |
 |---|---|
-| [Documentation index](docs/index.md) | Bare86 guides and original wyseDOS references |
+| [Documentation index](docs/index.md) | Fenix86 guides and original wyseDOS references |
 | [Installation](native/README.md#installation-from-bios-or-uefi) | Boot media, installation and firmware updates |
-| [Guest drivers](native/README.md#bare86-driver-cd) | DOS mouse, USB and Windows display drivers |
+| [Guest drivers](native/README.md#fenix86-driver-cd) | DOS mouse, USB and Windows display drivers |
 | [Tested devices](docs/tested-devices/) | Gameplay videos and measurements on physical PCs |
 | [Hardware](native/hardware.md) | Native storage, sound, networking and graphics |
 | [Testing](docs/testing.md) | QEMU, hosted tests and firmware requirements |
 
 ## Building from source
 
-Use Git Bash on Windows with Git, Python 3.11 or later and LLVM. [GitHub Actions](https://github.com/AidenShaw2020/bare86/actions/workflows/firmware.yml)
+Use Git Bash on Windows with Git, Python 3.11 or later and LLVM. [GitHub Actions](https://github.com/AidenShaw2020/fenix86/actions/workflows/firmware.yml)
 builds BIOS and UEFI for IA-32 and x64 and runs two hosted video tests.
 It does not package or publish releases. The build checks the pinned revisions
 of uACPI, lwIP and NTFS-3G.
@@ -120,8 +120,8 @@ Extract compressed downloads before writing them. The table names the images ins
 
 | Image | Purpose |
 |---|---|
-| `bare86-installer-universal.img` | Install from BIOS or UEFI. The installer chooses the layout for 512-byte or native 4Kn target disks. |
-| `bare86-live-usb.img` | Start Bare86 from USB without installing it. |
+| `fenix86-installer-universal.img` | Install from BIOS or UEFI. The installer chooses the layout for 512-byte or native 4Kn target disks. |
+| `fenix86-live-usb.img` | Start Fenix86 from USB without installing it. |
 
 The installer uses one target disk. The Live USB image starts with a blank
 16 MiB guest disk in RAM. Use Disk Manager to attach your own bootable
@@ -131,8 +131,8 @@ To build boot media with your own inline guest image, follow the
 [build guide](native/README.md#build) to create `dos.pak`, then run
 
 ```sh
-python native/install-image.py work/bare86-live-usb.img --payload efi/build/native-laptop/dos.pak
-python native/install-image.py work/bare86-installer-universal.img --payload efi/build/native-laptop/dos.pak --installer
+python native/install-image.py work/fenix86-live-usb.img --payload efi/build/native-laptop/dos.pak
+python native/install-image.py work/fenix86-installer-universal.img --payload efi/build/native-laptop/dos.pak --installer
 ```
 
 Supply your own guest media. Generated disk images and the external GPU
@@ -145,11 +145,11 @@ The [unified GPU implementation](native/gpu_universal/) covers Intel, AMD and
 NVIDIA devices. Host tests exercise command generation and shader behavior
 across 35 GPU architectures. QEMU covers boot, installation and guest operation.
 
-Two [physical PCs](docs/tested-devices/) have run Bare86 via PXE. The ASUS
+Two [physical PCs](docs/tested-devices/) ran earlier builds via PXE. The ASUS
 tested BIOS, IA-32 and software CPU emulation. The Dell tested UEFI, x64,
 Intel VT-x and Intel Gen8 graphics. These runs used test builds. They do
 not validate every GPU, every guest OS or a physical installation from the
-exact alpha.2 USB image. The release images were tested in QEMU.
+exact alpha.3 USB image. The release images were tested in QEMU.
 
 ## Repository layout
 
@@ -165,7 +165,7 @@ exact alpha.2 USB image. The release images were tested in QEMU.
 
 ## Acknowledgements and licence
 
-Bare86 builds on [wyseDOS](https://github.com/AidenShaw2020/wysedos).
+Fenix86 builds on [wyseDOS](https://github.com/AidenShaw2020/wysedos).
 The original project has its own repository and release history.
 The native build uses [uACPI](LICENSES/uacpi.txt),
 [lwIP](LICENSES/lwip.txt) and [NTFS-3G](LICENSES/ntfs-3g.txt).
@@ -219,4 +219,6 @@ Bundled components retain their own licences.
 
 ## Media
 
-- [Bare86 video on YouTube](https://youtu.be/eN-OpiPS9L8)
+Open [the video gallery](docs/media/index.html) in a local checkout to play all 14 recordings and the trailer.
+
+- [Fenix86 trailer (90 seconds, MP4)](docs/media/Fenix86-trailer.mp4)

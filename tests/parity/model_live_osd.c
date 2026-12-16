@@ -32,12 +32,13 @@ typedef struct {
     Widget path[ROUTE_DEPTH];
     unsigned codec, group, length, pin_caps;
     HdaDisplay link;
-    bool amd, headphones;
+    bool amd, headphones, ddi_pcm;
 } HdaRoute;
 
 typedef struct HdaController {
     struct HdaController *next;
     unsigned codec, codecs, amd_display_codecs, intel_display_codecs, intel_widget_refusals, pci_address;
+    unsigned codec_ids[16], subsystem;
     HdaRoute route;
     bool capable, command_failed, pcm_failed;
 } HdaController;
@@ -47,7 +48,15 @@ static HdaController *command = &ctrl, *output = &ctrl;
 static bool analog_muted;
 static bool pcm_handoff_uncertain;
 static BareHdaAnalogPreference analog_preference;
-static struct { struct { unsigned audio_pci; } gpu_route; } display;
+enum { BARE_DISPLAY_LINK_DP = 3 };
+static struct {
+    struct { unsigned audio_pci, port, link; } gpu_route;
+    unsigned s3_port;
+    HdaController *intel_display_controller;
+} display;
+bool bare_hda_display_present(HdaVerb v, unsigned pin) { (void)v; (void)pin; return false; }
+bool bare_display_ddi_pcm_start(unsigned port) { (void)port; return false; }
+void bare_display_ddi_pcm_stop(unsigned port) { (void)port; }
 
 typedef struct {
     uint8_t codec, node;
@@ -67,7 +76,7 @@ typedef struct {
     bool config_read, sense_read, digital;
     uint32_t pin_ctl, conv_stream;
 } Pin;
-static Pin pins[2][10];
+static Pin pins[2][0x17];
 static unsigned setup_calls, switches, mutes, resumes, s3_mutes, s3_restored;
 static unsigned refuse_setup_pin;
 static unsigned fail_verb_count;
@@ -82,11 +91,11 @@ static bool str_eq(const char *a, const char *b)
 
 static void bare_serial(const char *s)
 {
-    if (str_eq(s, "Bare86: HDA analog output switched\n")) ++switches;
-    else if (str_eq(s, "Bare86: HDA analog output muted\n")) ++mutes;
-    else if (str_eq(s, "Bare86: HDA analog output resumed\n")) ++resumes;
-    else if (str_eq(s, "Bare86: S3 HDA analog output muted\n")) ++s3_mutes;
-    else if (str_eq(s, "Bare86: S3 hda dma restored\n")) ++s3_restored;
+    if (str_eq(s, "Fenix86: HDA analog output switched\n")) ++switches;
+    else if (str_eq(s, "Fenix86: HDA analog output muted\n")) ++mutes;
+    else if (str_eq(s, "Fenix86: HDA analog output resumed\n")) ++resumes;
+    else if (str_eq(s, "Fenix86: S3 HDA analog output muted\n")) ++s3_mutes;
+    else if (str_eq(s, "Fenix86: S3 hda dma restored\n")) ++s3_restored;
 }
 
 static bool verb(unsigned node, unsigned v, unsigned p, uint32_t *out)
@@ -99,12 +108,12 @@ static bool verb(unsigned node, unsigned v, unsigned p, uint32_t *out)
     }
     if (command->codec >= 2)
         return false;
-    if (v == 0xf1c && node < 10) {
+    if (v == 0xf1c && node < 0x17) {
         pins[command->codec][node].config_read = true;
         if (out) *out = pins[command->codec][node].config;
         return true;
     }
-    if (v == 0xf09 && node < 10) {
+    if (v == 0xf09 && node < 0x17) {
         pins[command->codec][node].sense_read = true;
         if (out) *out = pins[command->codec][node].sense;
         return true;
@@ -196,7 +205,7 @@ static bool simulate_s3_analog_resume(bool pcm_ok)
         } else {
             __atomic_store_n(&analog_muted, false, __ATOMIC_RELEASE);
             scan_analog_jacks();
-            bare_serial("Bare86: S3 hda dma restored\n");
+            bare_serial("Fenix86: S3 hda dma restored\n");
         }
     } else if (!command->command_failed && command->route.link == HDA_NO_DISPLAY) {
         scan_analog_jacks();
@@ -205,7 +214,7 @@ static bool simulate_s3_analog_resume(bool pcm_ok)
             ok = false;
         } else {
             __atomic_store_n(&analog_muted, true, __ATOMIC_RELEASE);
-            bare_serial("Bare86: S3 HDA analog output muted\n");
+            bare_serial("Fenix86: S3 HDA analog output muted\n");
         }
     } else {
         ok = false;
@@ -365,5 +374,20 @@ void start(void)
     pins[0][JACK].pin_caps = 0; /* Codec vanishes on wake. */
     check(!simulate_s3_analog_resume(true) && s3_mutes == 0 && analog.next_poll == 0, 33);
 
+    /* A board-specific dock line out must not override any other machine. */
+    reset();
+    const unsigned dock = 0x16;
+    pins[0][dock].config = 0x40f001f0;
+    pins[0][dock].sense = 1u << 31;
+    const unsigned caps = PIN_OUT | PIN_PRESENT;
+    ctrl.codec_ids[0] = 0x14f150f4;
+    check(analog_pin_priority(dock, caps, BARE_HDA_ANALOG_AUTO) == ANALOG_SKIP, 34);
+    ctrl.subsystem = 0x8079103c;
+    check(analog_pin_priority(dock, caps, BARE_HDA_ANALOG_AUTO) == ANALOG_CONNECTED, 35);
+    pins[0][dock].sense = 0;
+    check(analog_pin_priority(dock, caps, BARE_HDA_ANALOG_AUTO) == ANALOG_SKIP, 36);
+    pins[0][dock].sense = 1u << 31;
+    ctrl.codec_ids[0] = 0x14f150f3;
+    check(analog_pin_priority(dock, caps, BARE_HDA_ANALOG_AUTO) == ANALOG_SKIP, 37);
     ExitProcess(0);
 }

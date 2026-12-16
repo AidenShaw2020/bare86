@@ -1,9 +1,9 @@
-Bare86 driver bundle
+Fenix86 driver bundle
 ====================
-Mount the Bare86 driver CD in Disk Manager (Win+F12).
+Mount the Fenix86 driver CD in Disk Manager (Win+F12).
 Install the operating system first. Copy drivers to its disk only as needed.
 
-VELOCITY Modified Velocity9x Windows 98 3D driver for Bare86 WGPU.
+VELOCITY Modified Velocity9x Windows 98 3D driver for Fenix86 WGPU.
          Select VELOCITY9X.INF. Read WYSE.TXT and RECOVER.TXT first.
          Direct3D, Windows Glide and OpenGL share the render channel.
          GPLv3 license, third-party notices and corresponding modified
@@ -13,7 +13,7 @@ USBDOS   Bret Johnson's DOS USB drivers, including their documentation.
          Copy USBDOS and the batch files to C:\DRIVERS, then run USBON.BAT
          from real DOS. USB flash disks receive a
          free drive letter automatically, without choosing them in OSD.
-         LowMemory:Yes is required by Bare86's bounded guest DMA.
+         LowMemory:Yes is required by Fenix86's bounded guest DMA.
          These drivers use the virtual UHCI controller, not physical HID.
 CTMOUSE  CuteMouse 2.1 beta 4. Run CTMOUSE\CTMOUSE.EXE /P.
          The binary matches the version tested on the Dell Wyse 3040. GPL sources

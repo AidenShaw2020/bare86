@@ -229,7 +229,7 @@ struct CPUI386 {
 	 * number actually retired. */
 	u32 njl_pos;
 
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
 	/*
 	 * The Wyse port runs the guest on the real CPU under VT-x and uses this
 	 * interpreter only for stretches of code that touch emulated memory
@@ -242,18 +242,18 @@ struct CPUI386 {
 	int burst_quiet_max;    /* end the burst after this many */
 	u32 burst_mmio;         /* bumped by the emulated memory callbacks */
 	u32 burst_mmio_seen;
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
 	unsigned device_repeat_limit;
 #endif
 #endif
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     uword vga_rom_size;
 #endif
 };
 
 typedef struct CPUI386 CPUI386;
 
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
 /* Guest CPU state as VT-x holds it; segment access rights in VMCS format
  * (bit 16 = unusable). */
 typedef struct {
@@ -267,7 +267,7 @@ typedef struct {
 
 void cpui386_import_state(CPUI386 *cpu, const WyseCpuState *s);
 void cpui386_export_state(CPUI386 *cpu, WyseCpuState *s);
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
 /* A nonzero repeat limit applies to a single step. */
 unsigned cpui386_step_device(CPUI386 *cpu, bool vga_burst, unsigned repeat_limit);
 #else

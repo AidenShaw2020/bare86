@@ -16,7 +16,7 @@ try {
         $env:PATH = (Join-Path $resource 'lib/windows') + ';' + $env:PATH
     }
     if ($Native) {
-        $extra += @('-DBARE86_BUILD=1', '-DVOODOO_PORT_NO_JIT=1')
+        $extra += @('-DFENIX86_BUILD=1', '-DVOODOO_PORT_NO_JIT=1')
         $suffix += '-native'
     }
     $coreSources = Get-ChildItem 'pc/voodoo/86box/*.c' | ForEach-Object { $_.FullName }

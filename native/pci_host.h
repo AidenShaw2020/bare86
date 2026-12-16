@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_PCI_HOST_H
-#define BARE86_PCI_HOST_H
+#ifndef FENIX86_PCI_HOST_H
+#define FENIX86_PCI_HOST_H
 
 #include "boot.h"
 

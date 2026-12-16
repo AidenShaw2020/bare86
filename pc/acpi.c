@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "acpi_tables.h"
-#ifdef BARE86_LAPTOP_ACPI
+#ifdef FENIX86_LAPTOP_ACPI
 #define acpi_tables acpi_laptop_tables
 #define acpi_rsdp acpi_laptop_rsdp
 #define acpi_loader acpi_laptop_loader
@@ -15,7 +15,7 @@
 #undef acpi_rsdp
 #undef acpi_loader
 #endif
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 #include "blockdev.h"
 #include "disk.h"
 #include "pci.h"
@@ -23,7 +23,7 @@
 
 static PC *machine;
 static uint16_t selector,pm_status,pm_enable,pm_control;
-#ifdef BARE86_LAPTOP_ACPI
+#ifdef FENIX86_LAPTOP_ACPI
 enum {
     LID_PRESENT = 1, LID_OPEN = 2, GPE_LID_CHANGED = 1, GPE_LID_ADDED = 2,
     GPE_AC_CHANGED = 4, GPE_BAT_CHANGED = 8,
@@ -46,7 +46,7 @@ static uint64_t timer_phase;
 static uint8_t apm_command;
 static unsigned enables,sleep_writes,fw_reads;
 typedef struct { const char *name;const uint8_t *data;unsigned len; } fw_file;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 static char bios_geometry[256];
 
 /* Infer the translated head count from exact MBR endpoints on 63-sector
@@ -98,13 +98,13 @@ static fw_file files[]={
     {"etc/acpi/tables",acpi_tables,sizeof(acpi_tables)},
     {"etc/acpi/rsdp",acpi_rsdp,sizeof(acpi_rsdp)},
     {"etc/table-loader",acpi_loader,sizeof(acpi_loader)},
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     {"bios-geometry", (const uint8_t *)bios_geometry, 0},
 #endif
 };
 static unsigned file_count = 3;
 
-#ifdef BARE86_LAPTOP_ACPI
+#ifdef FENIX86_LAPTOP_ACPI
 void acpi_select_laptop_profile(bool enabled)
 {
     laptop_profile = enabled;
@@ -117,7 +117,7 @@ void acpi_select_laptop_profile(bool enabled)
 }
 #endif
 
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 static void fw_set_bios_geometry(PC *pc)
 {
     unsigned length = 0;
@@ -164,12 +164,12 @@ static uint8_t fw_byte(void) {
 }
 static void sci_update(void) {
     bool pending = (pm_status & pm_enable & 0x0501) != 0;
-#ifdef BARE86_LAPTOP_ACPI
+#ifdef FENIX86_LAPTOP_ACPI
     pending |= (gpe_status & gpe_enable) != 0;
 #endif
     if (machine) i8259_set_irq(machine->pic,9,(pm_control&1) && pending);
 }
-#ifdef BARE86_LAPTOP_ACPI
+#ifdef FENIX86_LAPTOP_ACPI
 bool acpi_guest_controls_power(void)
 {
     return (pm_control & 1) != 0;
@@ -266,13 +266,13 @@ uint32_t acpi_timer_delay_us(void) {
 }
 void acpi_reset(PC *pc) {
     machine=pc;selector=offset=0;pm_status=pm_enable=pm_control=0;
-#ifdef BARE86_LAPTOP_ACPI
+#ifdef FENIX86_LAPTOP_ACPI
     gpe_status = gpe_enable = 0;
     battery_info_changed = battery_status_changed = adapter_added = 0;
     battery_latch = (AcpiBattery){0};
     memset(battery_trip, 0, sizeof(battery_trip));
 #endif
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     fw_set_bios_geometry(pc);
 #endif
     last_us=get_uticks();timer_phase=timer_value=0;apm_command=0;
@@ -281,7 +281,7 @@ void acpi_reset(PC *pc) {
 bool acpi_io_read(uint16_t port,unsigned size,uint32_t *value) {
     if (port==0x511 && size==1) { *value=fw_byte();return true; }
     if (port==0xb2 && size==1) { *value=apm_command;return true; }
-#ifdef BARE86_LAPTOP_ACPI
+#ifdef FENIX86_LAPTOP_ACPI
     if (laptop_profile && size==4 && port>=BATTERY_TRIP_BASE && port<BATTERY_TRIP_END && !(port & 3)) {
         *value=battery_trip[(port-BATTERY_TRIP_BASE)/4].point;
         return true;
@@ -297,7 +297,7 @@ bool acpi_io_read(uint16_t port,unsigned size,uint32_t *value) {
         /* DSDT SBAU._STA reads the fixed Sound Blaster presence bit. */
         if (p==0x0c && machine && machine->sb16_enabled) b=1;
         if (p==0x0d && machine) b=machine->floppy_drives;
-#ifdef BARE86_LAPTOP_ACPI
+#ifdef FENIX86_LAPTOP_ACPI
         if (laptop_profile) {
             if (p==0x0e && machine) b=machine->acpi_lid_state;
             if (p==0x10) b=gpe_status;
@@ -331,7 +331,7 @@ bool acpi_io_write(uint16_t port,unsigned size,uint32_t value) {
         if (value==0xf0) pm_control&=~1;
         sci_update();return true;
     }
-#ifdef BARE86_LAPTOP_ACPI
+#ifdef FENIX86_LAPTOP_ACPI
     if (laptop_profile && size==4 && port>=BATTERY_TRIP_BASE && port<BATTERY_TRIP_END && !(port & 3)) {
         if (machine && value<=INT32_MAX) {
             const unsigned slot = (port-BATTERY_TRIP_BASE)/4;
@@ -349,7 +349,7 @@ bool acpi_io_write(uint16_t port,unsigned size,uint32_t value) {
         if (p<2) pm_status&=~((uint16_t)b<<(8*p)); // W1C
         else if (p<4) { unsigned sh=8*(p-2);pm_enable=(pm_enable&~(0xffu<<sh))|((uint16_t)b<<sh); }
         else if (p<6) { unsigned sh=8*(p-4);cnt=(cnt&~(0xffu<<sh))|((uint16_t)b<<sh);cnt_written=true; }
-#ifdef BARE86_LAPTOP_ACPI
+#ifdef FENIX86_LAPTOP_ACPI
         else if (laptop_profile && p==0x10) gpe_status&=~b;
         else if (laptop_profile && p==0x11) gpe_enable=b&(GPE_LID_CHANGED|GPE_LID_ADDED|GPE_AC_CHANGED|GPE_BAT_CHANGED);
         else if (laptop_profile && p==0x17 && machine && b<ACPI_BATTERY_COUNT)

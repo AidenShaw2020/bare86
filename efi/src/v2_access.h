@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_V2_ACCESS_H
-#define BARE86_V2_ACCESS_H
+#ifndef FENIX86_V2_ACCESS_H
+#define FENIX86_V2_ACCESS_H
 #include <stdint.h>
 #include <stdbool.h>
 

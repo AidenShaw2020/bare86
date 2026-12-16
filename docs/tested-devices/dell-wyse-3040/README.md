@@ -2,7 +2,7 @@
 
 [Tested devices](../) · [Hardware test guide](../../hardware-testing.md) · [Documentation](../../index.md)
 
-Bare86 booted over the network and ran DOS, Windows 98 and Windows 2000 with VT-x. Quake exceeded the
+Fenix86 booted over the network and ran DOS, Windows 98 and Windows 2000 with VT-x. Quake exceeded the
 two earlier wyseDOS measurements on this machine. Performance also depends
 on how a game uses VGA memory, so those results apply to Quake alone.
 
@@ -16,24 +16,24 @@ on how a game uses VGA memory, so those results apply to Quake alone.
 
 ## DOS videos
 
-The players show the full recordings at their original speed. Larger clips
-are compressed for playback here. Links below the players open the original
-MP4 files. The capture rate includes duplicate
+For offline playback open [the gallery](../../media/index.html) in a local checkout.
+
+Select a preview for the full MP4 at the original speed. The capture rate includes duplicate
 frames. The game counters below measure a different quantity.
 
 | Doom | Quake 1.06 |
 |:---:|:---:|
-| https://github.com/user-attachments/assets/6d036a3c-0618-4183-8a90-2dece93052e6 | https://github.com/user-attachments/assets/0336cbb3-d4f6-4ee2-954b-2506b780c0ec |
+| [![Play doom full speed](video/01-doom-full-speed.jpg)](video/01-doom-full-speed.mp4) | [![Play quake comparison](video/02-quake-comparison.jpg)](video/02-quake-comparison.mp4) |
 | [Original MP4 · Doom · 22 s](video/01-doom-full-speed.mp4) | [Original MP4 · Quake 1.06 · 24 s](video/02-quake-comparison.mp4) |
 
 | Duke Nukem 3D | Tyrian 2000 |
 |:---:|:---:|
-| https://github.com/user-attachments/assets/cfcf693e-4833-4886-9e8a-dfb5ef205c0c | https://github.com/user-attachments/assets/9f9b0e86-b24f-4a72-910d-34f0c018db82 |
+| [![Play duke3d full speed](video/03-duke3d-full-speed.jpg)](video/03-duke3d-full-speed.mp4) | [![Play tyrian full speed](video/04-tyrian-full-speed.jpg)](video/04-tyrian-full-speed.mp4) |
 | [Original MP4 · Duke Nukem 3D · 25 s](video/03-duke3d-full-speed.mp4) | [Original MP4 · Tyrian 2000 · 25 s](video/04-tyrian-full-speed.mp4) |
 
 ## Measurements
 
-| Game and scene | Bare86 on this Dell | Earlier wyseDOS result |
+| Game and scene | Fenix86 on this Dell | Earlier wyseDOS result |
 |---|---:|---:|
 | Quake 1.06, demo1, 320 × 200 | **232.4 FPS** | 211.6 FPS |
 | Quake 1.06, demo1, 640 × 480 VESA | **21.4 FPS** | 21.1 FPS |
@@ -58,12 +58,12 @@ The timedemo result measures rendering throughput with sound disabled.
 
 ## Tomb Raider on DOS Glide
 
-https://github.com/user-attachments/assets/6d9767f0-66fe-48a4-83b0-327d89d82c9c
+[![Play tombraider dos glide](video/05-tombraider-dos-glide.jpg)](video/05-tombraider-dos-glide.mp4)
 
 [Original MP4 · 11-second run through Caves](video/05-tombraider-dos-glide.mp4)
 
 The CPU rendered the emulated Voodoo2 scene with Sound Blaster audio.
-At the stationary starting position, Bare86 completed 487 buffer swaps
+At the stationary starting position, Fenix86 completed 487 buffer swaps
 in 20.005 seconds and 487 in 20.001 seconds. That gives **24.34 and
 24.35 FPS**, compared with 21.95 FPS in wyseDOS. The video shows
 movement through the level. It uses the same settings as the separate
@@ -71,7 +71,7 @@ stationary measurements.
 
 ## Windows 98
 
-https://github.com/user-attachments/assets/4b862c04-77cd-4ccd-9112-c391030f2b35
+[![Play nfs3 windows98 dx5](video/06-nfs3-windows98-dx5.jpg)](video/06-nfs3-windows98-dx5.mp4)
 
 [Original MP4 · 18-second race clip](video/06-nfs3-windows98-dx5.mp4)
 
@@ -87,7 +87,7 @@ and crops the rows below it.
 
 ### Need for Speed III with Glide 3
 
-https://github.com/user-attachments/assets/23f6550a-8cd0-4f1a-a76b-39ebeba64e7a
+[![Play nfs3 windows98 glide3](video/08-nfs3-windows98-glide3.jpg)](video/08-nfs3-windows98-glide3.mp4)
 
 [Original MP4 · 18-second Glide 3 race clip](video/08-nfs3-windows98-glide3.mp4)
 
@@ -108,7 +108,7 @@ Leave `VOODOO2A.DLL` in place.
 
 ## Windows 2000
 
-https://github.com/user-attachments/assets/223a99a7-9e4b-4190-a99c-d836dd007ba7
+[![Play nfs3 windows2000 dx5](video/07-nfs3-windows2000-dx5.jpg)](video/07-nfs3-windows2000-dx5.mp4)
 
 [Original MP4 · 24-second Direct3D 5 race clip](video/07-nfs3-windows2000-dx5.mp4)
 

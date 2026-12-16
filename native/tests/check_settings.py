@@ -60,7 +60,7 @@ def boot(work, firmware, args, disk, payload, guest=None, restore=False, save=Fa
         efi.mkdir(parents=True)
         file = f"boot{arch}.efi"
         shutil.copyfile(OUTPUT / file, efi / file.upper())
-        shutil.copyfile(payload, work / "esp/BARE86.PAK")
+        shutil.copyfile(payload, work / "esp/FENIX86.PAK")
         shutil.copyfile(roms / "edk2-i386-vars.fd", work / "vars.fd")
         command += [
             "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={roms}/edk2-{kind}-code.fd",
@@ -80,17 +80,17 @@ def boot(work, firmware, args, disk, payload, guest=None, restore=False, save=Fa
             else:
                 ready = "guest WGPU rectangles and triangles OK"
             wait_serial(vm, serial, ready, 95)
-            wait_serial(vm, serial, "Bare86: settings disk ready", 20)
+            wait_serial(vm, serial, "Fenix86: settings disk ready", 20)
             if args.settings_controller == "ahci":
-                wait_serial(vm, serial, "Bare86: SATA settings disk selected", 10)
+                wait_serial(vm, serial, "Fenix86: SATA settings disk selected", 10)
             if guest is not None:
-                wait_serial(vm, serial, "Bare86: AHCI companion attached", 10)
+                wait_serial(vm, serial, "Fenix86: AHCI companion attached", 10)
             if restore:
-                wait_serial(vm, serial, "Bare86: saved settings restored", 10)
+                wait_serial(vm, serial, "Fenix86: saved settings restored", 10)
             if audio_route is not None:
                 logs = serial.read_bytes()
-                analog = b"Bare86: HDA analog PCM started" in logs
-                display_probe = b"Bare86: compatible HDMI/DisplayPort audio endpoint unavailable" in logs
+                analog = b"Fenix86: HDA analog PCM started" in logs
+                display_probe = b"Fenix86: compatible HDMI/DisplayPort audio endpoint unavailable" in logs
                 if (analog, display_probe) != audio_route:
                     raise AssertionError(f"unexpected host audio route in {work}")
             if restore and wgpu_mib is None and audio_route is None:
@@ -103,7 +103,7 @@ def boot(work, firmware, args, disk, payload, guest=None, restore=False, save=Fa
                     time.sleep(0.3)
 
                 key("meta_l-f11")
-                wait_serial(vm, serial, "Bare86: OSD opened", 15)
+                wait_serial(vm, serial, "Fenix86: OSD opened", 15)
                 if audio_route is not None:
                     for value in ("up", *route_keys):
                         key(value)
@@ -120,7 +120,7 @@ def boot(work, firmware, args, disk, payload, guest=None, restore=False, save=Fa
                     for value in ("tab", "right"):
                         key(value)
                 key("ret")
-                wait_serial(vm, serial, "Bare86: settings saved and verified", 20)
+                wait_serial(vm, serial, "Fenix86: settings saved and verified", 20)
                 monitor.call("screendump", filename="settings-saved.ppm")
             monitor.call("quit")
             vm.wait(timeout=10)

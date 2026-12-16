@@ -23,7 +23,7 @@ enum {
     PORT_CONNECTED = 1, PORT_ENABLED = 2, PORT_RESET = 1 << 4,
     PORT_CONNECTION_CHANGED = 1 << 17,
     PORT_POWER = 1 << 9, PORT_PRESERVE = PORT_POWER | (3 << 14) | (7 << 25),
-    RING_COUNT = 32, MAX_SCRATCHPADS = 32, MAX_SLOTS = 12, HID_REPORTS = 8,
+    RING_COUNT = 32, MAX_SCRATCHPADS = 64, MAX_SLOTS = 12, HID_REPORTS = 8,
     HUB_MAX_PORTS = 15, HUB_MAX_DEPTH = 5, HUB_STATUS_FALLBACK_US = 100000,
     HUB_PORT_CONNECTED = 1, HUB_PORT_ENABLED = 2, HUB_PORT_RESET = 0x10,
     HUB_PORT_LOW = 0x200, HUB_PORT_HIGH = 0x400, HUB_PORT_CHANGE = 1,
@@ -530,8 +530,10 @@ static bool optional_control(Controller *hc, Device *dev, uint32_t request, unsi
     return *accepted || (result == XHCI_STALL && recover_control_stall(hc, dev));
 }
 
-static Device *endpoint_zero(Controller *hc, DevicePath path, PortProtocol protocol, unsigned context_words)
+static Device *endpoint_zero(Controller *hc, DevicePath path, PortProtocol protocol, unsigned context_words,
+                             bool *address_failed)
 {
+    *address_failed = false;
     Trb event;
     if (!command(hc, TRB_ENABLE_SLOT, 0, protocol.slot_type << 16, &event))
         return NULL;
@@ -559,8 +561,10 @@ static Device *endpoint_zero(Controller *hc, DevicePath path, PortProtocol proto
     ep[2] = (uint32_t)dequeue;
     ep[3] = (uint32_t)(dequeue >> 32);
     ep[4] = 8;
-    if (!command(hc, TRB_ADDRESS_DEVICE, (uintptr_t)dev->input, slot << 24, &event))
+    if (!command(hc, TRB_ADDRESS_DEVICE, (uintptr_t)dev->input, slot << 24, &event)) {
+        *address_failed = true;
         return NULL;
+    }
     /* An enhanced-speed notification may update the reported ID at address time. */
     const unsigned actual_speed_id = (dev->output[0] >> 20) & 15;
     if (protocol_speed(protocol, actual_speed_id) != speed)
@@ -909,20 +913,20 @@ static void network_carrier(bool down)
     if (net.protocol == USB_NET_ASIX) {
         if (down)
             net.asix_rx.tail = net.asix_rx.tail_bytes = 0;
-        bare_serial(down ? "Bare86: USB AX88772 link down\n" : "Bare86: USB AX88772 link up\n");
+        bare_serial(down ? "Fenix86: USB AX88772 link down\n" : "Fenix86: USB AX88772 link up\n");
     } else if (net.protocol == USB_NET_RTL8152) {
         if (net.realtek_gigabit)
-            bare_serial(down ? "Bare86: USB RTL8153 link down\n" : "Bare86: USB RTL8153 link up\n");
+            bare_serial(down ? "Fenix86: USB RTL8153 link down\n" : "Fenix86: USB RTL8153 link up\n");
         else
-            bare_serial(down ? "Bare86: USB RTL8152 link down\n" : "Bare86: USB RTL8152 link up\n");
+            bare_serial(down ? "Fenix86: USB RTL8152 link down\n" : "Fenix86: USB RTL8152 link up\n");
     } else if (net.protocol == USB_NET_AX88179)
-        bare_serial(down ? "Bare86: USB AX88179 link down\n" : "Bare86: USB AX88179 link up\n");
+        bare_serial(down ? "Fenix86: USB AX88179 link down\n" : "Fenix86: USB AX88179 link up\n");
     else if (net.protocol == USB_NET_RNDIS)
-        bare_serial(down ? "Bare86: USB RNDIS link down\n" : "Bare86: USB RNDIS link up\n");
+        bare_serial(down ? "Fenix86: USB RNDIS link down\n" : "Fenix86: USB RNDIS link up\n");
     else if (net.protocol == USB_NET_NCM)
-        bare_serial(down ? "Bare86: USB CDC NCM link down\n" : "Bare86: USB CDC NCM link up\n");
+        bare_serial(down ? "Fenix86: USB CDC NCM link down\n" : "Fenix86: USB CDC NCM link up\n");
     else
-        bare_serial(down ? "Bare86: USB CDC ECM link down\n" : "Bare86: USB CDC ECM link up\n");
+        bare_serial(down ? "Fenix86: USB CDC ECM link down\n" : "Fenix86: USB CDC ECM link up\n");
 }
 
 static unsigned rndis_get(Controller *hc, Device *dev, unsigned control)
@@ -1489,10 +1493,10 @@ static int network_send(void *ctx, const uint8_t *frame, int length)
             static bool reported;
             if (!reported) {
                 bare_serial(net.protocol == USB_NET_ASIX ?
-                            "Bare86: USB AX88772 queued a second transmit frame\n" :
+                            "Fenix86: USB AX88772 queued a second transmit frame\n" :
                             net.protocol == USB_NET_AX88179 ?
-                            "Bare86: USB AX88179 queued a second transmit frame\n" :
-                            "Bare86: USB Realtek queued a second transmit frame\n");
+                            "Fenix86: USB AX88179 queued a second transmit frame\n" :
+                            "Fenix86: USB Realtek queued a second transmit frame\n");
                 reported = true;
             }
             return NE2000_TX_ACCEPTED;
@@ -1532,19 +1536,19 @@ bool bare_xhci_network_attach(NE2000State *card)
     net.bound = true;
     if (net.protocol == USB_NET_ASIX) {
         network_check_polled_link();
-        bare_serial("Bare86: USB AX88772 Ethernet attached\n");
+        bare_serial("Fenix86: USB AX88772 Ethernet attached\n");
     } else if (net.protocol == USB_NET_RTL8152) {
         network_check_polled_link();
-        bare_serial(net.realtek_gigabit ? "Bare86: USB RTL8153 Ethernet attached\n" :
-                                        "Bare86: USB RTL8152 Ethernet attached\n");
+        bare_serial(net.realtek_gigabit ? "Fenix86: USB RTL8153 Ethernet attached\n" :
+                                        "Fenix86: USB RTL8152 Ethernet attached\n");
     } else if (net.protocol == USB_NET_AX88179) {
         network_check_polled_link();
-        bare_serial("Bare86: USB AX88179 Ethernet attached\n");
+        bare_serial("Fenix86: USB AX88179 Ethernet attached\n");
     } else if (net.protocol == USB_NET_RNDIS)
-        bare_serial("Bare86: USB RNDIS Ethernet attached\n");
+        bare_serial("Fenix86: USB RNDIS Ethernet attached\n");
     else
-        bare_serial(net.protocol == USB_NET_NCM ? "Bare86: USB CDC NCM Ethernet attached\n" :
-                                                 "Bare86: USB CDC ECM Ethernet attached\n");
+        bare_serial(net.protocol == USB_NET_NCM ? "Fenix86: USB CDC NCM Ethernet attached\n" :
+                                                 "Fenix86: USB CDC ECM Ethernet attached\n");
     return true;
 }
 
@@ -1596,7 +1600,7 @@ static bool configure_hid(Controller *hc, Device *dev,
     }
     if (report_mode) {
         report_length = mouse.length;
-        bare_serial("Bare86: xHCI relative mouse wheel enabled\n");
+        bare_serial("Fenix86: xHCI relative mouse wheel enabled\n");
     } else {
         mouse = (BareUsbMouseLayout){0};
         if (!control_transfer(hc, dev, 0x0b21, endpoint.interface, 0))
@@ -1983,7 +1987,7 @@ static bool disable_slot(Controller *hc, unsigned slot)
     Trb event;
     if (!command(hc, TRB_DISABLE_SLOT, 0, slot << 24, &event)) {
         hc->rescan = false;
-        bare_serial("Bare86: xHCI slot could not be retired\n");
+        bare_serial("Fenix86: xHCI slot could not be retired\n");
         return false;
     }
     if (slot <= hc->slots) {
@@ -2223,7 +2227,7 @@ static bool configure_hub(Controller *hc, Device *dev, unsigned total)
     dev->hub_ports = ports;
     dev->hub_status = (Endpoint){.id = id, .cycle = 1};
     dev->hub_multi_tt = multi;
-    bare_serial(super ? "Bare86: xHCI SuperSpeed hub ready\n" : "Bare86: xHCI USB 2 hub ready\n");
+    bare_serial(super ? "Fenix86: xHCI SuperSpeed hub ready\n" : "Fenix86: xHCI USB 2 hub ready\n");
     return true;
 }
 
@@ -2373,9 +2377,28 @@ static void probe_device(Controller *hc, DevicePath path, PortProtocol protocol,
 {
     if (!path.speed_id || !path.speed)
         return;
-    Device *dev = endpoint_zero(hc, path, protocol, (hc->hcc & 4) ? 16 : 8);
+    bool address_failed;
+    const unsigned words = (hc->hcc & 4) ? 16 : 8;
+    Device *dev = endpoint_zero(hc, path, protocol, words, &address_failed);
+    /* A full-speed root device can still be recovering from firmware
+     * handoff. Retry only after releasing its old slot, never a hub or
+     * a storage transfer, and never retry a second time. */
+    if (!dev && address_failed && hc->rescan && !path.route && path.speed == 1 &&
+        path.root && hc->slot && disable_slot(hc, hc->slot)) {
+        hc->slot = 0;
+        volatile uint32_t *sc = root_port(hc, path.root - 1u);
+        const uint32_t state = *sc;
+        if (!(state & PORT_CONNECTED)) return;
+        *sc = (state & PORT_PRESERVE) | PORT_RESET;
+        if (!wait_bits(sc, PORT_RESET | PORT_ENABLED, PORT_ENABLED)) return;
+        const uint64_t start = bare_time_us();
+        while (bare_time_us() - start < 50000u) cpu_pause();
+        if (!(*sc & PORT_CONNECTED) || !(*sc & PORT_ENABLED) ||
+            ((*sc >> 10) & 15u) != path.speed_id) return;
+        dev = endpoint_zero(hc, path, protocol, words, &address_failed);
+    }
     if (dev) {
-        bare_serial("Bare86: xHCI USB device descriptor read\n");
+        bare_serial("Fenix86: xHCI USB device descriptor read\n");
         const unsigned device_class = dev->descriptor[4];
         const unsigned configs = dev->descriptor[17];
         const uint32_t usb_id = bare_rndis_read(dev->descriptor + 8);
@@ -2405,24 +2428,24 @@ static void probe_device(Controller *hc, DevicePath path, PortProtocol protocol,
                 if (hc->wants[i] && !hid[i].slot && configure_hid(hc, dev, path.speed, total, i)) {
                     hc->slot = 0;
                     queue_report(&hid[i]);
-                    bare_serial(i == HID_KEYBOARD ? "Bare86: xHCI boot keyboard ready\n" :
-                                                    "Bare86: xHCI boot mouse ready\n");
+                    bare_serial(i == HID_KEYBOARD ? "Fenix86: xHCI boot keyboard ready\n" :
+                                                    "Fenix86: xHCI boot mouse ready\n");
                     return;
                 }
             }
             if (probe_audio && configure_audio(hc, dev, total)) {
                 hc->slot = 0;
-                bare_serial("Bare86: xHCI USB audio endpoint ready\n");
+                bare_serial("Fenix86: xHCI USB audio endpoint ready\n");
                 if (audio_identity.valid) {
                     audio_identity.valid = false;
-                    bare_serial("Bare86: S3 USB audio rebound\n");
+                    bare_serial("Fenix86: S3 USB audio rebound\n");
                 }
                 return;
             }
             const unsigned target = free_storage_target();
             if (want_storage && target < storage_limit && configure_storage(hc, dev, total, target)) {
                 hc->slot = 0;
-                bare_serial("Bare86: xHCI USB bulk endpoints ready\n");
+                bare_serial("Fenix86: xHCI USB bulk endpoints ready\n");
                 return;
             }
             if (probe_network &&
@@ -2432,7 +2455,7 @@ static void probe_device(Controller *hc, DevicePath path, PortProtocol protocol,
             }
         }
     } else {
-        bare_serial("Bare86: xHCI USB device enumeration failed\n");
+        bare_serial("Fenix86: xHCI USB device enumeration failed\n");
     }
     if (hc->slot && disable_slot(hc, hc->slot))
         hc->slot = 0;
@@ -2528,7 +2551,7 @@ static void probe_port(Controller *hc, unsigned index, bool want_storage)
     if (!hc->rescan || hc->visited[index] || !(*sc & PORT_CONNECTED))
         return;
     hc->visited[index] = true;
-    bare_serial("Bare86: xHCI root port device detected\n");
+    bare_serial("Fenix86: xHCI root port device detected\n");
     const unsigned id = port_speed(sc);
     const PortProtocol protocol = port_protocol(hc, index + 1);
     const DevicePath path = {.root = index + 1, .speed_id = id, .speed = protocol_speed(protocol, id)};
@@ -2591,23 +2614,20 @@ static bool initialize(uintptr_t base, bool want_keyboard, bool want_mouse, bool
     bool ok = wait_bits(&REG(op, USBSTS), ST_HALTED, 0) &&
               command(&host, TRB_NOOP, 0, 0, &event);
     if (ok) {
-        bare_serial("Bare86: xHCI command ring ready\n");
-        bool powering = false;
+        bare_serial("Fenix86: xHCI command ring ready\n");
         if (hcc & 8) {
             for (unsigned i = 0; i < ports; ++i) {
                 volatile uint32_t *sc = &REG(op, PORTSC + i * PORT_STRIDE);
                 uint32_t state = *sc;
                 if (!(state & PORT_POWER)) {
                     *sc = (state & PORT_PRESERVE) | PORT_POWER;
-                    powering = true;
                 }
             }
         }
-        if (powering) {
-            uint64_t deadline = bare_time_us() + 100000;
-            while (bare_time_us() < deadline)
-                cpu_pause();
-        }
+        /* A controller reset can delay connection status even for ports
+         * already powered by firmware. Debounce once across all root ports
+         * before the initial scan, including fixed-power controllers. */
+        hub_delay(100000);
         for (unsigned i = 0; i < ports && host.rescan; ++i) {
             volatile uint32_t *sc = root_port(&host, i);
             uint32_t state = *sc;
@@ -2639,11 +2659,11 @@ void bare_xhci_start(bool high_mmio, bool want_keyboard, bool want_mouse, unsign
             bare_pci_enable_dma(device);
             host_pci = device;
             if (!initialize(base, want_keyboard, want_mouse, storage_limit != 0, want_audio, want_network))
-                bare_serial("Bare86: xHCI initialization failed\n");
+                bare_serial("Fenix86: xHCI initialization failed\n");
             return;
         }
     }
-    bare_serial("Bare86: xHCI controller unavailable\n");
+    bare_serial("Fenix86: xHCI controller unavailable\n");
 }
 
 static void push_report(Hid *device, const uint8_t *report)
@@ -2661,8 +2681,8 @@ static void hid_disconnect(Hid *device)
     device->read = device->write = 0;
     device->release = true;
     bare_serial(device->kind == HID_KEYBOARD ?
-                "Bare86: xHCI keyboard disconnected or transfer failed\n" :
-                "Bare86: xHCI mouse disconnected or transfer failed\n");
+                "Fenix86: xHCI keyboard disconnected or transfer failed\n" :
+                "Fenix86: xHCI mouse disconnected or transfer failed\n");
 }
 
 static void hid_completion(const Trb *event)
@@ -2683,8 +2703,8 @@ static void hid_completion(const Trb *event)
         queue_report(device);
         if (!device->received) {
             device->received = true;
-            bare_serial(i == HID_KEYBOARD ? "Bare86: xHCI keyboard report received\n" :
-                                             "Bare86: xHCI mouse report received\n");
+            bare_serial(i == HID_KEYBOARD ? "Fenix86: xHCI keyboard report received\n" :
+                                             "Fenix86: xHCI mouse report received\n");
         }
         return;
     }
@@ -2758,8 +2778,8 @@ static void transfer_completion(const Trb *event)
         }
         if (rate) {
             if (!audio.feedback_deadline)
-                bare_serial(audio.feedback_frame_bytes ? "Bare86: xHCI USB audio implicit feedback received\n" :
-                                                         "Bare86: xHCI USB audio feedback received\n");
+                bare_serial(audio.feedback_frame_bytes ? "Fenix86: xHCI USB audio implicit feedback received\n" :
+                                                         "Fenix86: xHCI USB audio feedback received\n");
             audio.feedback_rate = rate;
             audio.feedback_deadline = bare_time_us() + 3000000;
         }
@@ -2779,11 +2799,11 @@ static void transfer_completion(const Trb *event)
         if (code == XHCI_SUCCESS) {
             if (!audio.playing) {
                 audio.playing = true;
-                bare_serial("Bare86: xHCI USB audio packet delivered\n");
+                bare_serial("Fenix86: xHCI USB audio packet delivered\n");
             }
         } else if (code != XHCI_MISSED_SERVICE) {
             audio.failed = true;
-            bare_serial("Bare86: xHCI USB audio transfer failed\n");
+            bare_serial("Fenix86: xHCI USB audio transfer failed\n");
         }
         return;
     }
@@ -3221,7 +3241,7 @@ static bool s3_save_network(void)
             transfer_completion(&event);
         network_submit_waiting_frame();
         if (net.failed || bare_time_us() >= deadline) {
-            bare_serial("Bare86: S3 USB Ethernet transmit did not drain\n");
+            bare_serial("Fenix86: S3 USB Ethernet transmit did not drain\n");
             return false;
         }
         cpu_pause();
@@ -3278,8 +3298,8 @@ void bare_s3_xhci_abort(void)
     const bool disabled = s3_xhci_cut_dma();
     const bool halted = s3_xhci_halt();
     host.running = false;
-    bare_serial(disabled && halted ? "Bare86: S3 xhci dma cleaned\n" :
-                                    "Bare86: S3 xhci dma cleanup unconfirmed\n");
+    bare_serial(disabled && halted ? "Fenix86: S3 xhci dma cleaned\n" :
+                                    "Fenix86: S3 xhci dma cleanup unconfirmed\n");
 }
 
 bool bare_s3_xhci_resume(void)
@@ -3326,11 +3346,11 @@ bool bare_s3_xhci_resume(void)
     }
     s3.touched = false;
     if (bound)
-        bare_serial(net.slot ? "Bare86: S3 USB Ethernet rebound\n" :
-                               "Bare86: S3 USB Ethernet awaiting original adapter\n");
+        bare_serial(net.slot ? "Fenix86: S3 USB Ethernet rebound\n" :
+                               "Fenix86: S3 USB Ethernet awaiting original adapter\n");
     if (audio_identity.valid)
-        bare_serial("Bare86: S3 USB audio awaiting original device\n");
-    bare_serial("Bare86: S3 xhci rings restored\n");
+        bare_serial("Fenix86: S3 USB audio awaiting original device\n");
+    bare_serial("Fenix86: S3 xhci rings restored\n");
     return true;
 }
 
@@ -3356,7 +3376,7 @@ bool bare_s3_xhci_suspend(void)
     const bool disabled = s3_xhci_cut_dma();
     host.running = false;
     if (halted && disabled) {
-        bare_serial("Bare86: S3 xhci dma stopped\n");
+        bare_serial("Fenix86: S3 xhci dma stopped\n");
         return true;
     }
     /* An unsuccessful stop cannot be returned as an ordinary cancellation

@@ -275,8 +275,8 @@ static bool walk(const Plan *plan, Drive *target, unsigned mode, bool resume, ui
     UpgradeHash hash;
     if (mode == CALCULATE)
         upgrade_hash_init(&hash);
-    show(mode == CALCULATE ? "Bare86 BIOS updater: preparing slot\n" :
-         mode == PREFLIGHT ? "Bare86 BIOS updater: checking slot\n" : "Bare86 BIOS updater: copying slot\n");
+    show(mode == CALCULATE ? "Fenix86 BIOS updater: preparing slot\n" :
+         mode == PREFLIGHT ? "Fenix86 BIOS updater: checking slot\n" : "Fenix86 BIOS updater: copying slot\n");
     unsigned base = mode == CALCULATE ? 10 : mode == PREFLIGHT ? 45 : 65;
     unsigned previous = 101;
     uint32_t dst = plan->start + 1;
@@ -362,7 +362,7 @@ static bool install(Drive *source, Drive *target, const MediaHeader *header, boo
         }
         if (make_plan(&plan, source, target, header, guest, count, backup, active, size - 1) &&
             plan.end == start && walk(&plan, target, CALCULATE, false, sha) && same(sha, existing, 32)) {
-            show("Bare86 BIOS updater: already active\n");
+            show("Fenix86 BIOS updater: already active\n");
             return true;
         }
     } else if (rollback) {
@@ -387,11 +387,11 @@ static bool install(Drive *source, Drive *target, const MediaHeader *header, boo
     if (!walk(&plan, target, COPY, true, sha))
         return false;
     bar(85);
-    show("Bare86 BIOS updater: checking staged runtime\n");
+    show("Fenix86 BIOS updater: checking staged runtime\n");
     if (!active_digest(target, plan.start, plan.end, existing) ||
         !same(sha, existing, 32))
         return false;
-    show("Bare86 BIOS updater: slot verified\n");
+    show("Fenix86 BIOS updater: slot verified\n");
     for (unsigned i = 0; i < 440; ++i)
         backup[i] = template[i];
     for (unsigned i = 440; i < SECTOR; ++i)
@@ -413,7 +413,7 @@ void bios_installer_main(unsigned boot)
         rectangle(0, 0, 80, 480, BACKGROUND);
     }
     message("", "Reading the runtime package...", 0);
-    show("Bare86 BIOS updater: validating source\n");
+    show("Fenix86 BIOS updater: validating source\n");
     DriveParameters params;
     MediaHeader header;
     if (!parameters(boot, &params) || params.bytes_per_sector != SECTOR)
@@ -447,15 +447,15 @@ void bios_installer_main(unsigned boot)
                   can_restore[found-1] ? "Restore available" : "Installed");
     }
     if (!found) {
-        message("No matching Bare86 installation", "Only existing BIOS installations can be updated. Restart to exit.", 0);
-        show("Bare86 BIOS updater: no eligible target\n");
+        message("No matching Fenix86 installation", "Only existing BIOS installations can be updated. Restart to exit.", 0);
+        show("Fenix86 BIOS updater: no eligible target\n");
         return;
     }
-    show("Bare86 BIOS updater: select target\n");
+    show("Fenix86 BIOS updater: select target\n");
     unsigned chosen = select_update(names, found, false);
     if (chosen == found) goto canceled;
     const Target *choice = &targets[chosen];
-    show("Bare86 BIOS updater: select action\n");
+    show("Fenix86 BIOS updater: select action\n");
     unsigned action = update_action(&names[chosen], true, can_restore[chosen], false);
     if (!action) goto canceled;
     bool rollback = action == 2;
@@ -466,13 +466,13 @@ void bios_installer_main(unsigned boot)
         install_crc_update(UINT32_MAX, current, SECTOR) != choice->crc ||
         !install(&source, &target, &header, rollback)) {
         failure_screen("Update stopped", "Check the disk and available space before retrying.");
-        show("Bare86 BIOS updater: update failed\n");
+        show("Fenix86 BIOS updater: update failed\n");
         return;
     }
     popup(rollback ? "Rollback verified" : "Update verified");
     line(24, "Remove the USB drive before restarting.", WHITE);
     button(40, "Restart computer", true);
-    show(rollback ? "Bare86 BIOS updater: rollback verified\n" : "Bare86 BIOS updater: update verified\n");
+    show(rollback ? "Fenix86 BIOS updater: rollback verified\n" : "Fenix86 BIOS updater: update verified\n");
     while (key() != 13) { }
     out(0x64, 0xfe);
     out(0xcf9, 6);
@@ -480,9 +480,9 @@ void bios_installer_main(unsigned boot)
 
 invalid:
     message("Update package unavailable", "Check the USB drive and restart.", 0);
-    show("Bare86 BIOS updater: source validation failed\n");
+    show("Fenix86 BIOS updater: source validation failed\n");
     return;
 canceled:
     message("Update canceled", "No changes made. Restart to exit.", 0);
-    show("Bare86 BIOS updater: canceled\n");
+    show("Fenix86 BIOS updater: canceled\n");
 }

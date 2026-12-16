@@ -140,6 +140,15 @@ bool bare_uhci_audio_ready(void) { return false; }
 void bare_uhci_audio_pump(void (*fill)(int16_t *dst, int frames)) { (void)fill; }
 
 const uint8_t *bare_display_edid(size_t *length) { if (length) *length = 0; return NULL; }
+void bare_settings_ssp_start(void) {}
+bool lpe_power_gate(bool enable) { (void)enable; return false; }
+bool analog_power_gate(bool enable) { (void)enable; return false; }
+bool bare_hda_cta_stereo(const uint8_t cta[128]) { (void)cta; return false; }
+bool bare_display_ddi_pcm_start(unsigned port) { (void)port; return false; }
+bool bare_display_ddi_pcm_active(unsigned port) { (void)port; return false; }
+void bare_display_ddi_pcm_stop(unsigned port) { (void)port; }
+unsigned bare_display_ddi_edid(uint8_t edid[256], BareDisplayLink *source)
+{ (void)edid; (void)source; return 0; }
 BareDisplayAudioRoute bare_display_audio_route(void) { return (BareDisplayAudioRoute){0}; }
 BareDisplayLink bare_display_ddi_s3_link(unsigned port) { (void)port; return (BareDisplayLink)0; }
 bool bare_display_ddi_s3_audio_ready(unsigned port, BareDisplayLink link) { (void)port; (void)link; return false; }

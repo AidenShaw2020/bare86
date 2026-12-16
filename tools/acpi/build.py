@@ -8,7 +8,7 @@ root=Path(__file__).resolve().parent
 if len(sys.argv) not in (2,3) or sys.argv[2:] not in ([],['--laptop']):
     sys.exit('Usage: build.py path/to/iasl.exe [--laptop]')
 laptop=sys.argv[2:]==['--laptop']
-defines=['-D','BARE86_GUEST_LID'] if laptop else []
+defines=['-D','FENIX86_GUEST_LID'] if laptop else []
 subprocess.run([sys.argv[1],*defines,'-p',str(root/'dsdt'),str(root/'dsdt.asl')],check=True)
 dsdt=(root/'dsdt.aml').read_bytes()
 def header(sig,size,rev=1):

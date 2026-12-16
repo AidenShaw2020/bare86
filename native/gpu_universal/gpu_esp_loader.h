@@ -6,8 +6,8 @@
  * GPUFW/NV_TUR.PAK or NVIDIA Ampere/Ada/Blackwell 61.2 MiB GPUFW/NV_LIB3.PAK)
  * directly from the boot medium's FAT32 EFI System Partition (MBR type 0xEF)
  * within strict RAM ceilings, without violating the 16 MiB BIOS pre-boot limit. */
-#ifndef BARE86_GPU_ESP_LOADER_H
-#define BARE86_GPU_ESP_LOADER_H
+#ifndef FENIX86_GPU_ESP_LOADER_H
+#define FENIX86_GPU_ESP_LOADER_H
 
 #include "gpu_arch.h"
 #include "gpu_fw_loader.h"

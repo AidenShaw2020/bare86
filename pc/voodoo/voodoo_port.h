@@ -37,6 +37,7 @@ void voodoo_port_vram_written(struct voodoo_t *device, uint32_t address, unsigne
  * in the frame buffer (the GPU back end finishes here). */
 void voodoo_port_render_idle(struct voodoo_t *device);
 /* texture_cache[tmu][entry].data[first, end) was decoded anew */
+void voodoo_port_texture_written(struct voodoo_t *device);
 void voodoo_port_texture_decoded(struct voodoo_t *device, int tmu, int entry, uint32_t first, uint32_t end);
 uint8_t *voodoo_port_vram_pointer(struct voodoo_t *device, uint32_t address, unsigned width);
 void voodoo_port_packet(struct voodoo_t *device, uint32_t header);

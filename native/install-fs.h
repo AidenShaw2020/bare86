@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#ifndef BARE86_INSTALL_FS_H
-#define BARE86_INSTALL_FS_H
+#ifndef FENIX86_INSTALL_FS_H
+#define FENIX86_INSTALL_FS_H
 #include "efi.h"
 
 typedef struct EfiInstallFile {

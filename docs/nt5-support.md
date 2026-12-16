@@ -1,6 +1,6 @@
 # Windows 2000 / XP support
 
-> **wyseDOS reference.** This page describes the original Dell Wyse 3040 project. See the [Bare86 guides](index.md) for the current host and installation instructions.
+> **wyseDOS reference.** This page describes the original Dell Wyse 3040 project. See the [Fenix86 guides](index.md) for the current host and installation instructions.
 
 Windows 2000 and Windows XP have completed physical NTFS installation,
 restart, desktop boot and an unbuffered write, flush, reopen and read

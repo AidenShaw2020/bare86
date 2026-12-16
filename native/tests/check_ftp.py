@@ -79,7 +79,7 @@ def main():
                  '-drive', f'if=pflash,format=raw,unit=1,file={mode}-vars.fd']
     args += ['-drive', f'if=none,id=os,format=raw,file={disk.name}']
     if nv:
-        args += ['-device', 'nvme,serial=Bare86-test-1,drive=os,bootindex=2,logical_block_size=4096,physical_block_size=4096']
+        args += ['-device', 'nvme,serial=Fenix86-test-1,drive=os,bootindex=2,logical_block_size=4096,physical_block_size=4096']
     else:
         args += ['-device', 'ich9-ahci,id=sata', '-device', 'ide-hd,bus=sata.0,drive=os,bootindex=2']
     if opts.setup:
@@ -121,11 +121,11 @@ def main():
             wait_serial(p, log, 'FTP network ready', 45)
             ftp = ftplib.FTP(timeout=75)
             ftp.connect('127.0.0.1', 24210)
-            ftp.login('bare86', pw)
+            ftp.login('fenix86', pw)
             print('volumes', ftp.nlst(), flush=True)
             if opts.multi:
-                assert 'Bare86-Disk2' in ftp.nlst()
-            print('SYS', ftp.nlst('/Bare86')[:6], flush=True)
+                assert 'Fenix86-Disk2' in ftp.nlst()
+            print('SYS', ftp.nlst('/Fenix86')[:6], flush=True)
 
             def transfer(path):
                 data = secrets.token_bytes(2033 if opts.setup else 17402)
@@ -136,10 +136,10 @@ def main():
                 print('matched', path, ftp.size(path), flush=True)
                 ftp.delete(path)
             if opts.system_write:
-                transfer('/Bare86/TEST.TXT')
+                transfer('/Fenix86/TEST.TXT')
             else:
                 try:
-                    ftp.storbinary('STOR /Bare86/TEST.TXT', io.BytesIO(b'test'))
+                    ftp.storbinary('STOR /Fenix86/TEST.TXT', io.BytesIO(b'test'))
                 except ftplib.error_perm as ex:
                     assert str(ex).startswith('550')
                 else:

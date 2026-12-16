@@ -34,7 +34,7 @@
 
 #include "vga.h"
 #include "pci.h"
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
 #include "edid.h"
 #endif
 
@@ -446,7 +446,7 @@ static bool vbe_enabled(VGAState *s)
 }
 
 
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
 /* Single writer (guest register I/O), independent display core. A flip
  * releases the old front page for immediate reuse, even if the display
  * core is still converting its rows. Detect A -> B -> A as well. */
@@ -556,7 +556,7 @@ static void vbe_fixup_regs(VGAState *s)
 
     /* update vga state */
 //    r[VBE_DISPI_INDEX_VIRT_HEIGHT] = maxy;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     vbe_set_page(s, offset / 4, linelength);
 #else
     s->vbe_line_offset = linelength;
@@ -722,7 +722,7 @@ static void vga_text_refresh(VGAState *s,
     uint8_t *vga_ram, *dst;
     const uint8_t *font_ptr;
     uint32_t fgcol, bgcol, cursor_offset, cursor_start, cursor_end;
-#if defined(BARE86_BUILD) && !defined(SCALE_3_2) && !defined(SWAPXY) && !defined(FULL_UPDATE)
+#if defined(FENIX86_BUILD) && !defined(SCALE_3_2) && !defined(SWAPXY) && !defined(FULL_UPDATE)
     const bool incremental = s->setup_display;
 #else
     const bool incremental = false;
@@ -802,7 +802,7 @@ static void vga_text_refresh(VGAState *s,
     x1 = (fb_dev->width - width1) / 2;
     y1 = (fb_dev->height - height1) / 2;
     int stride = fb_dev->stride;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     /* Publish the text viewport just as the scanline and graphics paths do. */
     s->last_draw_x = x1;
     s->last_draw_y = y1;
@@ -1085,11 +1085,11 @@ static void vga_graphic_refresh(VGAState *s,
     uint32_t line_compare = s->cr[0x18] |
         ((s->cr[0x07] & 0x10) << 4) |
         ((s->cr[0x09] & 0x40) << 3);
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     const uint32_t page_seq = __atomic_load_n(&s->vbe_page_seq, __ATOMIC_ACQUIRE);
 #endif
     if (vbe_enabled(s)) {
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
         line_offset = __atomic_load_n(&s->vbe_line_offset, __ATOMIC_ACQUIRE);
         start_addr = __atomic_load_n(&s->vbe_start_addr, __ATOMIC_ACQUIRE);
 #else
@@ -1260,7 +1260,7 @@ static void vga_graphic_refresh(VGAState *s,
     const int vbe_rows = vbe_enabled(s) && xdiv == 1 && vbe_bytes > 0;
     const size_t vbe_row_bytes = (size_t)w * (size_t)vbe_bytes;
     int dirty_first = h, dirty_last = -1;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     bool captured = false;
     const bool planar_rows = !vbe_enabled(s) && shift_control == 0 &&
         ((pan & 15) == 0 || (pan & 15) >= 8) && s->vga_ram_size >= 0x40000;
@@ -1304,7 +1304,7 @@ static void vga_graphic_refresh(VGAState *s,
         }
         s->vbe_shadow_writes = g_vram_writes;
         memcpy(s->vbe_shadow_key, key, sizeof key);
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
         /* For a linear page flip, take a single copy before the costlier
          * conversion. The old page can safely be reused once copied. */
         if (full_update && s->vbe_shadow && !multi_scan &&
@@ -1479,7 +1479,7 @@ static void vga_graphic_refresh(VGAState *s,
             const uint8_t *src = vram + addr;
             if (!full_update && vbe_row_same(src, shadow, vbe_row_bytes))
                 goto row_done;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
             if (!captured)
 #endif
                 memcpy(shadow, src, vbe_row_bytes);
@@ -1571,7 +1571,7 @@ static void vga_graphic_refresh(VGAState *s,
             const uint8_t *planes = vram;
             uint32_t plane_start = addr, plane_mask = addr_wrap;
             uint32_t plane_size = (uint32_t)s->vga_ram_size;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
             if (planar_rows && s->vbe_shadow) {
                 uint8_t *shadow = s->vbe_shadow + (size_t)y * planar_row_bytes;
                 size_t first = 0x40000u - addr;
@@ -1827,7 +1827,7 @@ static void vga_graphic_refresh(VGAState *s,
      */
 #if !defined(SCALE_3_2) && !defined(SWAPXY) && BPP == 32
     bool cached_rows = vbe_rows;
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
     if (vbe_rows && !captured && !vbe_page_stable(s, page_seq))
         return;
     cached_rows |= planar_rows;
@@ -1835,14 +1835,14 @@ static void vga_graphic_refresh(VGAState *s,
     if (cached_rows && s->vbe_shadow && !full_update) {
         if (dirty_last >= dirty_first)
             redraw_func(opaque, draw_x, draw_y + dirty_first, w, dirty_last - dirty_first + 1);
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
         else if (planar_rows) {
             g_vga_refresh_skips++;
             static bool announced;
             if (!announced) {
                 announced = true;
                 extern void bare_serial(const char *);
-                bare_serial("Bare86: unchanged planar frame skipped\n");
+                bare_serial("Fenix86: unchanged planar frame skipped\n");
             }
         }
 #endif
@@ -2084,7 +2084,7 @@ void vga_refresh(VGAState *s,
 #endif
 
     if (graphic_mode != s->graphic_mode) {
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
         /* A 16-colour client may fill the planes before replacing the
          * text DAC. Keep the normal mode-change clear until the first
          * palette arrives. A client using the default palette must
@@ -2109,7 +2109,7 @@ void vga_refresh(VGAState *s,
         hwvga_fetch(s);
 #endif
     if (s->graphic_mode == 2) {
-#if defined(BARE86_BUILD)
+#if defined(FENIX86_BUILD)
         if (s->planar_pending) {
             if (!vbe_enabled(s) && !(s->sr[4] & 8) && !(s->gr[5] & 0x60) &&
                 vga_refresh_t0 - s->planar_start < 100000u &&
@@ -2588,13 +2588,13 @@ void vbe_write(VGAState *s, uint32_t offset, uint32_t val)
         case VBE_DISPI_INDEX_X_OFFSET:
         case VBE_DISPI_INDEX_Y_OFFSET:
         {
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
             const uint32_t previous = __atomic_load_n(&s->vbe_page_seq, __ATOMIC_RELAXED);
 #endif
             s->vbe_regs[s->vbe_index] = val;
             vbe_fixup_regs(s);
             vbe_update_vgaregs(s);
-#ifdef BARE86_BUILD
+#ifdef FENIX86_BUILD
             extern bool g_bare_vga_worker;
             extern void pc_vga_request(int);
             if (g_bare_vga_worker && s->vbe_index == VBE_DISPI_INDEX_Y_OFFSET &&
@@ -3185,7 +3185,7 @@ PCIDevice *vga_pci_init(VGAState *s, PCIBus *bus,
     pci_register_bar(d, 0, bar_size, PCI_ADDRESS_SPACE_MEM, o, set_bar);
 #if defined(WYSE_BUILD)
     pci_register_bar(d, 2, 4096, PCI_ADDRESS_SPACE_MEM, o, set_bar);
-#elif defined(BARE86_BUILD)
+#elif defined(FENIX86_BUILD)
     if (guest_edid_available())
         pci_register_bar(d, 2, 4096, PCI_ADDRESS_SPACE_MEM, o, set_bar);
 #endif
@@ -3880,7 +3880,7 @@ const uint8_t * vga_get_font_ptr(VGAState *s, uint8_t ch, int attr_bit3)
     return s->vga_ram + slot * 8192 * 4 + 2 + (uint32_t)ch * 32 * 4;
 }
 
-#if defined(WYSE_BUILD) || defined(BARE86_BUILD)
+#if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
 /*
  * Whether a byte the CPU writes at A0000 now lands, unchanged, in one plane
  * and nowhere else - and a read comes back from that same plane: no chain 4

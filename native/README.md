@@ -1,10 +1,10 @@
-# Native Bare86
+# Native Fenix86
 
-Bare86 supplies native UEFI and legacy BIOS entry points for x86-64 and IA-32. Both use the shared PC device model and select a CPU backend at startup. The UEFI entry loads its assets before `ExitBootServices`. The BIOS entry loads the same assets through INT 13h. The runtime uses its own interrupt table, a host PIT clock and software VGA.
+Fenix86 supplies native UEFI and legacy BIOS entry points for x86-64 and IA-32. Both use the shared PC device model and select a CPU backend at startup. The UEFI entry loads its assets before `ExitBootServices`. The BIOS entry loads the same assets through INT 13h. The runtime uses its own interrupt table, a host PIT clock and software VGA.
 
 The host runtime owns the physical devices and presents a stable virtual PC
 to DOS and Windows. The guest's legacy device drivers keep using the virtual
-PC interfaces, including ATA, VGA and NE2000, while Bare86 selects the host
+PC interfaces, including ATA, VGA and NE2000, while Fenix86 selects the host
 drivers for the actual controllers.
 
 IA-32 and x86-64 automatically try Intel VT-x/EPT or AMD-V/NPT when
@@ -54,24 +54,28 @@ can assist 16-bit real-mode workloads under an IA-32 host. It cannot run
 a protected-mode Windows kernel and is unavailable while the host is in
 64-bit mode.
 
-The guest SeaBIOS receives ACPI 1.0 tables through the shared PC model. Guest ACPI, including its PM timer and SCI, is independent of the firmware used to start Bare86.
+The guest SeaBIOS receives ACPI 1.0 tables through the shared PC model. Guest ACPI, including its PM timer and SCI, is independent of the firmware used to start Fenix86.
 
 By default the display worker uses a separate physical core when one is
-available. For a system with one core and SMT, pass `--smt-display` to
+available. If audio takes the only other physical core, the display
+worker can use an online SMT sibling of the guest CPU. On x64 UEFI,
+the loader reserves a low page for the top-level page table if its image
+is above 4 GiB so secondary CPUs can load CR3 during 32-bit startup.
+For a system with one core and SMT, pass `--smt-display` to
 `payload.py` to allow the display worker on the guest CPU's sibling thread.
 Use this option to compare performance on shared-core systems.
 
 Local installations, eMMC guests, inline disk images and hardware diagnostics enable
 guarded host timing by default outside the FTP setup path. Other profiles can request it through
 `payload.py --fast-host-timing`. The ACPI PM timer provides the calibration
-interval. PS/2 polling is limited to once every 4 ms with the fast clock. Bare86 re-anchors the TSC after a long sampling interval
+interval. PS/2 polling is limited to once every 4 ms with the fast clock. Fenix86 re-anchors the TSC after a long sampling interval
 when the independent ACPI PM timer confirms it within the bounded recovery
-window. Bare86 checks the two clocks during normal use and
+window. Fenix86 checks the two clocks during normal use and
 falls back to the qualified PM timer if TSC becomes unreliable. A stalled
 PM timer falls back to PIT. If the initial calibration
-succeeds and the guard rejects TSC during startup, Bare86 retries calibration
+succeeds and the guard rejects TSC during startup, Fenix86 retries calibration
 once before releasing host workers. Systems without a usable ACPI I/O PM
-timer use PIT. Before releasing audio or display workers, Bare86
+timer use PIT. Before releasing audio or display workers, Fenix86
 checks that the participating logical processors report invariant TSC and
 that their timestamps agree within the configured skew limit. Each worker
 needs two matching samples from eight probes. A timed-out probe is omitted,
@@ -116,7 +120,7 @@ option enables all three.
 
 ## Build
 
-Run these commands from the Bare86 checkout in Git Bash. Set `LLVM` to the directory containing Clang, lld-link and ld.lld when they are installed outside `C:/Program Files/LLVM/bin`.
+Run these commands from the Fenix86 checkout in Git Bash. Set `LLVM` to the directory containing Clang, lld-link and ld.lld when they are installed outside `C:/Program Files/LLVM/bin`.
 
 ```sh
 git clone --branch 7.0.0 --depth 1 https://github.com/uACPI/uACPI.git work/uacpi-7.0.0
@@ -125,7 +129,7 @@ git clone --branch 2022.10.3 --depth 1 https://github.com/tuxera/ntfs-3g.git wor
 ./native/build.sh all
 ```
 
-The build pins uACPI 7.0.0. Set `BARE86_UACPI_DIR` if you keep its clean checkout elsewhere. Outputs go to `efi/build/native-laptop/`. The BIOS and UEFI image packagers, installer and firmware updaters all use these same runtimes. For UEFI, stage the architecture-matched `BOOTX64.EFI` or `BOOTIA32.EFI` under `EFI/BOOT/` on a FAT image. The build produces unsigned EFI applications. Place a guest payload named `BARE86.PAK` at the root of that image. For BIOS, create a raw test disk image with `native/bios-image.py`, passing the target architecture and the same payload.
+The build pins uACPI 7.0.0. Set `FENIX86_UACPI_DIR` if you keep its clean checkout elsewhere. Outputs go to `efi/build/native-laptop/`. The BIOS and UEFI image packagers, installer and firmware updaters all use these same runtimes. For UEFI, stage the architecture-matched `BOOTX64.EFI` or `BOOTIA32.EFI` under `EFI/BOOT/` on a FAT image. The build produces unsigned EFI applications. Place a guest payload named `FENIX86.PAK` at the root of that image. For BIOS, create a raw test disk image with `native/bios-image.py`, passing the target architecture and the same payload.
 
 ```sh
 python native/payload.py efi/build/native-laptop/dos.pak --disk path/to/guest.img
@@ -144,7 +148,7 @@ and overlapping guest containers, and exposes only the virtual disk inside
 that partition. Firmware services are released before guest I/O.
 For Windows 98, check the installed graphics driver before testing 3D.
 The original wyseDOS HAL uses a different command interface. Use the
-[Bare86 driver CD](#bare86-driver-cd) for the portable WGPU HAL.
+[Fenix86 driver CD](#fenix86-driver-cd) for the portable WGPU HAL.
 Keep the original driver with the original system if you use both.
 Host S3 sleep is unavailable with this disk because the controller
 depends on the card selection and bus timing established by UEFI.
@@ -159,7 +163,7 @@ This mode modifies the actual guest filesystem. Back up the disk first.
 Persistent mode requires matching primary and backup GPT headers and
 partition entries and refuses a guest container marked read-only.
 Each write waits for completion and checks the sector by reading it back.
-If the eMMC write cache is enabled, Bare86 requests a flush before the
+If the eMMC write cache is enabled, Fenix86 requests a flush before the
 readback. A failed verification blocks further writes for that session.
 Never power off the host while the guest is writing.
 
@@ -167,13 +171,13 @@ Never power off the host while the guest is writing.
 
 Use `--ahci-companion` or `--nvme-companion` for a single guest disk on the first compatible SATA port or active NVMe namespace. Both native drivers accept 512-byte and 4096-byte logical blocks and present 512-byte ATA sectors to the guest. AHCI batches up to 16 KiB per command and splits a read when the covering host blocks exceed that limit. NVMe groups reads within 4 KiB pages. Native backing currently supports disk images up to 2 TiB. The guest uses 48-bit ATA commands above the 28-bit addressing limit. The native runtime reads the source and retains guest writes in RAM. In QEMU, pass the matching `--storage ahci` or `--storage nvme` along with `--companion`. Use `--ahci-companions` to expose the first two compatible SATA disks in scan order, with the second as guest ATA drive 0x81 when present. A recognized settings disk is skipped. To model the two disks in QEMU, use `--storage ahci --companion` with the system image and `--games` with the second raw image. With `--nvme-companions` the first two compatible namespaces in PCI and namespace order serve those two roles. In QEMU, use `--storage nvme` with both images. Dual AHCI disks and dual NVMe namespaces can use different logical block sizes. The QEMU IDE disk model on AHCI is limited to 512-byte logical blocks. The AHCI 4Kn command geometry has host-fixture coverage and awaits real-controller qualification.
 
-`--usb-companion` provides the same guest disk through USB mass storage over xHCI, with EHCI fallback for directly connected high-speed devices and UHCI or OHCI fallback for full-speed devices. It selects the first ready SCSI Bulk-Only logical unit with 512-byte or 4096-byte blocks. For SuperSpeed disks, xHCI reads each bulk endpoint companion and applies its burst size. Bare86 groups up to 16 KiB of requested sectors per SCSI read on this path. On xHCI the disk can sit behind USB 2 hubs. UHCI can select a disk behind full-speed hubs, group up to 16 KiB per SCSI read and serve a keyboard on another root port. OHCI accepts direct disks and disks behind full-speed hubs, with up to 8 KiB per read and a keyboard on a different root port. For 512-byte logical sectors, three consecutive requests can trigger read-ahead within the existing 8 KiB buffer and device capacity. For OHCI disks with 512-byte blocks, a bounded 256 KiB backing-sector cache can also serve repeated reads. It caches only completed commands. Before returning cached sectors or a cached page, Bare86 rechecks the OHCI hub route. A disconnected route fails the read even if a hub interrupt has not arrived. Command failures invalidate the sector cache. A failed read-ahead disables it for the current attachment and falls back to the requested sectors after any needed transport recovery. On the selected hub route, OHCI checks the port after an interrupt status notification or a watchdog timeout. A missing or failed notification endpoint uses regular control polling. After a data-stage stall, xHCI, EHCI, UHCI and OHCI clear Bulk IN and retrieve the status for that command. If the first status attempt stalls, they clear Bulk IN and try to retrieve the same status once more. Invalid status or a second status stall can trigger the full Bulk-Only reset and one retry of the read-only command. A valid short result cannot satisfy a full block read. For full-speed Bulk-Only devices behind a high-speed hub, xHCI also sends Clear TT Buffer to the hub before clearing the halted device endpoint. The translated recovery sequence has a host simulation test. The QEMU hub recovery tests use full-speed hubs without a transaction translator. Use `--storage usb` with `--companion` in QEMU and pass `--ehci-model usb-ehci` to exercise the EHCI path. For UHCI storage, pass `--uhci-model piix3-usb-uhci` and optionally `--uhci-hubs 2`. For OHCI, use `--ohci` and optionally `--ohci-hubs 2`.
+`--usb-companion` provides the same guest disk through USB mass storage over xHCI, with EHCI fallback for directly connected high-speed devices and UHCI or OHCI fallback for full-speed devices. It selects the first ready SCSI Bulk-Only logical unit with 512-byte or 4096-byte blocks. For SuperSpeed disks, xHCI reads each bulk endpoint companion and applies its burst size. Fenix86 groups up to 16 KiB of requested sectors per SCSI read on this path. On xHCI the disk can sit behind USB 2 hubs. UHCI can select a disk behind full-speed hubs, group up to 16 KiB per SCSI read and serve a keyboard on another root port. OHCI accepts direct disks and disks behind full-speed hubs, with up to 8 KiB per read and a keyboard on a different root port. For 512-byte logical sectors, three consecutive requests can trigger read-ahead within the existing 8 KiB buffer and device capacity. For OHCI disks with 512-byte blocks, a bounded 256 KiB backing-sector cache can also serve repeated reads. It caches only completed commands. Before returning cached sectors or a cached page, Fenix86 rechecks the OHCI hub route. A disconnected route fails the read even if a hub interrupt has not arrived. Command failures invalidate the sector cache. A failed read-ahead disables it for the current attachment and falls back to the requested sectors after any needed transport recovery. On the selected hub route, OHCI checks the port after an interrupt status notification or a watchdog timeout. A missing or failed notification endpoint uses regular control polling. After a data-stage stall, xHCI, EHCI, UHCI and OHCI clear Bulk IN and retrieve the status for that command. If the first status attempt stalls, they clear Bulk IN and try to retrieve the same status once more. Invalid status or a second status stall can trigger the full Bulk-Only reset and one retry of the read-only command. A valid short result cannot satisfy a full block read. For full-speed Bulk-Only devices behind a high-speed hub, xHCI also sends Clear TT Buffer to the hub before clearing the halted device endpoint. The translated recovery sequence has a host simulation test. The QEMU hub recovery tests use full-speed hubs without a transaction translator. Use `--storage usb` with `--companion` in QEMU and pass `--ehci-model usb-ehci` to exercise the EHCI path. For UHCI storage, pass `--uhci-model piix3-usb-uhci` and optionally `--uhci-hubs 2`. For OHCI, use `--ohci` and optionally `--ohci-hubs 2`.
 
-Use `--floppy` or `--hdd` to select an explicit inline media type. Use `--atapi-cd` for a read-only ATAPI drive. Bare86 first tries a PATA drive on the host secondary slave, then looks for a native SATA AHCI optical drive if no PATA optical drive is present. It appears on the guest secondary master. Use `--usb-cd` to expose a read-only USB Bulk-Only optical drive that reports 2048-byte blocks on the same guest ATAPI channel. USB optical can share a payload with an inline, IDE, SATA or NVMe guest disk. With `--usb-cd --usb-companion`, Bare86 can select disk and optical LUNs on the same USB Bulk-Only interface or on separate controller families. A single xHCI or EHCI controller can service separate Bulk-Only interfaces for the guest disk and optical drive. OHCI can also serve independent storage devices when they use different root ports, including separate hub branches. EHCI supports directly connected high-speed devices and hands low- and full-speed devices to available companions. After reconnecting a USB optical drive, use Disk Manager to eject the old guest disc and insert the new one. The guest boot disk remains tied to its initial attachment. UHCI can serve independent storage devices when they use different root ports, including separate hub branches.
+Use `--floppy` or `--hdd` to select an explicit inline media type. Use `--atapi-cd` for a read-only ATAPI drive. Fenix86 first tries a PATA drive on the host secondary slave, then looks for a native SATA AHCI optical drive if no PATA optical drive is present. It appears on the guest secondary master. Use `--usb-cd` to expose a read-only USB Bulk-Only optical drive that reports 2048-byte blocks on the same guest ATAPI channel. USB optical can share a payload with an inline, IDE, SATA or NVMe guest disk. With `--usb-cd --usb-companion`, Fenix86 can select disk and optical LUNs on the same USB Bulk-Only interface or on separate controller families. A single xHCI or EHCI controller can service separate Bulk-Only interfaces for the guest disk and optical drive. OHCI can also serve independent storage devices when they use different root ports, including separate hub branches. EHCI supports directly connected high-speed devices and hands low- and full-speed devices to available companions. After reconnecting a USB optical drive, use Disk Manager to eject the old guest disc and insert the new one. The guest boot disk remains tied to its initial attachment. UHCI can serve independent storage devices when they use different root ports, including separate hub branches.
 
-Use `--fdc-floppy` to mount drive 0 on the host's internal PC floppy controller as guest A:. Bare86 reads requested sectors into RAM and keeps guest writes in RAM until eject. Choose `--fdc-floppy-write` to write directly to an already formatted diskette. Bare86 checks write protection and reads back each written sector. This route uses 512-byte MFM sectors. Standard tested capacities are 160, 180, 320, 360, 640 and 720 KiB, plus 1.2 MB, 1.44 MB and 2.88 MB. It also accepts extra-sector formats such as 1,680 KiB DMF. The drive and controller must support the diskette's recording density.
+Use `--fdc-floppy` to mount drive 0 on the host's internal PC floppy controller as guest A:. Fenix86 reads requested sectors into RAM and keeps guest writes in RAM until eject. Choose `--fdc-floppy-write` to write directly to an already formatted diskette. Fenix86 checks write protection and reads back each written sector. This route uses 512-byte MFM sectors. Standard tested capacities are 160, 180, 320, 360, 640 and 720 KiB, plus 1.2 MB, 1.44 MB and 2.88 MB. It also accepts extra-sector formats such as 1,680 KiB DMF. The drive and controller must support the diskette's recording density.
 
-Use `--usb-floppy` for a removable USB diskette using UFI or transparent SCSI over Bulk-Only Transport. xHCI, OHCI, UHCI and high-speed EHCI also support UFI over Control/Bulk/Interrupt. The floppy must have 512-byte sectors and a recognized image geometry. Common sizes include 160, 180, 320, 360, 640, 720, 1200, 1440 and 2880 KiB. Linear extended formats already supported by the guest floppy controller, including DMF and 82-track 1722 KiB, are also accepted. Bare86 mounts it as guest A: and keeps guest writes in a RAM snapshot until eject. Use an explicit `--hdd` for a separate inline hard disk.
+Use `--usb-floppy` for a removable USB diskette using UFI or transparent SCSI over Bulk-Only Transport. xHCI, OHCI, UHCI and high-speed EHCI also support UFI over Control/Bulk/Interrupt. The floppy must have 512-byte sectors and a recognized image geometry. Common sizes include 160, 180, 320, 360, 640, 720, 1200, 1440 and 2880 KiB. Linear extended formats already supported by the guest floppy controller, including DMF and 82-track 1722 KiB, are also accepted. Fenix86 mounts it as guest A: and keeps guest writes in a RAM snapshot until eject. Use an explicit `--hdd` for a separate inline hard disk.
 
 Win+F12 opens Disk Manager. On installed systems the guest system disk
 ATA0-0 stays hidden. FDD-0 and FDD-1 are A and B. ATA0-1, ATA1-0 and
@@ -208,10 +212,10 @@ HDA headphone pins. POWER controls restart after guest shutdown and lid sleep
 where host S3 is available. Model-specific firmware options such as AC loss
 recovery and display routing are unavailable. Legacy companion profiles
 retain Sound, Input and GPU. RAM, VGA, Voodoo2 and Windows 3D choices depend
-on the selected CPU and payload. Restart Bare86 for boot-time changes.
+on the selected CPU and payload. Restart Fenix86 for boot-time changes.
 The single-disk profile stores two
 alternating CRC-checked settings records at offsets 4096 and 8192 in the
-reserved 1 MiB header of the validated Bare86 partition. It does not need
+reserved 1 MiB header of the validated Fenix86 partition. It does not need
 a separate settings disk. Both hotkeys pause the guest and can switch
 directly between panels.
 
@@ -222,17 +226,17 @@ prompt. Press Enter at the prompt to skip the countdown. Both paths use
 the same standalone driver stack. The guest stays stopped. Type a temporary
 password of 12 to 32 lowercase letters or digits using the US keyboard layout.
 Select **Start FTP**. Use passive FTP, the displayed DHCP IPv4 address, port 21,
-and username **bare86**. This is unencrypted FTP. Use an isolated, trusted LAN and
+and username **fenix86**. This is unencrypted FTP. Use an isolated, trusted LAN and
 a unique temporary password. No credentials are stored on disk. Stop FTP
 before restarting. Esc opens the restart confirmation.
 
-Each installed disk must have a valid partition table and matching Bare86
+Each installed disk must have a valid partition table and matching Fenix86
 volume header. The server scans up to eight IDE, eight AHCI and eight NVMe
 devices. Additional disks have a -DiskN suffix. A single client can access
 the following folders.
 
-- **Bare86** contains the installed boot files. Read access is automatic.
-  To permit changes, enable **Write to Bare86** and confirm with Y before
+- **Fenix86** contains the installed boot files. Read access is automatic.
+  To permit changes, enable **Write to Fenix86** and confirm with Y before
   starting FTP. The permission covers every listed system partition and
   expires on stop. Editing boot files can prevent startup.
 - **Guest1** through **Guest4** expose recognized guest primary FAT or NTFS
@@ -252,7 +256,7 @@ binds the forwarded ports to loopback. Run one FTP test at a time.
 
 ```sh
 python native/tests/check_ftp.py uefi64 work/nvme/target.img work/test.fat work/test.ntfs work/ftp-boot
-python native/tests/check_ftp.py bios work/sata/target.img work/test.fat work/test.ntfs work/ftp-setup --setup work/bare86-installer-universal.img --multi --system-write
+python native/tests/check_ftp.py bios work/sata/target.img work/test.fat work/test.ntfs work/ftp-setup --setup work/fenix86-installer-universal.img --multi --system-write
 ```
 
 Use a 4Kn NVMe installation for uefi64 and 512-byte SATA for uefi32 or BIOS.
@@ -284,7 +288,7 @@ attached guest hard disks and reserve additional RAM for bookkeeping.
 The default is 8 MiB per disk. For ordinary companion disks, changes are
 temporary and the external backing is read-only.
 
-For durable guest writes through PATA, make a new raw copy with the Bare86
+For durable guest writes through PATA, make a new raw copy with the Fenix86
 identity sector and enable it in the guest payload:
 
 ```sh
@@ -293,7 +297,7 @@ python native/payload.py work/persistent-ide.pak --ide-companions --persistent-i
 ```
 
 In QEMU, attach the prepared copy as the primary slave (IDE index 1) with
-snapshot mode disabled for that disk. Bare86 checks the identity and image
+snapshot mode disabled for that disk. Fenix86 checks the identity and image
 size, exposes the original geometry to the guest, and flushes each written
 sector. A missing or malformed identity prevents startup when persistence
 is requested. The optional secondary disk still uses its RAM overlay. The
@@ -313,14 +317,14 @@ python native/payload.py work/persistent-nvme.pak --nvme-companion --persistent-
 
 Attach the prepared copy as the primary companion with snapshot mode disabled
 for that disk. The identity occupies a native block beyond the guest's original
-capacity. Bare86 checks its contents, capacity and logical block size before
+capacity. Fenix86 checks its contents, capacity and logical block size before
 starting the guest. The guest still sees 512-byte sectors. AHCI flushes the
 drive after a write and NVMe requests Force Unit Access. On 4 KiB drives a
 512-byte update retains the other bytes in the native block. With two
 companions the secondary disk continues to use the RAM overlay.
 
 A USB Bulk-Only guest disk uses the same prepared image and
-`payload.py --usb-companion --persistent-disk`. Bare86 writes through the
+`payload.py --usb-companion --persistent-disk`. Fenix86 writes through the
 selected xHCI, EHCI, UHCI, or OHCI controller. It acknowledges a write only
 after the drive completes SYNCHRONIZE CACHE and does not automatically retry
 a write whose completion was lost.
@@ -344,7 +348,7 @@ Connect both before boot. This path does not train native DisplayPort.
 BIOS with one VBE surface cannot supply a second independent framebuffer.
 
 On x64 UEFI, the Cherryview scanout can use write combining on the
-fully visible pages of a prefetchable graphics aperture. Bare86 keeps
+fully visible pages of a prefetchable graphics aperture. Fenix86 keeps
 partial and adjacent pages uncached. It sets the cache policy on each
 processor using its own page tables after firmware handoff.
 
@@ -357,7 +361,7 @@ or DisplayPort HDA endpoint with a compatible ELD. If firmware supplied
 monitor EDID, the sink manufacturer and product must match it. Pass both
 audio options to allow analog fallback. With a settings disk, the SOUND tab in
 Win+F11 can select a configured output, disable host audio, or restore automatic
-routing. Choices marked with a dot apply when Bare86 next boots.
+routing. Choices marked with a dot apply when Fenix86 next boots.
 
 On a full machine profile, **Host audio output** offers **digital + analog**
 when separate endpoints can consume the same stereo PCM. This includes
@@ -376,7 +380,7 @@ Use Enter to persist choices when a settings area is present.
 Native HDA codec setup uses the
 standard CORB and RIRB DMA queues. The immediate interface is used if the queues
 cannot be initialized and their DMA has stopped. With no compatible digital
-sink or active analog fallback at boot, Bare86 waits for a compatible sink
+sink or active analog fallback at boot, Fenix86 waits for a compatible sink
 on any initialized HDA controller. While playing, it keeps the current pin
 until the sink is lost or becomes incompatible. It then mutes the output,
 continues servicing Sound Blaster PCM, and tries the original pin, eligible
@@ -423,7 +427,7 @@ to a USB CDC ECM, CDC NCM, RNDIS or ASIX AX88772 adapter on xHCI. Connect the US
 before boot. The same adapter can reconnect without changing the guest MAC.
 CDC NCM uses NTB16 with CRC disabled. RNDIS uses the classic Ethernet
 encapsulation and the adapter's current MAC address. Both can receive multiple
-frames in a single USB transfer. Bare86 uses the first matching configuration
+frames in a single USB transfer. Fenix86 uses the first matching configuration
 advertised by the adapter. Devices with a supported status endpoint can report
 carrier loss and restoration while USB remains connected.
 SuperSpeed ECM, NCM and RNDIS use the USB endpoint companion descriptors.
@@ -459,13 +463,13 @@ of wall time after the paged kernel starts. This gives the interpreter more
 instruction time between guest timer events during Windows initialization.
 The profile also enables bus-master DMA for the guest virtual PIIX3 ATA hard disks. The guest BIOS and legacy drivers can still use PIO. ATAPI optical uses PIO.
 
-`--usb-keyboard` enables USB HID boot keyboard input. Bare86 uses xHCI when it initializes successfully and otherwise tries a UHCI controller for keyboard and mouse input. Its key events use the guest PS/2 keyboard and the native menu shortcuts. `--usb-mouse` delivers relative movement and the three boot-protocol buttons through the guest PS/2 mouse. One xHCI controller can serve a keyboard, mouse and disk simultaneously. UHCI scans the two root ports of each initialized PCI controller, up to eight controllers, and follows up to five full-speed hub tiers. It can attach boot input and access the selected USB boot disk through the same hub. The QEMU input tests exercise two hub tiers. A keyboard and a mouse can use separate UHCI controllers, and a connected standby device can take over when the active device of its class is removed. PCI OHCI supports boot keyboards and mice on root ports and up to five full-speed hub tiers. Boot input and the selected USB boot disk can share a hub. The QEMU input tests exercise two hub tiers. A halted input endpoint gets one recovery attempt before another valid report. Bare86 clears endpoint halt, restarts with DATA0 and releases held keys or buttons. USB boot input can attach and reconnect while the guest runs. xHCI supports USB 2 hub routes up to five downstream tiers, with a twelve-slot controller limit. The same xHCI controller can serve the selected boot disk behind a hub. High-speed Bulk-Only storage on xHCI and EHCI uses SCSI reads up to 4 KiB. The guest disk is selected at startup. On a chipset with companion controllers, an active EHCI storage controller retains the high-speed disk while handing low- and full-speed root-port input to its UHCI companions. xHCI, UHCI and OHCI can negotiate a relative mouse report with a vertical wheel. They fall back to the three-byte boot mouse report for unsupported layouts. The guest sees the wheel through IntelliMouse PS/2. xHCI initializes SuperSpeed hubs at 5 Gb/s, powers their downstream ports, and can reset a port and construct the child's route. Hub interrupt reports identify the changed ports for USB 2 and SuperSpeed. Slow polling checks otherwise idle hubs, and the previous polling cadence resumes if the notification endpoint fails. A local QEMU SuperSpeed hub model with usable downstream ports verifies Bulk-Only reads and RAM-overlay writes at a 5 Gb/s link speed, with 512-byte and 4096-byte logical sectors. BIOS and UEFI pass on IA-32 and x86-64, with up to five hub tiers in the test matrix. Removing the disk or a parent hub rejects subsequent guest reads. MS-DOS file copy and Windows 2000 login also pass behind two SuperSpeed hubs. xHCI reads each port protocol's advertised speed identifiers and separates the controller-specific slot value from the USB transfer speed used to configure endpoints. A local QEMU variant verified 12 Mb/s keyboard reconnection and 5 Gb/s storage with remapped identifiers behind hubs. For hubs that advertise a SuperSpeedPlus BOS capability, xHCI also reads the extended status after port reset to identify the negotiated lane rate and count. It selects a matching controller speed ID or uses the legacy 5 Gb/s ID so the controller can resolve the actual link during addressing. A local QEMU model verifies 10 and 20 Gb/s slot selection and storage reads. Physical link throughput, other downstream device classes, SuperSpeedPlus isochronous endpoints and UAS remain open.
+`--usb-keyboard` enables USB HID boot keyboard input. Fenix86 uses xHCI when it initializes successfully and otherwise tries a UHCI controller for keyboard and mouse input. Its key events use the guest PS/2 keyboard and the native menu shortcuts. `--usb-mouse` delivers relative movement and the three boot-protocol buttons through the guest PS/2 mouse. One xHCI controller can serve a keyboard, mouse and disk simultaneously. UHCI scans the two root ports of each initialized PCI controller, up to eight controllers, and follows up to five full-speed hub tiers. It can attach boot input and access the selected USB boot disk through the same hub. The QEMU input tests exercise two hub tiers. A keyboard and a mouse can use separate UHCI controllers, and a connected standby device can take over when the active device of its class is removed. PCI OHCI supports boot keyboards and mice on root ports and up to five full-speed hub tiers. Boot input and the selected USB boot disk can share a hub. The QEMU input tests exercise two hub tiers. A halted input endpoint gets one recovery attempt before another valid report. Fenix86 clears endpoint halt, restarts with DATA0 and releases held keys or buttons. USB boot input can attach and reconnect while the guest runs. xHCI supports USB 2 hub routes up to five downstream tiers, with a twelve-slot controller limit. The same xHCI controller can serve the selected boot disk behind a hub. High-speed Bulk-Only storage on xHCI and EHCI uses SCSI reads up to 4 KiB. The guest disk is selected at startup. On a chipset with companion controllers, an active EHCI storage controller retains the high-speed disk while handing low- and full-speed root-port input to its UHCI companions. xHCI, UHCI and OHCI can negotiate a relative mouse report with a vertical wheel. They fall back to the three-byte boot mouse report for unsupported layouts. The guest sees the wheel through IntelliMouse PS/2. xHCI initializes SuperSpeed hubs at 5 Gb/s, powers their downstream ports, and can reset a port and construct the child's route. Hub interrupt reports identify the changed ports for USB 2 and SuperSpeed. Slow polling checks otherwise idle hubs, and the previous polling cadence resumes if the notification endpoint fails. A local QEMU SuperSpeed hub model with usable downstream ports verifies Bulk-Only reads and RAM-overlay writes at a 5 Gb/s link speed, with 512-byte and 4096-byte logical sectors. BIOS and UEFI pass on IA-32 and x86-64, with up to five hub tiers in the test matrix. Removing the disk or a parent hub rejects subsequent guest reads. MS-DOS file copy and Windows 2000 login also pass behind two SuperSpeed hubs. xHCI reads each port protocol's advertised speed identifiers and separates the controller-specific slot value from the USB transfer speed used to configure endpoints. A local QEMU variant verified 12 Mb/s keyboard reconnection and 5 Gb/s storage with remapped identifiers behind hubs. For hubs that advertise a SuperSpeedPlus BOS capability, xHCI also reads the extended status after port reset to identify the negotiated lane rate and count. It selects a matching controller speed ID or uses the legacy 5 Gb/s ID so the controller can resolve the actual link during addressing. A local QEMU model verifies 10 and 20 Gb/s slot selection and storage reads. Physical link throughput, other downstream device classes, SuperSpeedPlus isochronous endpoints and UAS remain open.
 
-`--usb-audio` prefers compatible xHCI playback devices for the analog route. Bare86 can discover full-speed USB Audio Class 1 on a root port or along a USB 2 hub route. It plays 48 kHz stereo 16-bit PCM and can select that rate when the endpoint reports a compatible range and supports frequency control.
+`--usb-audio` prefers compatible xHCI playback devices for the analog route. Fenix86 can discover full-speed USB Audio Class 1 on a root port or along a USB 2 hub route. It plays 48 kHz stereo 16-bit PCM and can select that rate when the endpoint reports a compatible range and supports frequency control.
 
-USB Audio Class 2 playback supports full-speed, high-speed and SuperSpeed Type I stereo PCM with a directly connected Clock Source or a path through Clock Selectors and Clock Multipliers. Bare86 checks the current input before trying other inputs on a writable selector. It reads each multiplier ratio and works back from the 48 kHz stream to an exact source rate. When the source supports that rate and can be changed, Bare86 sets the required rate and reads it back. It checks clock validity when the source exposes that control. If activation fails, Bare86 restores previous settings while the device is still responding. The 16-bit mixer also feeds three- and four-byte PCM subslots with zero-filled low bits. High-speed and SuperSpeed playback support service intervals from 125 µs to 1 ms. On SuperSpeed, xHCI uses the companion descriptor to reserve the maximum payload per interval independently of the maximum packet size.
+USB Audio Class 2 playback supports full-speed, high-speed and SuperSpeed Type I stereo PCM with a directly connected Clock Source or a path through Clock Selectors and Clock Multipliers. Fenix86 checks the current input before trying other inputs on a writable selector. It reads each multiplier ratio and works back from the 48 kHz stream to an exact source rate. When the source supports that rate and can be changed, Fenix86 sets the required rate and reads it back. It checks clock validity when the source exposes that control. If activation fails, Fenix86 restores previous settings while the device is still responding. The 16-bit mixer also feeds three- and four-byte PCM subslots with zero-filled low bits. High-speed and SuperSpeed playback support service intervals from 125 µs to 1 ms. On SuperSpeed, xHCI uses the companion descriptor to reserve the maximum payload per interval independently of the maximum packet size.
 
-Asynchronous playback in either class supports a separate explicit feedback endpoint. Full-speed feedback uses three-byte Q10.14 values. High-speed and SuperSpeed feedback use four-byte Q16.16 values per microframe. Bare86 limits packet lengths to the endpoint capacity. It uses nominal packet lengths before valid feedback and after three seconds without valid feedback. UAC2 implicit feedback uses the sample count from an associated isochronous PCM input in the same audio function, with a matching Terminal clock entity. Bare86 adjusts the output rate when the two endpoints have different service intervals. A local QEMU SuperSpeed hub model and a synthetic Class 2 DAC verify 48 kHz stereo over two 5 Gb/s hubs, including explicit feedback, reconnect and a boot disk sharing the hub. Windows 2000 Sound Recorder played a 12-second stereo WAV from an ATAPI CD. Captured USB PCM verifies the intended left-only, right-only and stereo passages on BIOS x86-64 and UEFI IA-32. The UEFI test attached the DAC after the login screen responded. SuperSpeedPlus isochronous companions and physical DAC qualification remain open.
+Asynchronous playback in either class supports a separate explicit feedback endpoint. Full-speed feedback uses three-byte Q10.14 values. High-speed and SuperSpeed feedback use four-byte Q16.16 values per microframe. Fenix86 limits packet lengths to the endpoint capacity. It uses nominal packet lengths before valid feedback and after three seconds without valid feedback. UAC2 implicit feedback uses the sample count from an associated isochronous PCM input in the same audio function, with a matching Terminal clock entity. Fenix86 adjusts the output rate when the two endpoints have different service intervals. A local QEMU SuperSpeed hub model and a synthetic Class 2 DAC verify 48 kHz stereo over two 5 Gb/s hubs, including explicit feedback, reconnect and a boot disk sharing the hub. Windows 2000 Sound Recorder played a 12-second stereo WAV from an ATAPI CD. Captured USB PCM verifies the intended left-only, right-only and stereo passages on BIOS x86-64 and UEFI IA-32. The UEFI test attached the DAC after the login screen responded. SuperSpeedPlus isochronous companions and physical DAC qualification remain open.
 
 Automatic mode tries enabled HDMI/DisplayPort audio first. The analog route also supports HDA and AC97 if no compatible USB output is present at boot. When startup finds no active audio output and analog USB is enabled, the first compatible DAC can start playback after boot. An active USB route resumes playback when a compatible DAC reconnects. Guest SB16 DMA continues silently during the gap. For a Class 1 WAV capture in QEMU use `native/tests/check.py speaker bios x64 WORK --audio-model usb --seconds 12`. The same QEMU fixture accepts `--xhci-hubs` to exercise a hub route.
 
@@ -485,21 +489,21 @@ a compatible PCI device alone does not enable translation.
 
 A live Cherryview display keeps the low GGTT region reserved. The
 generic Gen8 ring would reuse that region for the guest framebuffer.
-Bare86 therefore leaves the ring to the isolated Cherryview renderer.
+Fenix86 therefore leaves the ring to the isolated Cherryview renderer.
 The isolated renderer requires an ACPI root and declines platforms with
 DMAR or IVRS because its private buffers require direct DMA addressing.
 
 With `--experimental-gen8`, the virtual Voodoo2 can also try Intel
-Cherryview after its first buffer swap. Before attaching, Bare86 renders a
+Cherryview after its first buffer swap. Before attaching, Fenix86 renders a
 flat and a point-textured triangle. It checks RGB565, Z16, pixel counters
 and untouched pixels, including two distinct texels from a nonzero mip level.
 Color, depth and decoded textures use private GPU buffers. Supported
 draws that can reject fragments also report the first failed test to a
 separate private buffer. This includes local point-sampled and bilinear
-textures with affine coordinates. Bare86 uses the CPU's mip-level calculation
+textures with affine coordinates. Fenix86 uses the CPU's mip-level calculation
 and evaluates texel coordinates with integer arithmetic in the shader. Startup exercises depth, chroma,
 both alpha tests, a textured chroma edge one fixed-point unit before
-a texel boundary, and bilinear sampling with a gradient-selected mip. Bare86 checks returned coverage and counts before
+a texel boundary, and bilinear sampling with a gradient-selected mip. Fenix86 checks returned coverage and counts before
 copying back color or depth. Rejecting W-buffer draws use an integer depth
 calculation that startup checks at the W = 1 boundary. Local perspective
 draws with fragment rejection use exact CPU-prepared coordinates and span
@@ -531,12 +535,12 @@ WyseDOS default. The supported workspace sizes are 1, 32, 64 and 128 MiB.
 The workspace is reserved from host RAM and exposed through a dedicated PCI
 BAR. WGPU uses a separate 8 MiB VGA framebuffer at every workspace size.
 Private RAM backends with synchronous command validation may advertise
-`WGPU_FEATURE_SYNC_SUBMIT`. The updated Windows 98 HAL on the Bare86 driver
+`WGPU_FEATURE_SYNC_SUBMIT`. The updated Windows 98 HAL on the Fenix86 driver
 CD uses this to reduce register traffic. Older drivers retain their original
 submission method. Both paths apply the same packet and surface checks.
 With a settings disk, the GPU tab in Win+F11 can disable WGPU or choose a
 workspace up to the capacity reserved in the boot image. Save with Enter.
-This takes effect the next time Bare86 itself boots.
+This takes effect the next time Fenix86 itself boots.
 The native CPU backend publishes each fence after writing pixels. The opt-in
 `--wgpu-smp` option can share large draws with an idle display worker on a
 separate physical core. With no such core, the bootstrap processor draws
@@ -549,12 +553,12 @@ before submission allows the Gen8 path on guests that support its cache
 instructions, or WinVBE's software fallback on other guests.
 
 QEMU's secondary `virtio-gpu-gl-pci` adapter can also execute 32-bit color
-fills up to 64 by 64 pixels through VirGL. Bare86 qualifies the queue with a
+fills up to 64 by 64 pixels through VirGL. Fenix86 qualifies the queue with a
 fenced color and alpha readback before using it. Each successful draw copies
 the completed pixels to guest memory before the WGPU fence is published.
 Other rectangle operations and failed qualification use the CPU backend.
 VirtIO VGA can provide the BIOS display and the VirGL control queue at
-the same time when firmware leaves that queue uninitialized. Bare86 leaves
+the same time when firmware leaves that queue uninitialized. Fenix86 leaves
 queues owned by the active firmware display alone.
 
 The same adapter runs flat RGB565 and XRGB8888 triangles with bounding boxes
@@ -566,12 +570,12 @@ It samples affine and perspective-correct clamped textures with power-of-two
 dimensions up to 256 by 256. Point sampling supports both coordinate modes.
 Bilinear sampling supports affine coordinates and follows WGPU rounding.
 The source can be RGB565, XRGB8888, ARGB8888, ARGB1555 or ARGB4444.
-The GPU samples RGBA, and Bare86 uses the portable rules for Gouraud
+The GPU samples RGBA, and Fenix86 uses the portable rules for Gouraud
 modulation, fragment rejection, blending and Z16 when the draw requires
 them. A changed texture is uploaded inline in the same VirGL stream as
 its draw. An unchanged expanded texture reuses the existing GPU copy.
 Windows resident draws can retain up to eight sampled textures on the GPU.
-Bare86 checks the guest source bytes on each use, including writes to a
+Fenix86 checks the guest source bytes on each use, including writes to a
 texture at the same address. It queues replacement uploads before their
 draws and retains the original upload path if host memory is unavailable.
 A WGPU texture batch validates every descriptor before drawing. The base
@@ -582,7 +586,7 @@ only the bounding rectangle of the batch. Draws with a common destination
 can share one viewport when they use no depth or blending and any texture
 modulation uses constant color. Alpha-tested draws can use the shared
 viewport when vertex alpha is constant. The shader discards failing
-fragments, preserving the previous GPU color. Bare86 copies the covered
+fragments, preserving the previous GPU color. Fenix86 copies the covered
 pixels after readback. Compatible RGB565 source-over batches seed one
 shared destination with its existing color. Each draw uses a private GPU
 copy of the destination columns the draw may sample, combines texture and
@@ -748,9 +752,9 @@ python native/payload.py work/local.pak --single-disk --atapi-cd --ram-mib 128
 python native/install-image.py work/local-installer.img --payload work/local.pak --installer
 ```
 
-The installer creates the Bare86 boot area and ESP, then an MBR type 0xDA
+The installer creates the Fenix86 boot area and ESP, then an MBR type 0xDA
 partition with 1 MiB reserved for its own metadata. The guest sees only its
-512-byte sectors after this header. Bare86 reserves a further 128 MiB plus
+512-byte sectors after this header. Fenix86 reserves a further 128 MiB plus
 one sector outside the partitions for BIOS updates. The target needs at least
 the boot layout size plus 145 MiB and one sector, up to 2 TiB. Use a disk on
 a supported IDE, AHCI or NVMe controller. Firmware detection alone does not
@@ -765,8 +769,8 @@ Guest writes are persistent. A separate companion drive is optional in
 other profiles. To build media with an existing payload, run the following.
 
 ```sh
-python native/install-image.py work/bare86-installer.img --payload efi/build/native-laptop/dos.pak --installer
-python native/tests/check_install.py bios ia32 work/bare86-installer.img work/test-bios-install
+python native/install-image.py work/fenix86-installer.img --payload efi/build/native-laptop/dos.pak --installer
+python native/tests/check_install.py bios ia32 work/fenix86-installer.img work/test-bios-install
 ```
 
 The default installer starts on BIOS with EDD disk services, UEFI IA-32 or
@@ -779,7 +783,7 @@ sectors.
 Use the same image to check a 4Kn installation in QEMU.
 
 ```sh
-python native/tests/check_install.py uefi x64 work/bare86-installer.img work/test-4kn-install --controller nvme --sector-size 4096
+python native/tests/check_install.py uefi x64 work/fenix86-installer.img work/test-4kn-install --controller nvme --sector-size 4096
 ```
 
 Setup draws the startup artwork and a progress strip in BIOS VGA mode 10h
@@ -788,7 +792,7 @@ compatible framebuffer is available. The menu reads disk metadata and skips
 the initial full-image checksum pass. Check your download before using it.
 Corruption in the image body can now be detected **after** writes have begun.
 
-Select **Install Bare86** with the arrow keys and **Enter**. The disk table
+Select **Install Fenix86** with the arrow keys and **Enter**. The disk table
 shows up to four drives per page. Check the identifier, capacity in MiB,
 logical sector size and status again in the confirmation dialog. UEFI
 numbers are local to the current list. Where available, the label includes
@@ -797,14 +801,14 @@ During an EFI update, capacity and sector size refer to the parent disk.
 If firmware cannot identify it, these fields show **--**.
 
 The installer excludes its source disk. Disconnect unrelated storage before
-installation. The guest receives all space available after the Bare86 system,
+installation. The guest receives all space available after the Fenix86 system,
 metadata and update areas. Partition the virtual disk inside the guest OS setup.
 
 - **Blank** means the initial metadata samples were empty. Setup checks the
   firmware region and guest boot and end areas before writing. This is not a scan of all guest sectors.
 - **Contains data** opens a confirmation with **Cancel** selected.
   Choosing **Format and install** and pressing **Enter** replaces the disk layout and writes a freshly formatted
-  Bare86 filesystem. Back up the entire disk first. This removes access to all
+  Fenix86 filesystem. Back up the entire disk first. This removes access to all
   existing partitions including any installed operating system. It does not
   import that system as a guest or securely erase all remaining sectors.
   **Esc** cancels before the final confirmation. Once writing starts, keep power on.
@@ -814,7 +818,7 @@ metadata and update areas. Partition the virtual disk inside the guest OS setup.
   can fail. The old filesystem cannot be recovered by this option.
 - **Update or restore** appears only when Setup detects an installation for the
   current boot mode. Choose the update target again. The BIOS and UEFI
-  updaters operate separately. Neither converts another operating system to Bare86.
+  updaters operate separately. Neither converts another operating system to Fenix86.
 
 Setup checks writes by reading them back and computes a checksum during the copy.
 It publishes the boot sector only after the checksum matches. UEFI also flushes
@@ -840,7 +844,7 @@ until you leave the screen. An unavailable SCI route is reported explicitly.
 
 **Export selected** uses the last selected tool. Left and Right on the
 export row change the tool. **Export all** writes all available results into
-one new text file in `LOGS` on the installer USB. Keep `LOGS/BARE86.ID` on
+one new text file in `LOGS` on the installer USB. Keep `LOGS/FENIX86.ID` on
 the stick. The installer uses a per-image marker to identify the volume.
 A second matching clone makes the destination ambiguous. Export requires
 one matching USB device with 512-byte sectors. An image copied to another
@@ -856,9 +860,9 @@ On the host screen, use the arrows and Enter to run a CPU CRC32 check, a
 **Firmware disk read** checks eligible targets through BIOS or UEFI. It
 can succeed even when a native storage driver cannot access the disk.
 
-**Virtual PC tests → Native disk test** uses the actual Bare86 storage
+**Virtual PC tests → Native disk test** uses the actual Fenix86 storage
 drivers. It checks AHCI identification and samples the first, middle and
-last blocks on detected AHCI, NVMe and IDE disks. For a recognized Bare86
+last blocks on detected AHCI, NVMe and IDE disks. For a recognized Fenix86
 layout it also checks the partition bounds and volume header. The test
 issues no disk writes. Read success does not prove that the correct disk
 will boot or that the file systems are healthy. Use the arrows to select a
@@ -873,7 +877,7 @@ before and after. Add `--broken-header` to check detection of damage on a
 disposable copy. Use `uefi64` for NVMe 4Kn and `bios` or `uefi32` for SATA.
 
 ```sh
-python native/tests/check_setup.py bios work/bare86-installer-universal.img work/check-native --source ehci --native-disk work/sata/target.img
+python native/tests/check_setup.py bios work/fenix86-installer-universal.img work/check-native --source ehci --native-disk work/sata/target.img
 ```
 
 **Virtual PC tests** launches a temporary 32 MiB guest. No existing guest or
@@ -911,10 +915,10 @@ or PS/2. Test the desired device directly. No network traffic is generated.
 Run these checks against disposable QEMU disks in new output directories.
 
 ```sh
-python native/tests/check_setup.py bios work/bare86-installer.img work/qa-bios --source xhci
-python native/tests/check_setup.py uefi64 work/bare86-installer.img work/qa-uefi
-python native/tests/check_install.py bios ia32 work/bare86-installer.img work/qa-format --case format
-python native/tests/check_install.py bios ia32 work/bare86-installer.img work/qa-cancel --case format-cancel --usb-source ehci
+python native/tests/check_setup.py bios work/fenix86-installer.img work/qa-bios --source xhci
+python native/tests/check_setup.py uefi64 work/fenix86-installer.img work/qa-uefi
+python native/tests/check_install.py bios ia32 work/fenix86-installer.img work/qa-format --case format
+python native/tests/check_install.py bios ia32 work/fenix86-installer.img work/qa-cancel --case format-cancel --usb-source ehci
 ```
 
 To compare diagnostic builds, use one disposable directory per image and
@@ -926,7 +930,7 @@ the same boot media and peripherals. The score measures guest throughput
 and depends on the emulator, host timer and device overhead.
 
 ```sh
-python native/tests/check_setup.py bios work/bare86-installer-universal.img work/qa-speed --source ehci --speed
+python native/tests/check_setup.py bios work/fenix86-installer-universal.img work/qa-speed --source ehci --speed
 ```
 
 The QEMU installer check accepts `--controller nvme` with either UEFI
@@ -946,11 +950,11 @@ python native/tests/check_installed_osd.py bios work/qa-install/target.img work/
 Choose **Update or restore** in the universal UEFI installer or create dedicated update media.
 
 ```sh
-python native/install-image.py work/bare86-upgrade.img --upgrade
+python native/install-image.py work/fenix86-upgrade.img --upgrade
 ```
 
-Start that image in UEFI and choose the existing Bare86 EFI partition.
-The updater checks its guest payload and both current Bare86 boot files.
+Start that image in UEFI and choose the existing Fenix86 EFI partition.
+The updater checks its guest payload and both current Fenix86 boot files.
 It stages and verifies both replacement files before activating them and
 keeps the previous files as B86IA32.BAK and B86X64.BAK. If interrupted after
 the previous file was moved aside, start the same upgrade image and choose
@@ -958,7 +962,7 @@ the entry marked **resume**. A matching journal permits it to finish the
 rename.
 
 To restore the previous pair, boot the same upgrade image and choose the
-Bare86 partition marked **rollback available**. Choose **Restore** and confirm with **Restore**.
+Fenix86 partition marked **rollback available**. Choose **Restore** and confirm with **Restore**.
 The installer verifies and stages both archived files before restoring them.
 It preserves the installed guest payload and archives the pair it replaces.
 If rollback is interrupted, start the same upgrade image, select **resume**
@@ -970,10 +974,10 @@ again with **Update** once rollback is complete.
 Choose **Update or restore** in the universal BIOS installer or create dedicated update media.
 
 ```sh
-python native/install-image.py work/bare86-bios-upgrade.img --bios-upgrade
+python native/install-image.py work/fenix86-bios-upgrade.img --bios-upgrade
 ```
 
-Boot the update media in BIOS mode. Select the Bare86 target disk, choose **Update**
+Boot the update media in BIOS mode. Select the Fenix86 target disk, choose **Update**
 to stage both runtimes supported by that installation and confirm **Update**. The updater requires a 512-byte EDD target and free unpartitioned
 space after its last partition. It preserves the original guest payload and
 changes the boot sector only after verifying the complete staged slot.
@@ -981,17 +985,17 @@ changes the boot sector only after verifying the complete staged slot.
 If staging is interrupted, boot the same update media and confirm **Update** again
 to resume. The original boot remains active until the new slot is published.
 Choose **Restore** and confirm **Restore** to restore the previous verified bootstrap.
-Remove the update media before rebooting into Bare86.
+Remove the update media before rebooting into Fenix86.
 
 ### Update an offline BIOS disk image
 
 Build both architectures and disconnect the disk image from QEMU.
 
 ```sh
-python native/bios-upgrade.py work/bare86-test.img
+python native/bios-upgrade.py work/fenix86-test.img
 ```
 
-The BIOS image updater requires a regular 512-byte-sector Bare86 MBR image and
+The BIOS image updater requires a regular 512-byte-sector Fenix86 MBR image and
 free unpartitioned space after its last partition. It preserves the original
 partitions and guest payload, and writes the new BIOS runtimes, a copy of the
 payload and the previous bootstrap in that free space. The stage-only command
@@ -1033,18 +1037,18 @@ and 8 MiB VGA. Report the visible-change rate and the sample rate when the game
 does not expose a completed-presentation counter. Compare the same scene,
 settings and measurement window across builds.
 
-## Bare86 driver CD
+## Fenix86 driver CD
 
 On Windows, install Python with pycdlib and Open Watcom v2, and set
 `WATCOM` to the Open Watcom directory. PowerShell and Git must be on PATH.
 Run from the repository root with a new output filename.
 
 ```powershell
-python native/driver-cd.py work/bare86-drivers.iso
+python native/driver-cd.py work/fenix86-drivers.iso
 ```
 
 The CD contains the DOS USB and PS/2 mouse drivers and the Windows 98
-Velocity9x display package with the Bare86 WGPU HAL. The build verifies
+Velocity9x display package with the Fenix86 WGPU HAL. The build verifies
 the DOS ISO 9660 and Windows Joliet views. Use `--nt-media` with an
 NT5 driver ISO from `tools/installer/make_nt5_package.py` to include
 the Windows 2000/XP x86 package and its source.
@@ -1056,9 +1060,9 @@ ISO to `native/smoke.py --cd`. After booting the guest OS, open the CD's
 In Windows 98, start with the standard PCI VGA adapter active. In Device
 Manager, update the display adapter, choose Have Disk and select the
 `VELOCITY` directory on the CD. Select Velocity9x VBE-generic display
-for the Bare86 virtual adapter. Restart Windows, then choose High Color
-(16 bit) for Direct3D. The Bare86 payload must have WGPU enabled for
-acceleration. When testing with a RAM disk overlay, keep Bare86 running
+for the Fenix86 virtual adapter. Restart Windows, then choose High Color
+(16 bit) for Direct3D. The Fenix86 payload must have WGPU enabled for
+acceleration. When testing with a RAM disk overlay, keep Fenix86 running
 during the guest restart so Windows can use the installation it just wrote.
 
 For the Windows 2000/XP x86 package, open an Administrator command prompt
@@ -1078,47 +1082,47 @@ only, pass `--bios-arch ia32` or `--bios-arch x64`. This builds a new file on th
 development machine and provides the boot media layout for the installer.
 
 ```sh
-python native/install-image.py work/bare86.img --payload efi/build/native-laptop/dos.pak
-python native/smoke.py bios ia32 work/check-bios --boot-image work/bare86.img
-python native/smoke.py uefi x64 work/check-uefi --boot-image work/bare86.img
+python native/install-image.py work/fenix86.img --payload efi/build/native-laptop/dos.pak
+python native/smoke.py bios ia32 work/check-bios --boot-image work/fenix86.img
+python native/smoke.py uefi x64 work/check-uefi --boot-image work/fenix86.img
 ```
 
 ```sh
 python native/smoke.py bios ia32 work/bios32 --payload efi/build/native-laptop/dos.pak
 python native/smoke.py uefi x64 work/uefi-smt --payload efi/build/native-laptop/dos.pak \
     --cpu max,vendor=GenuineIntel --smp 4,sockets=1,cores=2,threads=2 \
-    --expect "Bare86: display on APIC 2"
+    --expect "Fenix86: display on APIC 2"
 ```
 
-For a readiness-only check, add `--ready-exit`. The test captures the screen and exits once the required serial messages and any `--expect` markers arrive. `--seconds` is the timeout in this mode. Logs and captures remain in the test directory, and generated media is cleared. Set `BARE86_KEEP_TEST_IMAGES=1` to retain media for diagnosis.
+For a readiness-only check, add `--ready-exit`. The test captures the screen and exits once the required serial messages and any `--expect` markers arrive. `--seconds` is the timeout in this mode. Logs and captures remain in the test directory, and generated media is cleared. Set `FENIX86_KEEP_TEST_IMAGES=1` to retain media for diagnosis.
 
 The IA-32 BIOS check defaults to a Pentium III CPU model. The IA-32 UEFI check uses IA-32 OVMF. The script creates a new working directory with the virtual boot disk, serial log and framebuffer capture. Use `--companion` and `--games` with regular raw image files to exercise the companion path. QEMU opens each as a backing file of a disposable overlay.
 
-Bare86 detects CPU topology through ACPI and CPUID and starts eligible application processors with INIT/SIPI. An active host audio output gets the first available separate physical core. The display worker gets a different core when available. If HDA starts after boot, it can take a spare physical core while the existing display worker continues. Where all physical cores already have roles, the bootstrap processor handles the new audio output. The bootstrap processor runs the guest, handles input and produces PCM for the output worker. The HDA worker has three staged periods at 48 kHz, providing up to 32 ms of mixed samples while the bootstrap processor is busy. If this queue briefly empties, the worker can wait to refill a retired period within the controller FIFO and period safety margin. The controller's DMA position buffer tells the audio worker when to sample the link-position register. Each refill uses a live link position. The bootstrap processor checks progress and the worker returns to register polling if the position buffer fails to advance. It also runs any role that has no dedicated core. SMT siblings and surplus CPUs stay parked when there is no independent worker for them.
+Fenix86 detects CPU topology through ACPI and CPUID and starts eligible application processors with INIT/SIPI. An active host audio output gets the first available separate physical core. The display worker gets a different core when available. If HDA starts after boot, it can take a spare physical core while the existing display worker continues. Where all physical cores already have roles, the bootstrap processor handles the new audio output. The bootstrap processor runs the guest, handles input and produces PCM for the output worker. The HDA worker has three staged periods at 48 kHz, providing up to 32 ms of mixed samples while the bootstrap processor is busy. If this queue briefly empties, the worker can wait to refill a retired period within the controller FIFO and period safety margin. The controller's DMA position buffer tells the audio worker when to sample the link-position register. Each refill uses a live link position. The bootstrap processor checks progress and the worker returns to register polling if the position buffer fails to advance. It also runs any role that has no dedicated core. SMT siblings and surplus CPUs stay parked when there is no independent worker for them.
 
-The start screen uses `native/assets/bare86-splash.png` after firmware handoff on linear framebuffers. Run `python native/assets/convert.py` with Pillow to regenerate the embedded pixel data and pass `--capture-splash` to `smoke.py` to capture the screen.
+The start screen uses `native/assets/fenix86-splash.png` after firmware handoff on linear framebuffers. Run `python native/assets/convert.py` with Pillow to regenerate the embedded pixel data and pass `--capture-splash` to `smoke.py` to capture the screen.
 
-The native runtime supports linear GOP or VBE video, legacy BIOS VGA text fallback and polled PS/2 input. When firmware supplies monitor EDID through UEFI GOP or BIOS VBE/DDC, Bare86 validates and exposes it to the guest VGA BIOS. The guest reads the base block and up to one valid extension. The startup output is selected by firmware. See [hardware and guest compatibility](hardware.md) for device coverage and qualification. The host framebuffer supports both 32-bit RGB/BGR and packed RGB565/BGR565. BIOS VBE prefers 1024x768 and 32-bit color when available at that resolution. UEFI GOP accepts matching packed pixel masks.
+The native runtime supports linear GOP or VBE video, legacy BIOS VGA text fallback and polled PS/2 input. When firmware supplies monitor EDID through UEFI GOP or BIOS VBE/DDC, Fenix86 validates and exposes it to the guest VGA BIOS. The guest reads the base block and up to one valid extension. The startup output is selected by firmware. See [hardware and guest compatibility](hardware.md) for device coverage and qualification. The host framebuffer supports both 32-bit RGB/BGR and packed RGB565/BGR565. BIOS VBE prefers 1024x768 and 32-bit color when available at that resolution. UEFI GOP accepts matching packed pixel masks.
 
-Use the payload option `--native-display-mode` to try an 800x600 host mode after firmware handoff on QEMU Standard VGA. Use a guest desktop resolution of 800x600 or smaller to fit this host mode. Bare86 keeps the firmware mode when the backend cannot be selected, and restores it if the programmed mode fails register readback. On mobile Intel 945GM/GME/GSE graphics, this option reports the VGA and LVDS routes recorded by firmware over serial. For exclusive analog VGA on either pipe it can set 800x600 at the VESA 60 Hz nominal timing. It requires the monitor to advertise that mode over DDC and the sole active linear BGRX plane to feed that pipe and match the firmware framebuffer address, pitch and dimensions. Framebuffer compression and the panel fitter must be inactive. It checks the programmed registers and a frame transition before enabling the DAC, and verifies restoration if programming fails. On a verified LVDS-only route it can center an 800x600 image with the panel-native signal. The active pipe must match the EDID or VBT timing and use a full-screen linear BGRX plane B with the panel fitter off. The change is armed and checked at vertical blank, with the original plane window restored if verification fails. Panel clocks, timings and power remain under firmware configuration. The report includes the display pipe, source size, transmitted active area and panel fitter state. Active VGA denotes an enabled signal path. Bare86 also tries VGA DDC when the monitor bus is idle. If firmware EDID is missing or invalid, a valid VGA EDID can reach the guest when VGA is the sole enabled output and its source geometry matches the firmware framebuffer. A stable powered LVDS panel can provide a preferred detailed timing over the default panel DDC bus. Its EDID can reach the guest for a matching LVDS-only route if firmware EDID is missing. When panel EDID has no usable digital preferred timing, the display probe can compare the current panel timing against a validated firmware Video BIOS Table (VBT). The loaders check the Intel ACPI OpRegion, with a matching legacy video ROM fallback under BIOS. The report compares active area, total timing, sync intervals and the nominal pixel clock. It decodes supported fixed and VBT-described spread-spectrum reference clocks using the selected pipe B divisor and validates sync against the programmed blanking interval. VBT timing stays host-side.
+Use the payload option `--native-display-mode` to try an 800x600 host mode after firmware handoff on QEMU Standard VGA. Use a guest desktop resolution of 800x600 or smaller to fit this host mode. Fenix86 keeps the firmware mode when the backend cannot be selected, and restores it if the programmed mode fails register readback. On mobile Intel 945GM/GME/GSE graphics, this option reports the VGA and LVDS routes recorded by firmware over serial. For exclusive analog VGA on either pipe it can set 800x600 at the VESA 60 Hz nominal timing. It requires the monitor to advertise that mode over DDC and the sole active linear BGRX plane to feed that pipe and match the firmware framebuffer address, pitch and dimensions. Framebuffer compression and the panel fitter must be inactive. It checks the programmed registers and a frame transition before enabling the DAC, and verifies restoration if programming fails. On a verified LVDS-only route it can center an 800x600 image with the panel-native signal. The active pipe must match the EDID or VBT timing and use a full-screen linear BGRX plane B with the panel fitter off. The change is armed and checked at vertical blank, with the original plane window restored if verification fails. Panel clocks, timings and power remain under firmware configuration. The report includes the display pipe, source size, transmitted active area and panel fitter state. Active VGA denotes an enabled signal path. Fenix86 also tries VGA DDC when the monitor bus is idle. If firmware EDID is missing or invalid, a valid VGA EDID can reach the guest when VGA is the sole enabled output and its source geometry matches the firmware framebuffer. A stable powered LVDS panel can provide a preferred detailed timing over the default panel DDC bus. Its EDID can reach the guest for a matching LVDS-only route if firmware EDID is missing. When panel EDID has no usable digital preferred timing, the display probe can compare the current panel timing against a validated firmware Video BIOS Table (VBT). The loaders check the Intel ACPI OpRegion, with a matching legacy video ROM fallback under BIOS. The report compares active area, total timing, sync intervals and the nominal pixel clock. It decodes supported fixed and VBT-described spread-spectrum reference clocks using the selected pipe B divisor and validates sync against the programmed blanking interval. VBT timing stays host-side.
 
 With `--display-audio`, supported Intel Skylake, Kaby Lake, Amber Lake,
 Coffee Lake, Whiskey Lake and Comet Lake display controllers can identify
 the firmware scanout's current external HDMI, DVI or single-stream
-DisplayPort link. Bare86 matches the live primary plane to the framebuffer.
+DisplayPort link. Fenix86 matches the live primary plane to the framebuffer.
 A laptop panel on an independent pipe can stay active. When the external
 link is identified, HDA also checks that the sink's ELD matches its link
 type. A supported Intel display codec on the chipset HDA controller routes
-DDI B, C and D to their respective codec pins. For these codecs, Bare86
+DDI B, C and D to their respective codec pins. For these codecs, Fenix86
 requests all display pins and converters before scanning the widget tree,
 preserving the codec's other settings. Stereo PCM follows the live
 connector even when another monitor has the same ELD or the firmware EDID
 describes the previously selected monitor. Other codecs and routes use the
 ELD-based selection. Digital sound waits while a known link is idle or DisplayPort trains,
 and stays muted on DVI. For an external DisplayPort with an unambiguous
-VBT AUX mapping, Bare86 polls the sink's DPCD revision. After a successful
+VBT AUX mapping, Fenix86 polls the sink's DPCD revision. After a successful
 reply, two timeouts or negative replies mute digital sound until the sink
-answers again. Bare86 also compares the sink's configured lane count
+answers again. Fenix86 also compares the sink's configured lane count
 with the selected transcoder and, when the DPLL is identified and locked,
 checks the port's configured width and rate. It checks clock recovery, equalization,
 symbol lock and interlane alignment. Two confirmed lane faults mute
@@ -1129,12 +1133,12 @@ AUX channel can supply the guest EDID over I2C-over-AUX. On supported
 Intel Core graphics with a Sunrise Point or Cannon Point compatible
 chipset, an active external HDMI on DDI B through D can supply EDID over
 the south display GPIO bank when the firmware table identifies a unique
-DDC bus. Bare86 skips an active GMBUS transaction and restores the
+DDC bus. Fenix86 skips an active GMBUS transaction and restores the
 previous bus selection after a read. Both paths validate
 the base block and reads the first extension when advertised. If the
-extension cannot be verified, Bare86 publishes the base block alone.
+extension cannot be verified, Fenix86 publishes the base block alone.
 If the base block cannot be verified or the route changes during the
-read, the existing firmware EDID path remains available. Bare86 reads
+read, the existing firmware EDID path remains available. Fenix86 reads
 the display state and leaves mode programming and DisplayPort training
 to firmware.
 
@@ -1153,15 +1157,15 @@ QEMU EFI fixtures exercise these operations with models of the GPU
 registers and receiver. With `--native-display-mode`, the runtime tries
 recovery once after two confirmed lane faults on a supported direct SST
 output. A fresh trained report or a confirmed disconnect rearms it.
-Bare86 checks for a single active primary plane without a cursor,
+Fenix86 checks for a single active primary plane without a cursor,
 scaler or framebuffer compression, saves its
 configuration, and waits for a frame before stopping the pipe and
 transcoder. It restores the configuration after training or rollback.
-If restoration cannot be verified, Bare86 disables further automatic
+If restoration cannot be verified, Fenix86 disables further automatic
 attempts on that port.
 
 On Radeon Tonga and Fiji (DCE10) and Polaris 10, 11 and 12 (DCE11),
-Bare86 can follow the firmware framebuffer
+Fenix86 can follow the firmware framebuffer
 through the active graphics plane, CRTC and digital encoders to the
 selected HDMI or single-stream DisplayPort output. It requires a unique
 route with a matching linear surface, pitch, dimensions and byte order.
@@ -1169,36 +1173,36 @@ The existing digital audio path still checks the sink's ELD and now
 selects the GPU's sibling PCI audio function on this route. DVI and
 DisplayPort MST stay silent. The reader uses firmware-configured scanout.
 When the firmware provides an ATOM video BIOS for the selected PCI device,
-Bare86 uses the active encoder's hot-plug line to identify its HDMI or
-DisplayPort connector and read the connector's DDC descriptor. Bare86 checks
+Fenix86 uses the active encoder's hot-plug line to identify its HDMI or
+DisplayPort connector and read the connector's DDC descriptor. Fenix86 checks
 UEFI PCI I/O and ACPI VFCT, with a matching PCI subsystem required for the
 legacy BIOS shadow ROM. For HDMI, a matching ATOM GPIO-I2C assignment
-allows Bare86 to read EDID over an idle DCE10 DDC pad. It restores the
+allows Fenix86 to read EDID over an idle DCE10 DDC pad. It restores the
 firmware's GPIO settings after the read. DisplayPort SST uses AUX when the
 DDC pad is already in AUX mode and the enabled AUX engine and digital
-encoder agree on the hot-plug line. Bare86 checks the receiver over DPCD
+encoder agree on the hot-plug line. Fenix86 checks the receiver over DPCD
 and reads its EDID using I2C over AUX. Both paths use the firmware EDID if
 the live read fails. Supported Radeon HDA codecs report the link, monitor
-identity and stereo PCM capabilities through AMD codec commands. Bare86
+identity and stereo PCM capabilities through AMD codec commands. Fenix86
 matches the EDID identity when available and requires a unique eligible
 pin on the GPU's audio function. A live HDMI or DisplayPort audio formatter
 can identify the exact pin even when monitors report the same identity.
-Bare86 mutes an invalid selector or a pin shared by more than one active
+Fenix86 mutes an invalid selector or a pin shared by more than one active
 formatter. On mapped Radeon DisplayPort outputs,
-Bare86 also checks source training and the receiver's lane status. A
+Fenix86 also checks source training and the receiver's lane status. A
 confirmed link fault mutes audio until the receiver reports aligned lanes.
-On a mapped DisplayPort route, Bare86 can initialize the audio timestamps
+On a mapped DisplayPort route, Fenix86 can initialize the audio timestamps
 and enable stereo transmission through a qualified HDA pin. It uses
-firmware audio clocks when available. If DTO1 is unused, Bare86 can
+firmware audio clocks when available. If DTO1 is unused, Fenix86 can
 initialize it on Tonga and Fiji from the ATOM GPU PLL frequency and the live DP reference
 divider when spread spectrum is absent and no other output uses the audio
 clock. A mapped 8-bit HDMI route uses a qualified DTO0 pixel clock to
 set 48 kHz audio clock regeneration and start stereo packets. If DTO0
-is unused, Bare86 can measure the active fixed-timing progressive CRTC
+is unused, Fenix86 can measure the active fixed-timing progressive CRTC
 against the host clock over two intervals and initialize the audio
 clock. It waits for the measurements to agree and checks the clock
 while playback is active. The formatter and clock are released on
-mode or ownership changes. Bare86 restores the settings it owns when
+mode or ownership changes. Fenix86 restores the settings it owns when
 playback stops.
 
 The device fixtures boot disposable guest media in QEMU:
@@ -1243,7 +1247,7 @@ python native/tests/check.py storage bios ia32 work/test-high-lba --storage-mode
 
 ## Laptop power
 
-Bare86 uses the same firmware on desktops and notebooks. It detects battery,
+Fenix86 uses the same firmware on desktops and notebooks. It detects battery,
 AC adapter and lid facilities in the host ACPI namespace at startup and shows
 **Laptop power** in Disk Manager when these facilities are present. An ACPI
 guest on a notebook can see battery, power source and lid transitions. Desktop
@@ -1275,7 +1279,7 @@ a supported route retain the initial snapshot and cannot track changes
 automatically.
 
 When a guest requests S5 through its emulated PM1 control register,
-Bare86 synchronizes the disks and requests host power-off. This also covers
+Fenix86 synchronizes the disks and requests host power-off. This also covers
 SeaBIOS APM power-off through PM1. It works independently of laptop devices
 and the host SCI interrupt route. The host needs a supported ACPI S5
 package and a single PM1a control bank in I/O space. The POWER setting
@@ -1284,7 +1288,7 @@ Installer diagnostics and the legacy shutdown string never request automatic
 host power-off. If a disk is busy or firmware returns, the power menu shows
 the error so the user can retry.
 
-Bare86 runs the firmware preparation method before releasing the USB
+Fenix86 runs the firmware preparation method before releasing the USB
 keyboard. It stops a managed PCI network controller before USB and checks
 a USB network adapter after its controller stops. An unclaimed Ethernet
 controller with bus mastering enabled blocks shutdown.
@@ -1293,24 +1297,24 @@ Run the `acpi_s5` fixture for guest-initiated shutdown on a desktop and
 `acpi_events` for the separate physical power-button flow. On hosts using
 LPE display audio or an SSP headphone output, shutdown parks the audio
 workers and verifies each active stream has stopped. If firmware returns,
-Bare86 restarts the streams. This does not enable S3 sleep on these devices.
+Fenix86 restarts the streams. This does not enable S3 sleep on these devices.
 The host test `python native/tests/check_s5_audio.py` simulates both outputs,
 including a busy controller and a failed stop. Set `CC` to a C11 compiler.
 
 With a supported SCI route, an ACPI guest receives the physical power
 button through its virtual PM1 registers. If it shuts down within two
-minutes of that request, Bare86 offers to turn off the host as well.
+minutes of that request, Fenix86 offers to turn off the host as well.
 A guest reset clears the pending request. When guest ACPI is off, as in
 DOS, a short press opens **Power off computer**. Cancel is selected
 initially. Press Escape to return, or select **Power off** with the right
 arrow and press Enter to turn off the whole PC. Save your work first.
-Bare86 checks for pending IDE writes and synchronizes attached writable
+Fenix86 checks for pending IDE writes and synchronizes attached writable
 disks before requesting S5 using the host firmware's sleep type. A busy
 disk, a failed sync or missing firmware support prevents shutdown.
 A second press cannot confirm the dialog.
 
-Bare86 supports port-mapped and firmware-reserved memory-mapped embedded
-controllers. For devices marked as shared, Bare86 uses the firmware global lock
+Fenix86 supports port-mapped and firmware-reserved memory-mapped embedded
+controllers. For devices marked as shared, Fenix86 uses the firmware global lock
 when it can validate the FACS and PM1 registers. Closing the lid can dim an
 identified ACPI video panel or the verified Intel mobile 945 LVDS scanout,
 and reopening restores the previous brightness.
@@ -1326,7 +1330,7 @@ registers, a reserved wake page, and the software guest CPU. On QEMU Bochs
 Standard VGA it restores the active linear framebuffer mode, including native
 800x600. With native display enabled, a verified Intel 945 LVDS-only panel can
 resume if firmware preserves the graphics aperture mapping, panel power, and
-pipe timing. Bare86 checks the live scanout after firmware wake and restores
+pipe timing. Fenix86 checks the live scanout after firmware wake and restores
 the centered 800x600 plane at vertical blank if firmware reverted it to
 full-screen. Intel 945 reset and physical-panel qualification remain open.
 Host S3 restores supported AHCI,
