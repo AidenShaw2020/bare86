@@ -23,12 +23,12 @@ frames. The game counters below measure a different quantity.
 
 | Doom | Quake 1.06 |
 |:---:|:---:|
-| https://github.com/user-attachments/assets/6d036a3c-0618-4183-8a90-2dece93052e6 | https://github.com/user-attachments/assets/0336cbb3-d4f6-4ee2-954b-2506b780c0ec |
+| https://github.com/user-attachments/assets/84ef9535-065a-46a8-a91a-9353a8528539 | https://github.com/user-attachments/assets/39cbde53-cbea-4117-a31f-3c357cefb9a3 |
 | [Original MP4 · Doom · 22 s](video/01-doom-full-speed.mp4) | [Original MP4 · Quake 1.06 · 24 s](video/02-quake-comparison.mp4) |
 
 | Duke Nukem 3D | Tyrian 2000 |
 |:---:|:---:|
-| https://github.com/user-attachments/assets/cfcf693e-4833-4886-9e8a-dfb5ef205c0c | https://github.com/user-attachments/assets/9f9b0e86-b24f-4a72-910d-34f0c018db82 |
+| https://github.com/user-attachments/assets/a5e82c47-c0bd-4b3f-8827-095846626ceb | https://github.com/user-attachments/assets/3557c60b-c691-47a8-a255-72d4fcf76f91 |
 | [Original MP4 · Duke Nukem 3D · 25 s](video/03-duke3d-full-speed.mp4) | [Original MP4 · Tyrian 2000 · 25 s](video/04-tyrian-full-speed.mp4) |
 
 ## Measurements
@@ -58,7 +58,7 @@ The timedemo result measures rendering throughput with sound disabled.
 
 ## Tomb Raider on DOS Glide
 
-https://github.com/user-attachments/assets/6d9767f0-66fe-48a4-83b0-327d89d82c9c
+https://github.com/user-attachments/assets/556fb49c-d6da-4a9c-911f-e130583f6565
 
 [Original MP4 · 11-second run through Caves](video/05-tombraider-dos-glide.mp4)
 
@@ -71,7 +71,7 @@ stationary measurements.
 
 ## Windows 98
 
-https://github.com/user-attachments/assets/4b862c04-77cd-4ccd-9112-c391030f2b35
+https://github.com/user-attachments/assets/f131aa18-9e40-4b05-bb1a-bbc02d8a25c4
 
 [Original MP4 · 18-second race clip](video/06-nfs3-windows98-dx5.mp4)
 
@@ -87,7 +87,7 @@ and crops the rows below it.
 
 ### Need for Speed III with Glide 3
 
-https://github.com/user-attachments/assets/23f6550a-8cd0-4f1a-a76b-39ebeba64e7a
+https://github.com/user-attachments/assets/103f935f-22e1-4c3c-9a74-56e38d3eed9a
 
 [Original MP4 · 18-second Glide 3 race clip](video/08-nfs3-windows98-glide3.mp4)
 
@@ -108,7 +108,7 @@ Leave `VOODOO2A.DLL` in place.
 
 ## Windows 2000
 
-https://github.com/user-attachments/assets/223a99a7-9e4b-4190-a99c-d836dd007ba7
+https://github.com/user-attachments/assets/6246caac-19ee-4ee8-842a-495794890017
 
 [Original MP4 · 24-second Direct3D 5 race clip](video/07-nfs3-windows2000-dx5.mp4)
 

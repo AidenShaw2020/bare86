@@ -15,14 +15,14 @@
 </p>
 
 <p align="center">
-  <a href="docs/media/Fenix86-trailer.mp4"><b>Watch the 90-second demo</b></a> &nbsp; &middot; &nbsp;
+  <a href="https://youtu.be/5JRLIPvooRY"><b>Watch the 90-second demo</b></a> &nbsp; &middot; &nbsp;
   <a href="#quick-start"><b>Try it from USB</b></a> &nbsp; &middot; &nbsp;
   <a href="https://github.com/AidenShaw2020/fenix86/releases/tag/v0.1.0-alpha.3"><b>Download alpha.3</b></a>
 </p>
 
 | Prince of Persia | Tomb Raider | Need for Speed III |
 |:---:|:---:|:---:|
-| https://github.com/user-attachments/assets/0d476338-08e1-40bc-9cd3-2d589398db36 | https://github.com/user-attachments/assets/6d9767f0-66fe-48a4-83b0-327d89d82c9c | https://github.com/user-attachments/assets/223a99a7-9e4b-4190-a99c-d836dd007ba7 |
+| https://github.com/user-attachments/assets/667b65e0-c65b-4de5-adea-3bb50033f72e | https://github.com/user-attachments/assets/556fb49c-d6da-4a9c-911f-e130583f6565 | https://github.com/user-attachments/assets/6246caac-19ee-4ee8-842a-495794890017 |
 | [ASUS Eee PC · DOS · 12 s](docs/tested-devices/asus-eee-pc-1005ha/video/05-prince-of-persia.mp4) | [Dell Wyse · DOS Glide · 11 s](docs/tested-devices/dell-wyse-3040/video/05-tombraider-dos-glide.mp4) | [Dell Wyse · Windows 2000 · 24 s](docs/tested-devices/dell-wyse-3040/video/07-nfs3-windows2000-dx5.mp4) |
 
 On the [Dell Wyse 3040](docs/tested-devices/dell-wyse-3040/), Need for Speed III
@@ -218,6 +218,10 @@ See the [GNU General Public License](LICENSE) and [third-party notices](LICENSES
 Bundled components retain their own licences.
 
 ## Media
+
+[![Watch Fenix86 on YouTube](docs/media/Fenix86-YouTube.jpg)](https://youtu.be/5JRLIPvooRY)
+
+[**No Dell Wyse 3040? Meet Fenix86 | DOS & Windows on Bare Metal**](https://youtu.be/5JRLIPvooRY) &middot; 90 seconds on YouTube
 
 Open [the video gallery](docs/media/index.html) in a local checkout to play all 14 recordings and the trailer.
 

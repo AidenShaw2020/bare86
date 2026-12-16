@@ -26,17 +26,17 @@ repeated frames when the game renders more slowly.
 
 | Doom 1.2 | Tyrian 2000 |
 |:---:|:---:|
-| https://github.com/user-attachments/assets/786fdbb7-966d-46b8-ab25-0c9d1079c361 | https://github.com/user-attachments/assets/f439a860-28cd-46c4-95c3-fe54b6e60c28 |
+| https://github.com/user-attachments/assets/6eab3273-6ba7-4727-9949-f710744f1a9a | https://github.com/user-attachments/assets/5e0e8d55-5b98-48e6-954e-61c88165b0ce |
 | [Original MP4 · Doom · 22 s](video/01-doom-full-speed.mp4) | [Original MP4 · Tyrian · 16 s](video/04-tyrian-full-speed.mp4) |
 
 | Prince of Persia | Jill of the Jungle |
 |:---:|:---:|
-| https://github.com/user-attachments/assets/0d476338-08e1-40bc-9cd3-2d589398db36 | https://github.com/user-attachments/assets/bf0a756f-9db6-4022-bf3d-4f0c3e12c559 |
+| https://github.com/user-attachments/assets/667b65e0-c65b-4de5-adea-3bb50033f72e | https://github.com/user-attachments/assets/47f8bc28-3aee-4895-a370-bc5d8930f609 |
 | [Original MP4 · Prince of Persia · 12 s](video/05-prince-of-persia.mp4) | [Original MP4 · Jill of the Jungle · 16 s](video/06-jill-of-the-jungle.mp4) |
 
 | Prehistorik | Summer Challenge |
 |:---:|:---:|
-| https://github.com/user-attachments/assets/ef20613e-7a47-41c4-a6e6-5326cc496dc0 | https://github.com/user-attachments/assets/e3145731-1352-4afe-a1be-ff1947472f2d |
+| https://github.com/user-attachments/assets/231d3e71-3b5f-483a-84f1-103d964430dd | https://github.com/user-attachments/assets/474f05ba-9927-468f-b158-d14a1e38c554 |
 | [Original MP4 · Prehistorik · 16 s](video/07-prehistorik.mp4) | [Original MP4 · Summer Challenge intro · 39 s](video/08-summer-challenge.mp4) |
 
 ## Measurements
