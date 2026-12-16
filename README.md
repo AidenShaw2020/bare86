@@ -205,3 +205,7 @@ See the [Realtek firmware notice](native/firmware/REALTEK-NOTICE) and
 
 See the [GNU General Public License](LICENSE) and [third-party notices](LICENSES/).
 Bundled components retain their own licences.
+
+## Media
+
+- [Bare86 video on YouTube](https://youtu.be/eN-OpiPS9L8)
