@@ -16,18 +16,20 @@ on how a game uses VGA memory, so those results apply to Quake alone.
 
 ## DOS videos
 
-Each clip plays at the original speed. The capture rate includes duplicate
+The players show the full recordings at their original speed. Larger clips
+are compressed for playback here. Links below the players open the original
+MP4 files. The capture rate includes duplicate
 frames. The game counters below measure a different quantity.
 
 | Doom | Quake 1.06 |
 |:---:|:---:|
-| [![Doom](video/01-doom-full-speed.jpg)](video/01-doom-full-speed.mp4) | [![Quake 1.06](video/02-quake-comparison.jpg)](video/02-quake-comparison.mp4) |
-| [Play Doom · 22 s](video/01-doom-full-speed.mp4) | [Play Quake 1.06 · 24 s](video/02-quake-comparison.mp4) |
+| https://github.com/user-attachments/assets/6d036a3c-0618-4183-8a90-2dece93052e6 | https://github.com/user-attachments/assets/0336cbb3-d4f6-4ee2-954b-2506b780c0ec |
+| [Original MP4 · Doom · 22 s](video/01-doom-full-speed.mp4) | [Original MP4 · Quake 1.06 · 24 s](video/02-quake-comparison.mp4) |
 
 | Duke Nukem 3D | Tyrian 2000 |
 |:---:|:---:|
-| [![Duke Nukem 3D](video/03-duke3d-full-speed.jpg)](video/03-duke3d-full-speed.mp4) | [![Tyrian 2000](video/04-tyrian-full-speed.jpg)](video/04-tyrian-full-speed.mp4) |
-| [Play Duke Nukem 3D · 25 s](video/03-duke3d-full-speed.mp4) | [Play Tyrian 2000 · 25 s](video/04-tyrian-full-speed.mp4) |
+| https://github.com/user-attachments/assets/cfcf693e-4833-4886-9e8a-dfb5ef205c0c | https://github.com/user-attachments/assets/9f9b0e86-b24f-4a72-910d-34f0c018db82 |
+| [Original MP4 · Duke Nukem 3D · 25 s](video/03-duke3d-full-speed.mp4) | [Original MP4 · Tyrian 2000 · 25 s](video/04-tyrian-full-speed.mp4) |
 
 ## Measurements
 
@@ -56,9 +58,9 @@ The timedemo result measures rendering throughput with sound disabled.
 
 ## Tomb Raider on DOS Glide
 
-[![Lara in Caves](video/05-tombraider-dos-glide.jpg)](video/05-tombraider-dos-glide.mp4)
+https://github.com/user-attachments/assets/6d9767f0-66fe-48a4-83b0-327d89d82c9c
 
-[Watch the 11-second run through Caves](video/05-tombraider-dos-glide.mp4)
+[Original MP4 · 11-second run through Caves](video/05-tombraider-dos-glide.mp4)
 
 The CPU rendered the emulated Voodoo2 scene with Sound Blaster audio.
 At the stationary starting position, Bare86 completed 487 buffer swaps
@@ -69,9 +71,9 @@ stationary measurements.
 
 ## Windows 98
 
-[![Corvette on the Hometown course](video/06-nfs3-windows98-dx5.jpg)](video/06-nfs3-windows98-dx5.mp4)
+https://github.com/user-attachments/assets/4b862c04-77cd-4ccd-9112-c391030f2b35
 
-[Watch the 18-second race clip](video/06-nfs3-windows98-dx5.mp4)
+[Original MP4 · 18-second race clip](video/06-nfs3-windows98-dx5.mp4)
 
 Need for Speed III ran in Direct3D 5 at 640 × 480 with 16-bit colour
 and the rear-view mirror enabled. The display driver completed 579 flips
@@ -85,9 +87,9 @@ and crops the rows below it.
 
 ### Need for Speed III with Glide 3
 
-[![Hometown in Windows 98 with Glide 3](video/08-nfs3-windows98-glide3.jpg)](video/08-nfs3-windows98-glide3.mp4)
+https://github.com/user-attachments/assets/23f6550a-8cd0-4f1a-a76b-39ebeba64e7a
 
-[Watch the 18-second Glide 3 race clip](video/08-nfs3-windows98-glide3.mp4)
+[Original MP4 · 18-second Glide 3 race clip](video/08-nfs3-windows98-glide3.mp4)
 
 Windows 98 loaded the Glide 3 renderer for the Corvette on Hometown at
 640 x 480 with the mirror on. The driver counted 688 page flips over
@@ -106,9 +108,9 @@ Leave `VOODOO2A.DLL` in place.
 
 ## Windows 2000
 
-[![Corvette on Hometown in Windows 2000](video/07-nfs3-windows2000-dx5.jpg)](video/07-nfs3-windows2000-dx5.mp4)
+https://github.com/user-attachments/assets/223a99a7-9e4b-4190-a99c-d836dd007ba7
 
-[Watch the 24-second Direct3D 5 race clip](video/07-nfs3-windows2000-dx5.mp4)
+[Original MP4 · 24-second Direct3D 5 race clip](video/07-nfs3-windows2000-dx5.mp4)
 
 Need for Speed III ran at 640 x 480 in 16-bit colour with the mirror on.
 The VGA counter recorded 877 page flips in 30.021 seconds (**29.21 FPS**).

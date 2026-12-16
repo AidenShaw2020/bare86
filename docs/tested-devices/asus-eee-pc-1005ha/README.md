@@ -17,24 +17,25 @@ uneven scrolling.
 
 ## DOS videos
 
-Video links open the original MP4 files. Each recording runs at the speed
+Play each full recording here or open the original MP4 below it.
+Each recording runs at the speed
 observed on the device. The grabber captures 60 frames per second, including
 repeated frames when the game renders more slowly.
 
 | Doom 1.2 | Tyrian 2000 |
 |:---:|:---:|
-| [![Doom demo 3](video/01-doom-full-speed.jpg)](video/01-doom-full-speed.mp4) | [![Tyrian, first level](video/04-tyrian-full-speed.jpg)](video/04-tyrian-full-speed.mp4) |
-| [Play Doom · 22 s](video/01-doom-full-speed.mp4) | [Play Tyrian · 16 s](video/04-tyrian-full-speed.mp4) |
+| https://github.com/user-attachments/assets/786fdbb7-966d-46b8-ab25-0c9d1079c361 | https://github.com/user-attachments/assets/f439a860-28cd-46c4-95c3-fe54b6e60c28 |
+| [Original MP4 · Doom · 22 s](video/01-doom-full-speed.mp4) | [Original MP4 · Tyrian · 16 s](video/04-tyrian-full-speed.mp4) |
 
 | Prince of Persia | Jill of the Jungle |
 |:---:|:---:|
-| [![Prince of Persia, level 1](video/05-prince-of-persia.jpg)](video/05-prince-of-persia.mp4) | [![Jill of the Jungle, level 1](video/06-jill-of-the-jungle.jpg)](video/06-jill-of-the-jungle.mp4) |
-| [Play Prince of Persia · 12 s](video/05-prince-of-persia.mp4) | [Play Jill of the Jungle · 16 s](video/06-jill-of-the-jungle.mp4) |
+| https://github.com/user-attachments/assets/0d476338-08e1-40bc-9cd3-2d589398db36 | https://github.com/user-attachments/assets/bf0a756f-9db6-4022-bf3d-4f0c3e12c559 |
+| [Original MP4 · Prince of Persia · 12 s](video/05-prince-of-persia.mp4) | [Original MP4 · Jill of the Jungle · 16 s](video/06-jill-of-the-jungle.mp4) |
 
 | Prehistorik | Summer Challenge |
 |:---:|:---:|
-| [![Prehistorik, level 1](video/07-prehistorik.jpg)](video/07-prehistorik.mp4) | [![Summer Challenge, intro](video/08-summer-challenge.jpg)](video/08-summer-challenge.mp4) |
-| [Play Prehistorik · 16 s](video/07-prehistorik.mp4) | [Play Summer Challenge intro · 39 s](video/08-summer-challenge.mp4) |
+| https://github.com/user-attachments/assets/ef20613e-7a47-41c4-a6e6-5326cc496dc0 | https://github.com/user-attachments/assets/e3145731-1352-4afe-a1be-ff1947472f2d |
+| [Original MP4 · Prehistorik · 16 s](video/07-prehistorik.mp4) | [Original MP4 · Summer Challenge intro · 39 s](video/08-summer-challenge.mp4) |
 
 ## Measurements
 
