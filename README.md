@@ -20,10 +20,10 @@
   <a href="https://github.com/AidenShaw2020/bare86/releases/tag/v0.1.0-alpha.2"><b>Download alpha.2</b></a>
 </p>
 
-| [Prince of Persia](https://youtu.be/eN-OpiPS9L8?t=11) | [Tomb Raider](https://youtu.be/eN-OpiPS9L8?t=44) | [Need for Speed III](https://youtu.be/eN-OpiPS9L8?t=62) |
+| Prince of Persia | Tomb Raider | Need for Speed III |
 |:---:|:---:|:---:|
-| [![Prince of Persia on the ASUS Eee PC](docs/tested-devices/asus-eee-pc-1005ha/video/05-prince-of-persia.jpg)](https://youtu.be/eN-OpiPS9L8?t=11) | [![Tomb Raider in DOS Glide](docs/tested-devices/dell-wyse-3040/video/05-tombraider-dos-glide.jpg)](https://youtu.be/eN-OpiPS9L8?t=44) | [![Corvette on Hometown in Windows 2000](docs/tested-devices/dell-wyse-3040/video/07-nfs3-windows2000-dx5.jpg)](https://youtu.be/eN-OpiPS9L8?t=62) |
-| ASUS Eee PC · DOS | Dell Wyse · DOS Glide | Dell Wyse · Windows 2000 |
+| https://github.com/user-attachments/assets/0d476338-08e1-40bc-9cd3-2d589398db36 | https://github.com/user-attachments/assets/6d9767f0-66fe-48a4-83b0-327d89d82c9c | https://github.com/user-attachments/assets/223a99a7-9e4b-4190-a99c-d836dd007ba7 |
+| [ASUS Eee PC · DOS · 12 s](docs/tested-devices/asus-eee-pc-1005ha/video/05-prince-of-persia.mp4) | [Dell Wyse · DOS Glide · 11 s](docs/tested-devices/dell-wyse-3040/video/05-tombraider-dos-glide.mp4) | [Dell Wyse · Windows 2000 · 24 s](docs/tested-devices/dell-wyse-3040/video/07-nfs3-windows2000-dx5.mp4) |
 
 On the [Dell Wyse 3040](docs/tested-devices/dell-wyse-3040/), Need for Speed III
 ran at **25.93 visible FPS** in Windows 2000 with Direct3D 5. On the
