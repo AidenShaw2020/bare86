@@ -2204,3 +2204,35 @@ bool bare_gpu_shader_verify(const BareGpuShaderProgram *prog)
         return false;
     }
 }
+
+/* Specialize the verified SIMD16 sampler shader in the resident slot only.
+ * UV.z arrives in g9.0. Blend RGB in the RT payload, preserving alpha and EOT. */
+bool bare_gpu_gen9_fog_kernel(const BareGpuShaderProgram *prog, uint32_t *dst,
+                             unsigned capacity, const uint8_t rgb[3])
+{
+    if (!prog || !dst || !rgb || prog->arch != BARE_GPU_INTEL_GEN9 ||
+        prog->isa != BARE_SHADER_ISA_INTEL_GEN8_95 || prog->kind != BARE_SHADER_TEX2D_MODULATE ||
+        prog->dword_count < 4u || prog->dword_count > BARE_GPU_SHADER_MAX_DWORDS ||
+        prog->dword_count + 40u > capacity || !bare_gpu_shader_verify(prog)) return false;
+    const unsigned end = prog->dword_count - 4u;
+    for (unsigned i = 0; i < end; ++i) dst[i] = prog->code[i];
+    uint32_t *p = dst + end;
+    i8_enc_pln(p, 100, 9, 0);
+    p += 4;
+    for (unsigned c = 0; c < 3; ++c) {
+        unsigned x = rgb[c], exponent = 127;
+        while (x && x < 255u) { x <<= 1; --exponent; }
+        const uint32_t colour = x ? (exponent << 23) |
+            ((((x << 23) + 127u) / 255u) & 0x7fffffu) : 0u;
+        const unsigned r = 113u + 2u * c;
+        /* (sample - colour) * visibility + colour */
+        for (unsigned j = 0; j < 3; ++j, p += 4) {
+            i8_enc_mul_f(p, r, r, 100);
+            if (j == 1) continue;
+            i8_set(p, 6, 0, I8_OP_ADD);
+            i8_put_src1_imm(p, I8_TYPE_F, colour ^ (j ? 0u : 0x80000000u));
+        }
+    }
+    for (unsigned i = 0; i < 4; ++i) p[i] = prog->code[end + i];
+    return true;
+}

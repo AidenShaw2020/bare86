@@ -726,6 +726,23 @@ inline static void out_ems(const uint16_t port, const uint8_t data) {
 }
 #endif
 
+/* SeaBIOS sends its APM power-off request through one of two ROM loops
+ * (16/32-bit). A generic port string from guest code only stops the guest.
+ * Match the actual OUT instruction and its surrounding ROM bytes, never
+ * infer a firmware request from the payload alone. */
+static uint32_t apm_writer_ip(const PC *pc)
+{
+    static const uint8_t out16[] = {0x2e,0x67,0x8a,0x01,0x84,0xc0,0x74,0x05,0xee,0x66,0x41,0xeb,0xf3};
+    static const uint8_t out32[] = {0x65,0x8a,0x01,0x84,0xc0,0x74,0x04,0x41,0xee,0xeb,0xf5};
+    uint32_t ip = pc->apm_exit_ip;
+    if (!ip && pc->cpu)
+        ip = pc->cpu->seg[SEG_CS].base + pc->cpu->ip;
+    if (!pc->phys_mem || pc->phys_mem_size < 0x100000 || ip < 0xf0008 || ip > 0xffffb)
+        return 0;
+    const char *code = pc->phys_mem + ip - 8;
+    return !memcmp(code, out16, sizeof(out16)) || !memcmp(code, out32, sizeof(out32)) ? ip : 0;
+}
+
 static void pc_io_write_impl(void *o, int addr, u8 val)
 {
 #if defined(WYSE_BUILD) || defined(FENIX86_BUILD)
@@ -831,19 +848,17 @@ static void pc_io_write_impl(void *o, int addr, u8 val)
 		if (pc->adlib_enabled)
 			adlib_write(pc->adlib, addr, val);
 		return;
-	case 0x8900:
-		switch (val) {
-		case 'S': if (pc->shutdown_state == 0) pc->shutdown_state = 1; break;
-		case 'h': if (pc->shutdown_state == 1) pc->shutdown_state = 2; break;
-		case 'u': if (pc->shutdown_state == 2) pc->shutdown_state = 3; break;
-		case 't': if (pc->shutdown_state == 3) pc->shutdown_state = 4; break;
-		case 'd': if (pc->shutdown_state == 4) pc->shutdown_state = 5; break;
-		case 'o': if (pc->shutdown_state == 5) pc->shutdown_state = 6; break;
-		case 'w': if (pc->shutdown_state == 6) pc->shutdown_state = 7; break;
-		case 'n': if (pc->shutdown_state == 7) pc_request_poweroff(pc); break;
-		default : pc->shutdown_state = 0; break;
-		}
-		return;
+	case 0x8900: {
+        static const char request[] = "Shutdown";
+        unsigned n = (unsigned)pc->shutdown_state;
+        if (n >= sizeof(request) - 1) return;
+        if (val != request[n]) n = 0;
+        if (!n) pc->apm_writer = val == 'S' ? apm_writer_ip(pc) : 0;
+        else if (pc->apm_writer && pc->apm_writer != apm_writer_ip(pc)) pc->apm_writer = 0;
+        pc->shutdown_state = val == request[n] ? (int)n + 1 : 0;
+        if (pc->shutdown_state == 8) pc_request_poweroff(pc);
+        return;
+    }
 	case 0xcfc: case 0xcfd: case 0xcfe: case 0xcff:
 		i440fx_write_data(pc->i440fx, addr - 0xcfc, val, 0);
 		return;
@@ -924,7 +939,8 @@ static void pc_io_write_impl(void *o, int addr, u8 val)
 				if (val == 0xaa)
 					return;
 			}
-			pc->covox_sample = val;
+			if (!pc->covox_gate.probing || covox_accept_sample(&pc->covox_gate, get_uticks()))
+				pc->covox_sample = val;
 		}
 		return;
 	// MPU-401
@@ -946,9 +962,11 @@ static void pc_io_write_impl(void *o, int addr, u8 val)
 		if (pc->joystick_enabled)
 			gameport_write();
 		return;
-	/* LPT status/control ports are read-only - writes ignored */
+	/* Ignore status writes. LPT2 control strobes identify printer probing. */
 	case 0x379: case 0x279:
 	case 0x27a:
+		if (addr == 0x27a && pc->covox_enabled)
+			covox_printer_control(&pc->covox_gate, get_uticks());
 		return;
 	default:
 ///		fprintf(stderr, "out 0x%x => 0x%x\n", val, addr);
@@ -2110,10 +2128,12 @@ PC *pc_new(SimpleFBDrawFunc *redraw, void (*poll)(void *), void *redraw_data,
 	pc->mpu401_enabled = 1;
 	pc->covox_sample  = 0x80;
 	pc->covox_first_write = 1;
+	pc->covox_gate = (CovoxGate){0};
 	pc->dss_enabled = 0;
 	pc->mouse_enabled = 1;
 
 	pc->port92 = 0x2;
+	pc->apm_writer = pc->apm_exit_ip = 0;
 	pc->poweroff_s5 = 0;
 	pc->shutdown_state = 0;
 	pc->reset_request = 0;
@@ -2329,6 +2349,7 @@ void load_bios_and_reset(PC *pc)
 	gmsynth_power_on();
 	pc->covox_sample = 0x80;
 	pc->covox_first_write = 1;
+	pc->covox_gate = (CovoxGate){0};
 #endif
 
 	// Debug: verify BIOS loaded at reset vector

@@ -73,9 +73,10 @@ static bool paced_clock, paced_wall_rate;
 
 enum {
     MENU_RESUME, MENU_RESET, MENU_FLOPPY, MENU_CD,
-    MENU_BOOT_FLOPPY, MENU_BOOT_DISK, MENU_BOOT_CD, MENU_POWER, MENU_FLOPPY_B, MENU_IDE1, MENU_IDE3, MENU_ROWS, MENU_SETTINGS
+    MENU_BOOT_FLOPPY, MENU_BOOT_DISK, MENU_BOOT_CD, MENU_POWER, MENU_FLOPPY_B, MENU_IDE1, MENU_IDE3, MENU_HOST_OFF, MENU_ROWS, MENU_SETTINGS
 };
 static unsigned menu_row;
+static bool stopped_menu;
 static uint16_t next_boot_order;
 static uint32_t *menu_surface;
 static const BareFramebuffer *menu_framebuffer;
@@ -361,7 +362,19 @@ static unsigned vga_snapshot_dirty = 1;
 /* The display worker is held while Settings is open. The primary alone
  * owns the shadow. Both active GOP surfaces use the same scaling geometry. */
 static BareFramebuffer other_output, original_output;
-static bool chv_ready, mirror_on, mirror_error;
+static bool chv_ready, mirror_error;
+static int selected_output;
+static bool panel_closed;
+static unsigned panel_index;
+static bool (*shared_route)(int);
+static bool (*shared_connected)(void);
+static bool external_missing, link_retry_blocked;
+static uint64_t next_link_sample;
+
+void bare_mirror_panel(unsigned index)
+{
+    panel_index = index <= 2 ? index : 0;
+}
 
 void bare_mirror_register(const BareFramebuffer *primary, const BareFramebuffer *other, bool trained)
 {
@@ -373,41 +386,150 @@ void bare_mirror_register(const BareFramebuffer *primary, const BareFramebuffer 
              other->span.base < primary->span.base + primary->span.size)) return;
         other_output = *other;
     }
+    if (!other) other_output = (BareFramebuffer){0};
+    shared_route = NULL;
+    shared_connected = NULL;
+    external_missing = link_retry_blocked = false;
+    next_link_sample = 0;
+    panel_index = 0;
+    selected_output = 0;
+    panel_closed = false;
     original_output = *primary;
     chv_ready = trained;
 }
 
+void bare_mirror_shared(const BareFramebuffer *primary, bool (*route)(int), bool (*connected)(void))
+{
+    if (!bare_framebuffer_valid(primary) || !route || !connected) return;
+    bare_mirror_register(primary, NULL, false);
+    shared_route = route;
+    shared_connected = connected;
+    panel_index = 1;
+    selected_output = OUTPUT_MIRROR;
+}
+
 bool bare_mirror_available(void)
 {
-    return menu_framebuffer && (chv_ready || other_output.span.base) &&
+    return menu_framebuffer && (chv_ready || shared_route || other_output.span.base) &&
            menu_framebuffer->span.base == original_output.span.base &&
            menu_framebuffer->width == original_output.width &&
            menu_framebuffer->height == original_output.height;
 }
 
 bool bare_mirror_failed(void) { return mirror_error; }
-int bare_mirror_get(void) { return mirror_on; }
+int bare_mirror_get(void) { return selected_output; }
 
-void bare_mirror_set(int enabled)
+const char *bare_output_label(int mode)
 {
-    if (!bare_mirror_available() || mirror_on == !!enabled) return;
+    if (!bare_mirror_available()) return "unavailable";
+    if (mode == OUTPUT_MIRROR) return "mirror";
+    if (mode != OUTPUT_PRIMARY && mode != OUTPUT_SECONDARY) return "unavailable";
+    if (chv_ready && mode == OUTPUT_SECONDARY) return "unavailable";
+    if (panel_index && (shared_route || other_output.span.base))
+        return panel_index == (mode == OUTPUT_PRIMARY ? 1u : 2u) ? "LCD only" : "external only";
+    return mode == OUTPUT_PRIMARY ? "primary only" : "second only";
+}
+
+const int *bare_output_options(int *count)
+{
+    static const int modes[] = { OUTPUT_PRIMARY, OUTPUT_MIRROR, OUTPUT_SECONDARY };
+    *count = !bare_mirror_available() ? 1 : chv_ready ? 2 : 3;
+    return modes;
+}
+
+/* Closing an identified panel temporarily routes the picture to the
+ * external sink. Keep the requested mode for reopening and saving. */
+static int active_output(void)
+{
+    if (shared_route && external_missing) return OUTPUT_PRIMARY;
+    if (panel_closed && panel_index && (shared_route || other_output.span.base))
+        return panel_index == 1 ? OUTPUT_SECONDARY : OUTPUT_PRIMARY;
+    return selected_output;
+}
+
+int bare_mirror_live(void) { return active_output(); }
+
+static void switch_outputs(int previous)
+{
+    const int next = active_output();
+    if (next == previous) return;
+    if (shared_route) {
+        if (!shared_route(next)) {
+            mirror_error = true;
+            link_retry_blocked = true;
+            external_missing = true;
+            shared_route(OUTPUT_PRIMARY);
+        }
+        return;
+    }
+    if (previous == OUTPUT_SECONDARY || next == OUTPUT_SECONDARY) {
+        clear_framebuffer(menu_framebuffer);
+        if (framebuffer_shadow) memset(framebuffer_shadow->valid, 0, sizeof(framebuffer_shadow->valid));
+    }
+    clear_framebuffer(&other_output);
+    cached_w = 0;
+}
+
+void bare_mirror_set(int mode)
+{
+    int count;
+    bare_output_options(&count);
+    if (mode < 0 || mode >= count || !bare_mirror_available()) return;
     mirror_error = false;
+    if (shared_route && mode != OUTPUT_PRIMARY && !shared_connected()) {
+        mirror_error = true;
+        external_missing = true;
+        shared_route(OUTPUT_PRIMARY);
+        return;
+    }
+    if (selected_output == mode && !external_missing) return;
+    const int previous = active_output();
     if (chv_ready) {
-        if (enabled && !chv_mirror_enable()) {
+        if (mode && !chv_mirror_enable()) {
             mirror_error = true;
             return;
         }
-        if (!enabled) chv_mirror_disable();
-    } else {
-        clear_framebuffer(&other_output);
-        cached_w = 0;
+        if (!mode) chv_mirror_disable();
     }
-    mirror_on = !!enabled;
+    if (shared_route && mode != OUTPUT_PRIMARY) external_missing = link_retry_blocked = false;
+    selected_output = mode;
+    if (!chv_ready) switch_outputs(previous);
+}
+
+static bool output_lid(bool closed)
+{
+    if (!panel_index || (!shared_route && !other_output.span.base) || !bare_mirror_available()) return false;
+    const int previous = active_output();
+    panel_closed = closed;
+    switch_outputs(previous);
+    return active_output() != previous;
+}
+
+/* Only read the graphics connector status. No AML or USB work here.
+ * Recheck on reconnect, including when a Settings dialog pauses the guest. */
+static void output_link_tick(uint64_t now)
+{
+    if (!shared_route || now < next_link_sample) return;
+    next_link_sample = now + 200000;
+    const bool missing = !shared_connected();
+    if (missing) link_retry_blocked = false;
+    if (missing == external_missing || link_retry_blocked) return;
+    const int previous = active_output();
+    external_missing = missing;
+    mirror_error = false;
+    switch_outputs(previous);
+
 }
 
 const BareFramebuffer *bare_mirror_target(const BareFramebuffer *primary)
 {
-    return mirror_on && primary == menu_framebuffer && other_output.span.base ? &other_output : NULL;
+    return active_output() == OUTPUT_MIRROR && primary == menu_framebuffer &&
+           other_output.span.base ? &other_output : NULL;
+}
+
+static const BareFramebuffer *output_target(const BareFramebuffer *fb)
+{
+    return other_output.span.base && fb == menu_framebuffer && active_output() == OUTPUT_SECONDARY ? &other_output : fb;
 }
 
 static void present_surface(const BareFramebuffer *fb, const uint32_t *pixels,
@@ -415,7 +537,7 @@ static void present_surface(const BareFramebuffer *fb, const uint32_t *pixels,
 {
     const BareFramebuffer *second = bare_mirror_target(fb);
     const int old_w = cached_w, old_h = cached_h, old_mode = cached_mode;
-    present_one(fb, pixels, x, y, width, height);
+    present_one(output_target(fb), pixels, x, y, width, height);
     if (!second) return;
     if (old_w != cached_w || old_h != cached_h || old_mode != cached_mode) {
         clear_framebuffer(second);
@@ -592,15 +714,17 @@ static bool slot_present(unsigned slot)
 }
 static unsigned menu_order(unsigned *order)
 {
+    if (stopped_menu) {
+        order[0] = MENU_RESET;
+        order[1] = MENU_HOST_OFF;
+        return 2;
+    }
     unsigned n = 0;
     for (unsigned i = 0; i < IMAGE_SLOTS; ++i)
         if (machine_osd || i == IMAGE_A || i == IMAGE_IDE2) order[n++] = drive_rows[i];
     order[n++] = MENU_BOOT_FLOPPY;
     order[n++] = MENU_BOOT_DISK;
     order[n++] = MENU_BOOT_CD;
-    order[n++] = MENU_RESUME;
-    order[n++] = MENU_RESET;
-    if (menu_power_available) order[n++] = MENU_POWER;
     return n;
 }
 
@@ -658,17 +782,21 @@ static void picker_draw(void)
 static void menu_draw(void)
 {
     const char *labels[MENU_ROWS] = {
-        [MENU_RESUME] = "Resume", [MENU_RESET] = "Reset guest", [MENU_POWER] = "Laptop power",
+        [MENU_RESET] = "Reset guest",
+        [MENU_HOST_OFF] = "Power off computer",
         [MENU_BOOT_FLOPPY] = "Restart once from floppy A:",
         [MENU_BOOT_DISK] = "Restart once from hard disk",
         [MENU_BOOT_CD] = "Restart once from CD-ROM"
     };
-    static const int y[MENU_ROWS] = {16,17,4,7,11,12,13,18,5,6,8};
+    static const int y[MENU_ROWS] = {0,11,7,10,14,15,16,0,8,9,11,12};
     osd_clear();
-    osd_draw_box_titled(7, 1, 66, 22, "Disk Manager", OSD_ATTR_NORMAL);
-    osd_print(11, 3, "Slot      Type        Medium", OSD_ATTR_HIGHLIGHT);
-    osd_print(11, 10, "Boot once", OSD_ATTR_HIGHLIGHT);
-    osd_print(11, 15, "Machine", OSD_ATTR_HIGHLIGHT);
+    if (stopped_menu) {
+        osd_draw_box_titled(7, 8, 66, 9, "Guest powered off", OSD_ATTR_NORMAL);
+    } else {
+        osd_draw_box_titled(7, 4, 66, 17, "Disk Manager", OSD_ATTR_NORMAL);
+        osd_print(11, 6, "Slot      Type        Medium", OSD_ATTR_HIGHLIGHT);
+        osd_print(11, 13, "Boot once", OSD_ATTR_HIGHLIGHT);
+    }
     unsigned order[MENU_ROWS];
     unsigned n = menu_order(order);
     for (unsigned j = 0; j < n; ++j) {
@@ -691,8 +819,8 @@ static void menu_draw(void)
         osd_print(33, line, label, i == menu_row ? attr : OSD_ATTR_VALUE);
         osd_print(59, line, present ? "[Eject]" : has_source ? "[Select]" : "[N/A]", attr);
     }
-    if (menu_status) osd_print(12, 20, menu_status, OSD_ATTR_VALUE);
-    osd_print(12, 21, "Enter select    Esc resume", OSD_ATTR_HINT);
+    if (!stopped_menu && menu_status) osd_print(12, 18, menu_status, OSD_ATTR_VALUE);
+    osd_print(12, stopped_menu ? 15 : 19, stopped_menu ? "Enter select" : "Enter select    Esc resume", OSD_ATTR_HINT);
 }
 
 static void picker_key(PC *pc, unsigned key)
@@ -823,6 +951,7 @@ static void menu_open(unsigned row)
     guest_clock_release();
     __atomic_store_n(&g_audio_pause, 1, __ATOMIC_RELEASE);
     memcpy(menu_surface, surface, bytes);
+    stopped_menu = row == MENU_RESET && guest_powered_off;
     menu_row = row;
     menu_status = guest_powered_off ? "Guest powered off" : NULL;
     if (row == MENU_SETTINGS) {
@@ -911,9 +1040,9 @@ static void shutdown_key(unsigned key)
         shutdown_prompt = shutdown_confirmed = false;
         bare_serial("Fenix86: host power cancelled\n");
         if (!shutdown_from_menu) menu_close();
+        else if (menu_power_open) menu_power_draw();
         else if (settingsui_is_open()) settingsui_redraw();
         else if (picker != PICK_NONE) picker_draw();
-        else if (menu_power_open) menu_power_draw();
         else menu_draw();
     }
 }
@@ -933,6 +1062,18 @@ static void shutdown_apply(PC *pc, const BareBoot *boot)
 
 static void menu_key(PC *pc, unsigned key)
 {
+    if (menu_power_open) {
+        if (key == 1) {
+            menu_power_open = false;
+            settingsui_redraw();
+        } else if (host_suspend_available && bare_virgl_s3_ready() && (key == 0x1c || key == 0xe01c)) {
+            host_suspend_pending = true;
+        } else if (host_suspend_available && bare_virgl_s3_ready() && key == 0x26) { /* L */
+            bare_lid_set(!bare_lid_get());
+            menu_power_draw();
+        }
+        return;
+    }
     if (settingsui_is_open()) {
         switch (key) {
         case 0xe048: key = KEY_UP; break;
@@ -944,6 +1085,18 @@ static void menu_key(PC *pc, unsigned key)
         case 0xe053: key = KEY_DELETE; break;
         case 0xe01c: key = KEY_ENTER; break;
         }
+        if (key == KEY_ENTER) {
+            switch (settingsui_action()) {
+            case SETTINGS_RESUME: menu_close(); return;
+            case SETTINGS_RESET: pc->reset_request = 1; menu_close(); return;
+            case SETTINGS_HOST_OFF: shutdown_open(); return;
+            case SETTINGS_LAPTOP:
+                menu_power_open = true;
+                menu_power_draw();
+                bare_serial("Fenix86: power OSD opened\n");
+                return;
+            }
+        }
         settingsui_handle_key((int)key, true);
         if (!settingsui_is_open())
             menu_close();
@@ -951,18 +1104,6 @@ static void menu_key(PC *pc, unsigned key)
     }
     if (picker != PICK_NONE) {
         picker_key(pc, key);
-        return;
-    }
-    if (menu_power_open) {
-        if (key == 1) {
-            menu_power_open = false;
-            menu_draw();
-        } else if (host_suspend_available && bare_virgl_s3_ready() && (key == 0x1c || key == 0xe01c)) {
-            host_suspend_pending = true;
-        } else if (host_suspend_available && bare_virgl_s3_ready() && key == 0x26) { /* L */
-            bare_lid_set(!bare_lid_get());
-            menu_power_draw();
-        }
         return;
     }
     if (key == 1) {
@@ -985,10 +1126,8 @@ static void menu_key(PC *pc, unsigned key)
             menu_close();
             return;
         }
-        if (menu_row == MENU_POWER) {
-            menu_power_open = true;
-            menu_power_draw();
-            bare_serial("Fenix86: power OSD opened\n");
+        if (menu_row == MENU_HOST_OFF) {
+            shutdown_open();
             return;
         }
         if (menu_row >= MENU_BOOT_FLOPPY && menu_row <= MENU_BOOT_CD) {
@@ -1043,6 +1182,8 @@ typedef enum { INPUT_PS2, INPUT_XHCI, INPUT_UHCI, INPUT_OHCI, INPUT_COUNT } Inpu
 /* The setup guest cannot request a host reset on its own. Also require
  * the confirmation sequence from the local keyboard in the test session. */
 static uint64_t reset_prompt, reset_confirm;
+static bool display_toggle_pending;
+
 static void mapped_action(unsigned action)
 {
     static int unmuted = 16;
@@ -1050,6 +1191,7 @@ static void mapped_action(unsigned action)
     switch (action) {
     case BIND_SETTINGS: menu_open(MENU_SETTINGS); return;
     case BIND_DISKS: menu_open(MENU_FLOPPY); return;
+    case BIND_DISPLAY: display_toggle_pending = !display_toggle_pending; return;
     case BIND_VOLUME_DOWN: if (volume) --volume; break;
     case BIND_VOLUME_UP: if (volume < 16) ++volume; break;
     case BIND_MUTE:
@@ -1134,6 +1276,7 @@ static void keyboard_event(PC *pc, unsigned key, bool make, InputSource input)
             unsigned binding = slot | (meta ? BIND_WIN : 0);
             for (unsigned i = 0; i < BIND_COUNT; ++i) {
                 if (bare_binding(i) != binding) continue;
+                if (i == BIND_DISPLAY && !bare_mirror_available()) continue;
                 consumed[slot] = true;
                 pending_meta[0] = pending_meta[1] = false;
                 mapped_action(i);
@@ -1320,6 +1463,42 @@ static bool initialize_ps2_mouse(void)
     return true;
 }
 
+/* Give embedded controllers time to finish a command before switching
+ * between keyboard and auxiliary traffic. Only run during initialization. */
+static void ps2_settle(unsigned us)
+{
+    const uint64_t deadline = bare_time_us() + us;
+    while (bare_time_us() < deadline) {
+        uint8_t status = in8(0x64);
+        if (status == 0xff) break;
+        if (status & 1) (void)in8(0x60);
+        cpu_pause();
+    }
+}
+
+static void ps2_enable_embedded(uint8_t config)
+{
+    /* Poll both interfaces, enable translation and clear both clock inhibits.
+     * Firmware may have left keyboard scanning and AUX reporting disabled. */
+    if (ps2_write(0x64, 0x60))
+        ps2_write(0x60, (config | 0x40) & (uint8_t)~0x33u);
+    ps2_write(0x64, 0xae);
+    ps2_write(0x64, 0xa8);
+    ps2_settle(120000);
+    if (ps2_write(0x60, 0xf4) && ps2_wait(1, true))
+        (void)in8(0x60);
+    ps2_settle(120000);
+    /* Touchpad and pointing stick share the standard three-byte stream.
+     * Do not send the wheel negotiation sequence to the embedded mux. */
+    ps2_mouse_packet_size = 3;
+    uint8_t ack;
+    if (ps2_write(0x64, 0xd4) && ps2_write(0x60, 0xf4))
+        (void)ps2_mouse_read(&ack, 750000);
+    ps2_settle(100000);
+    ps2_write(0x64, 0xa8);
+    ps2_write(0x64, 0xae);
+}
+
 static void initialize_ps2(void)
 {
     if (!ps2_write(0x64, 0xad))
@@ -1330,6 +1509,14 @@ static void initialize_ps2(void)
 
     if (ps2_write(0x64, 0x20) && ps2_wait(1, true)) {
         uint8_t config = in8(0x60);
+        if (menu_power_available) {
+            BareLaptopPower power;
+            bare_laptop_power_read(&power);
+            if (power.lid != BARE_LID_UNKNOWN) {
+                ps2_enable_embedded(config);
+                return;
+            }
+        }
         if (ps2_write(0x64, 0x60))
             ps2_write(0x60, (config | 0x40) & (uint8_t)~3u);
     }
@@ -1854,6 +2041,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
         if (surface_width >= OSD_COLS * OSD_CELL_W && surface_height >= OSD_ROWS * OSD_CELL_H)
             menu_framebuffer = framebuffer;
         osd_init();
+        settingsui_laptop_power(menu_power_available);
         settingsui_init();
     }
     bare_start_step("Preparing graphics");
@@ -1896,6 +2084,8 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
         }
         translate_voodoo = bare_gpu_voodoo_route(bare_gpu_driver_caps(), isolated_gen8);
         if (translate_voodoo) {
+            voodoo2_set_textured_w_workaround(pc->voodoo2,
+                bare_gpu_needs_textured_w_workaround(bare_gpu_driver_caps()));
             voodoo2_track_buffer(pc->voodoo2, bare_gpu_v2_buffer);
             voodoo2_set_virgl_submit(pc->voodoo2, (Voodoo2VirglSubmitFn)bare_gpu_driver_triangle);
         }
@@ -1981,7 +2171,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
     bool usb_audio_clock_pending = false;
     if (have_fb) clear_framebuffer(framebuffer);
     if (menu_power_available)
-        bare_events_start(hardware_cpu);
+        bare_events_start(hardware_cpu, hardware_cpu && bare_vmx_host_irq_ready());
     bool guest_started = false;
     uint64_t physical_shutdown_deadline = 0;
     uint64_t speed_anchor = 0;
@@ -1995,6 +2185,20 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
             if (!audio_output_live && pc->sb16_enabled && !guest_paused && !guest_powered_off)
                 sb16_pump_silent(pc->sb16);
         }
+        const int before_link = active_output();
+        output_link_tick(audio_now);
+        if (before_link != active_output() && guest_paused && !shutdown_prompt && !menu_power_open && settingsui_is_open())
+            settingsui_redraw();
+        /* Leave input callbacks before touching the physical display. */
+        if (display_toggle_pending && !guest_paused) {
+            display_toggle_pending = false;
+            if (g_bare_vga_worker) pc_vga_hold(1);
+            int count;
+            const int *modes = bare_output_options(&count);
+            bare_mirror_set(modes[(bare_mirror_get() + 1) % count]);
+            present_surface(menu_framebuffer, surface, 0, 0, surface_width, surface_height);
+            if (g_bare_vga_worker) pc_vga_hold(0);
+        }
         const unsigned events = menu_power_available ? bare_events_take() : 0;
         const BareLid lid = events || !guest_started ?
             bare_laptop_event(pc, !guest_started, events) : BARE_LID_UNKNOWN;
@@ -2005,6 +2209,16 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
                 physical_shutdown_deadline = bare_time_us() + 120000000;
         }
         if (lid != BARE_LID_UNKNOWN) {
+            if (panel_index && bare_mirror_available()) {
+                if (g_bare_vga_worker && !guest_paused) pc_vga_hold(1);
+                if (output_lid(lid == BARE_LID_CLOSED)) {
+                    if (guest_paused && !shutdown_prompt && !menu_power_open && settingsui_is_open())
+                        settingsui_redraw();
+                    present_surface(menu_framebuffer, guest_paused && menu_surface ? menu_surface : surface,
+                                    0, 0, surface_width, surface_height);
+                }
+                if (g_bare_vga_worker && !guest_paused) pc_vga_hold(0);
+            }
             host_suspend_pending |= bare_lid_get() && bare_lid_available() && suspend_lid == BARE_LID_OPEN &&
                                     lid == BARE_LID_CLOSED;
             suspend_lid = lid;
@@ -2068,6 +2282,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
                     present_surface(menu_framebuffer, menu_surface, 0, 0, surface_width, surface_height);
             }
             audio_now = bare_time_us();
+            bare_gpu_driver_load_tick(audio_now);
             cpu_pause();
             continue;
         }
@@ -2105,6 +2320,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
         }
         if (guest_powered_off) {
             audio_now = bare_time_us();
+            bare_gpu_driver_load_tick(audio_now);
             cpu_pause();
             continue;
         }
@@ -2130,6 +2346,8 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
         if (testing_pc && !guest_paused && boot->setup_debug) service_debug(pc, image_high_mmio);
         if (pc->shutdown_state == 8) {
             const bool guest_s5 = pc->poweroff_s5 != 0;
+            const bool guest_apm = pc->apm_writer != 0 && !guest_s5;
+            pc->apm_writer = 0;
             pc->poweroff_s5 = 0;
             pc->shutdown_state = 0;
             ide_sync_idle(1);
@@ -2145,11 +2363,12 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
             menu_open(MENU_RESET);
             if (physical) {
                 shutdown_open();
-            } else if (guest_s5 && !testing_pc && !boot->setup_test) {
-                /* A guest PM1 S5 is already an OS shutdown. Use the same
+            } else if ((guest_s5 || guest_apm) && !testing_pc && !boot->setup_test) {
+                /* PM1 S5 and SeaBIOS APM both finish an OS shutdown. Use the same
                  * disk checks and reversible host shutdown as the dialog.
                  * If firmware returns, keep the error and retry UI alive. */
-                bare_serial("Fenix86: guest S5 requested host shutdown\n");
+                bare_serial(guest_s5 ? "Fenix86: guest S5 requested host shutdown\n" :
+                                       "Fenix86: guest APM requested host shutdown\n");
                 if (guest_paused) {
                     shutdown_from_menu = true;
                     shutdown_prompt = true;
@@ -2169,6 +2388,7 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
             bare_serial("Fenix86: display core rendered Voodoo2 scanlines\n");
         }
         const uint64_t now = bare_time_us();
+        bare_gpu_driver_load_tick(now);
         bare_virgl_poll_front(now);
         audio_now = now;
         if (usb_audio_clock_pending && bare_xhci_audio_playing()) {

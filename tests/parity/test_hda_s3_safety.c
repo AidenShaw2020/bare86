@@ -105,6 +105,7 @@ volatile int g_audio_pause;
  * of the independent display engine and headphone codec. */
 bool bare_settings_machine(void) { return false; }
 uint32_t bare_settings_audio_flags(void) { return BARE_HDA_AUDIO; }
+void bare_settings_hda_outputs(unsigned mask) { (void)mask; }
 int bare_settings_audio_get(void) { return 0; }
 void bare_audio_capabilities(bool a, bool d, bool both, bool pins)
 { (void)a; (void)d; (void)both; (void)pins; }

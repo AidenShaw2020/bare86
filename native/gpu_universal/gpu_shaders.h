@@ -73,6 +73,8 @@ bool bare_gpu_shader_build(const BareGpuProfile *prof, BareGpuShaderKind kind,
                            BareGpuShaderProgram *out);
 
 /* Verify shader binary header, terminator opcode, alignment, and FNV-1a checksum. */
+bool bare_gpu_gen9_fog_kernel(const BareGpuShaderProgram *prog, uint32_t *dst,
+                             unsigned capacity, const uint8_t rgb[3]);
 bool bare_gpu_shader_verify(const BareGpuShaderProgram *prog);
 
 #endif

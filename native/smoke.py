@@ -244,6 +244,7 @@ def main():
     graphics.add_argument("--virgl", action="store_true", help="Use QEMU SDL/OpenGL with a secondary VirtIO GPU")
     graphics.add_argument("--virgl-vga", action="store_true", help="Use QEMU SDL/OpenGL with a visible VirtIO VGA")
     parser.add_argument("--svm-test", action="store_true", help="Require actual nested AMD-V entry in QEMU TCG")
+    parser.add_argument("--legacy-off-test", action="store_true", help="Check legacy shutdown isolation and OSD power confirmation")
     parser.add_argument("--guest-s5-test", action="store_true", help="Verify guest PM1 S5 powers off the host VM")
     parser.add_argument("--acpi-button-test", action="store_true", help="Exercise host SCI and guest PM1 via QMP")
     parser.add_argument("--expect", action="append", default=[],
@@ -558,6 +559,23 @@ def main():
                         wait_serial(vm, log, cancelled, args.seconds, attempt)
                         time.sleep(.25)
                 wait_host_s5(vm, monitor, log, args.seconds)
+            elif args.legacy_off_test:
+                wait_serial(vm, log, "Fenix86: OSD opened", args.seconds)
+                if b"requested host shutdown" in log.read_bytes():
+                    raise AssertionError("raw port writes triggered a host shutdown")
+                def key(name):
+                    monitor.call("human-monitor-command", **{"command-line": f"sendkey {name} 80"})
+                    time.sleep(.28)
+                key("down")  # Desktop: Power off computer follows Reset guest.
+                key("ret")
+                wait_serial(vm, log, "host power confirmation opened", args.seconds)
+                key("ret")   # Cancel is the default.
+                wait_serial(vm, log, "host power cancelled", args.seconds)
+                key("ret")
+                wait_serial(vm, log, "host power confirmation opened", args.seconds, 2)
+                key("right")
+                key("ret")
+                wait_host_s5(vm, monitor, log, args.seconds)
             elif args.guest_s5_test:
                 wait_host_s5(vm, monitor, log, args.seconds)
                 if b"host power confirmation opened" in log.read_bytes():
@@ -612,7 +630,7 @@ def main():
 
     serial = (temp / "serial.log").read_bytes()
     sys.stdout.write(serial.decode("ascii", errors="replace"))
-    reached = status["status"] == "shutdown" if args.acpi_button_test or args.guest_s5_test else status["running"]
+    reached = status["status"] == "shutdown" if args.acpi_button_test or args.guest_s5_test or args.legacy_off_test else status["running"]
     if not reached or any(marker not in serial for marker in required):
         raise SystemExit(f"Fenix86 boot gate failed. See {temp}")
 

@@ -35,6 +35,7 @@ enum {
     STATE_SAMPLER_OFF    = 0x0C0u, /* Intel SAMPLER_STATE (4 DW) */
     STATE_BLEND_OFF      = 0x100u, /* Intel BLEND_STATE (4 DW) */
     STATE_VIEWPORT_OFF   = 0x140u, /* Intel SF_CLIP_VIEWPORT (16 DW = 64 bytes) */
+    STATE_CC_VP_OFF      = 0x1A0u, /* Gen9 CC_VIEWPORT, 32-byte aligned */
     STATE_CC_OFF         = 0x180u, /* Intel COLOR_CALC_STATE (6 DW = 24 bytes: float32 AlphaRef in DW1) */
     STATE_DS_OFF         = 0x1C0u, /* Intel Gen6-7.5 DEPTH_STENCIL_STATE (3 DW, 64B-aligned per gen60/gen70.xml) */
     STATE_VB_OFF         = 0x200u, /* Mapped Vertex Buffer (3 vertices x 10 IEEE-754 floats = 120 bytes) */
@@ -77,7 +78,7 @@ static bool tri_op_valid(const BareGpuTriOp *op)
         if ((op->tex_bpp != 2u && op->tex_bpp != 4u) || op->tex_pitch < op->tex_width * op->tex_bpp)
             return false;
         for (unsigned i = 0; i < 3u; ++i) {
-            if (op->v[i].q == 0u || op->v[i].q > 65535u)
+            if (!(op->v[i].q & 65535u) || (!(op->tex_flags & WGPU_TEXTURE_FOG) && op->v[i].q > 65535u))
                 return false;
         }
     }
@@ -91,9 +92,7 @@ static uint32_t u32_ratio_to_f32_bits(uint32_t num, uint32_t den)
     if (num == 0u || den == 0u) return 0u;
     uint64_t scaled = ((uint64_t)num << 24) / (uint64_t)den;
     if (scaled == 0ull) return 0u;
-    int msb = 0;
-    uint64_t tmp = scaled;
-    while (tmp >>= 1) msb++;
+    int msb = 63 - __builtin_clzll(scaled);
     uint32_t mant = 0u;
     if (msb > 23) {
         const unsigned sh = (unsigned)(msb - 23);
@@ -127,13 +126,20 @@ static uint32_t u64_ratio_to_f32_bits(uint64_t num, uint64_t den)
         exp++;
         if (exp >= 255) return 0x7F800000u;
     }
-    uint32_t sig = 0u;
-    uint64_t rem = num;
-    for (unsigned b = 0u; b < 25u; ++b) {
-        sig <<= 1;
-        if (rem >= den) { rem -= den; sig |= 1u; }
-        if (rem <= (UINT64_MAX >> 1)) rem <<= 1;
-        else den >>= 1;
+    /* Normalized quotient is in [1,2). Keep 24 fraction bits including
+     * the rounding bit. Typical vertex inputs fit in one integer divide. */
+    uint32_t sig;
+    if (num <= (UINT64_MAX >> 24)) {
+        sig = (uint32_t)((num << 24) / den);
+    } else {
+        sig = 0u;
+        uint64_t rem = num;
+        for (unsigned b = 0u; b < 25u; ++b) {
+            sig <<= 1;
+            if (rem >= den) { rem -= den; sig |= 1u; }
+            if (rem <= (UINT64_MAX >> 1)) rem <<= 1;
+            else den >>= 1;
+        }
     }
     uint32_t mant = (sig + 1u) >> 1;
     if (mant >= (1u << 24)) { mant >>= 1; exp++; }
@@ -182,28 +188,32 @@ static void populate_vbo(uint32_t *st, const BareGpuTriOp *op)
                             ((mirror & WGPU_TEXTURE_MIRROR_V) != 0u);
     const bool signed_u   = per_axis && !periodic_u;
     const bool signed_v   = per_axis && !periodic_v;
+    const bool fog = (op->tex_flags & WGPU_TEXTURE_FOG) != 0;
+    const unsigned stride = fog ? 11u : 10u;
     uint32_t q_max = 1u;
     const bool has_tex = (op->flags & BARE_GPU_3D_TEXTURE) != 0u;
     if (has_tex) {
-        q_max = op->v[0].q;
-        if (op->v[1].q > q_max) q_max = op->v[1].q;
-        if (op->v[2].q > q_max) q_max = op->v[2].q;
+        q_max = (op->v[0].q & 65535u);
+        if ((op->v[1].q & 65535u) > q_max) q_max = (op->v[1].q & 65535u);
+        if ((op->v[2].q & 65535u) > q_max) q_max = (op->v[2].q & 65535u);
         if (q_max == 0u) q_max = 1u;
     }
     uint32_t *vb = &st[STATE_VB_OFF / 4u];
     for (unsigned i = 0; i < 3u; ++i) {
         const uint32_t argb = op->v[i].argb;
-        const uint32_t qi = (has_tex && op->v[i].q) ? op->v[i].q : q_max;
-        vb[i * 10u + 0u] = subpx_to_clip_f32_bits(op->v[i].x, op->width, q_max, qi);
-        vb[i * 10u + 1u] = subpx_to_clip_f32_bits(op->v[i].y, op->height, q_max, qi);
-        vb[i * 10u + 2u] = u64_ratio_to_f32_bits((uint64_t)op->v[i].z16 * (uint64_t)q_max, 65535ull * (uint64_t)qi);
-        vb[i * 10u + 3u] = u64_ratio_to_f32_bits((uint64_t)q_max, (uint64_t)qi);
-        vb[i * 10u + 4u] = u32_ratio_to_f32_bits((argb >> 16) & 0xFFu, 255u);
-        vb[i * 10u + 5u] = u32_ratio_to_f32_bits((argb >>  8) & 0xFFu, 255u);
-        vb[i * 10u + 6u] = u32_ratio_to_f32_bits( argb        & 0xFFu, 255u);
-        vb[i * 10u + 7u] = u32_ratio_to_f32_bits((argb >> 24) & 0xFFu, 255u);
-        vb[i * 10u + 8u] = uv_to_f32_bits(op->v[i].u, signed_u);
-        vb[i * 10u + 9u] = uv_to_f32_bits(op->v[i].v, signed_v);
+        const uint32_t qi = (has_tex && (op->v[i].q & 65535u)) ? (op->v[i].q & 65535u) : q_max;
+        vb[i * stride + 0u] = subpx_to_clip_f32_bits(op->v[i].x, op->width, q_max, qi);
+        vb[i * stride + 1u] = subpx_to_clip_f32_bits(op->v[i].y, op->height, q_max, qi);
+        vb[i * stride + 2u] = u64_ratio_to_f32_bits((uint64_t)op->v[i].z16 * (uint64_t)q_max, 65535ull * (uint64_t)qi);
+        vb[i * stride + 3u] = u64_ratio_to_f32_bits((uint64_t)q_max, (uint64_t)qi);
+        vb[i * stride + 4u] = u32_ratio_to_f32_bits((argb >> 16) & 0xFFu, 255u);
+        vb[i * stride + 5u] = u32_ratio_to_f32_bits((argb >>  8) & 0xFFu, 255u);
+        vb[i * stride + 6u] = u32_ratio_to_f32_bits( argb        & 0xFFu, 255u);
+        vb[i * stride + 7u] = u32_ratio_to_f32_bits((argb >> 24) & 0xFFu, 255u);
+        vb[i * stride + 8u] = uv_to_f32_bits(op->v[i].u, signed_u);
+        vb[i * stride + 9u] = uv_to_f32_bits(op->v[i].v, signed_v);
+        if (fog)
+            vb[i * stride + 10u] = u32_ratio_to_f32_bits((op->v[i].q >> 16) & 255u, 255u);
     }
 }
 
@@ -268,6 +278,9 @@ static size_t encode_intel_3d(const BareGpuProfile *prof, const BareGpuTriOp *op
 {
     if (max_dwords < 232u) return 0;
     const BareGpuArch arch = prof->arch;
+    const bool fog = (op->tex_flags & WGPU_TEXTURE_FOG) != 0;
+    if (fog && (arch != BARE_GPU_INTEL_GEN9 || count > BARE_GEN9_FOG_LIMIT)) return 0;
+    const unsigned vertex_stride = fog ? 44u : 40u;
     const bool addr64 = (arch >= BARE_GPU_INTEL_GEN8);
     if (!addr64 && ((op->color_gpu >> 32) || (op->depth_gpu >> 32) || (op->tex_gpu >> 32) ||
                     (op->state_gpu >> 32) || (op->shader_gpu >> 32) || (op->fence_gpu >> 32)))
@@ -410,7 +423,7 @@ static size_t encode_intel_3d(const BareGpuProfile *prof, const BareGpuTriOp *op
             next.v[j] = more[(i - 1u) * 3u + j];
         if (!tri_op_valid(&next)) return 0;
         /* Each triangle keeps its own reciprocal-W normalization. */
-        populate_vbo(st + i * (3u * VERTEX_STRIDE_BYTES / 4u), &next);
+        populate_vbo(st + i * (3u * vertex_stride / 4u), &next);
     }
     __atomic_thread_fence(__ATOMIC_RELEASE);
 
@@ -626,6 +639,13 @@ static size_t encode_intel_3d(const BareGpuProfile *prof, const BareGpuTriOp *op
         /* 4. Rasterizer, Viewport, Attribute Interpolation (CLIP, SF, SBE, WM, VP_SF_CLIP) */
         out[n++] = (3u << 29) | (3u << 27) | (0u << 24) | (0x21u << 16) | (2u - 2u);
         out[n++] = STATE_VIEWPORT_OFF; /* 3DSTATE_VIEWPORT_STATE_POINTERS_SF_CLIP */
+        if (arch == BARE_GPU_INTEL_GEN9) {
+            /* D3D viewport depth range after perspective division. */
+            st[STATE_CC_VP_OFF / 4u] = 0u;
+            st[STATE_CC_VP_OFF / 4u + 1u] = 0x3f800000u;
+            out[n++] = 0x78230000u; /* 3DSTATE_VIEWPORT_STATE_POINTERS_CC */
+            out[n++] = STATE_CC_VP_OFF;
+        }
 
         /* P152: 3DSTATE_CLIP (gen75..gen125.xml):
          *   DW1[18] = EarlyCullEnable (NOT bit 31!); Gen 7-7.5 DW1[17:16] = CullMode=NONE(1) (0 is CULLMODE_BOTH!) */
@@ -781,10 +801,10 @@ static size_t encode_intel_3d(const BareGpuProfile *prof, const BareGpuTriOp *op
     const uint64_t vb_gpu = op->state_gpu + STATE_VB_OFF;
     out[n++] = (3u << 29) | (3u << 27) | (0u << 24) | (0x08u << 16) | (5u - 2u);
     out[n++] = (0u << 26) | (addr64 ? (((intel_mocs_internal(arch) & 0x7Fu) << 16) | (1u << 14)) : 0u) |
-               (VERTEX_STRIDE_BYTES & 0xFFFu);
+               (vertex_stride & 0xFFFu);
     out[n++] = (uint32_t)vb_gpu;
-    out[n++] = addr64 ? (uint32_t)(vb_gpu >> 32) : (uint32_t)(vb_gpu + 3u * VERTEX_STRIDE_BYTES - 1u);
-    out[n++] = addr64 ? (count * 3u * VERTEX_STRIDE_BYTES) : 0u;
+    out[n++] = addr64 ? (uint32_t)(vb_gpu >> 32) : (uint32_t)(vb_gpu + 3u * vertex_stride - 1u);
+    out[n++] = addr64 ? (count * 3u * vertex_stride) : 0u;
 
     /* P47b/P156/P178: 3DSTATE_VERTEX_ELEMENTS (9 DW = 4 elements per Intel PRM / Mesa gen45..gen125.xml):
      *   Gen 4.5-5 require explicit Destination Element Offset in DW1[7:0] (0, 4, 8, 12 dwords); Gen 6+ MBZ!
@@ -799,7 +819,9 @@ static size_t encode_intel_3d(const BareGpuProfile *prof, const BareGpuTriOp *op
     out[n++] = ve_valid | (INTEL_FMT_R32G32B32A32_FLOAT << 16) | 0u;  out[n++] = 0x22220000u | (ve_dest_off ? 0u  : 0u); /* Slot 0 */
     out[n++] = ve_valid | (INTEL_FMT_R32G32B32A32_FLOAT << 16) | 0u;  out[n++] = 0x11110000u | (ve_dest_off ? 4u  : 0u); /* Slot 1 */
     out[n++] = ve_valid | (INTEL_FMT_R32G32B32A32_FLOAT << 16) | 16u; out[n++] = 0x11110000u | (ve_dest_off ? 8u  : 0u); /* Slot 2 */
-    out[n++] = ve_valid | (INTEL_FMT_R32G32_FLOAT << 16)       | 32u; out[n++] = 0x11230000u | (ve_dest_off ? 12u : 0u); /* Slot 3 */
+    /* Gen9 fog uses the third component of the existing UV varying. */
+    out[n++] = ve_valid | ((fog ? INTEL_FMT_R32G32B32_FLOAT : INTEL_FMT_R32G32_FLOAT) << 16) | 32u;
+    out[n++] = (fog ? 0x11130000u : 0x11230000u) | (ve_dest_off ? 12u : 0u);
 
     /* 3DSTATE_DRAWING_RECTANGLE (4 DW across all Intel gens) */
     out[n++] = (3u << 29) | (3u << 27) | (1u << 24) | (0x00u << 16) | (4u - 2u);
@@ -1688,6 +1710,8 @@ size_t bare_gpu_encode_triangle(const BareGpuProfile *prof, const BareGpuTriOp *
 {
     if (!prof || !tri_op_valid(op) || !out_dwords || !max_dwords)
         return 0;
+    if ((op->tex_flags & WGPU_TEXTURE_FOG) &&
+        (prof->vendor != BARE_GPU_VENDOR_INTEL || prof->arch != BARE_GPU_INTEL_GEN9)) return 0;
     switch (prof->vendor) {
     case BARE_GPU_VENDOR_INTEL:  return encode_intel_3d(prof, op, NULL, 1u, out_dwords, max_dwords);
     case BARE_GPU_VENDOR_AMD:    return encode_amd_3d(prof, op, out_dwords, max_dwords);
@@ -1696,6 +1720,7 @@ size_t bare_gpu_encode_triangle(const BareGpuProfile *prof, const BareGpuTriOp *
     }
 }
 
+_Static_assert(STATE_VB_OFF + BARE_GEN9_FOG_LIMIT * 3u * 44u <= 4096u, "fog vertex overflow");
 _Static_assert(STATE_VB_OFF + BARE_GEN9_TRI_LIMIT * 3u * VERTEX_STRIDE_BYTES <= 4096u,
                "Gen9 triangle list exceeds the mapped state page");
 size_t bare_gpu_encode_gen9_list(const BareGpuProfile *prof, const BareGpuTriOp *op,

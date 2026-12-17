@@ -53,7 +53,7 @@ typedef enum {
     ROW_HEADING,
     ROW_TOGGLE,
     ROW_CHOICE,           /* one of a list of numbers */
-    ROW_VOLUME, ROW_BIND, ROW_GAP
+    ROW_VOLUME, ROW_BIND, ROW_GAP, ROW_ACTION
 } RowKind;
 
 typedef struct {
@@ -113,7 +113,7 @@ static const Row templates[] = {
     { ROW_CHOICE,  "Display output",       config_get_display_output, display_output_preview,
                                            display_options, sizeof display_options / sizeof *display_options, EFFECT_NOW },
 #elif defined(FENIX86_BUILD)
-    { ROW_TOGGLE,  "Display output",       bare_mirror_get, bare_mirror_set, 0, 0, EFFECT_NOW },
+    { ROW_CHOICE,  "Display output",       bare_mirror_get, bare_mirror_set, 0, 0, EFFECT_NOW },
 #endif
     { ROW_HEADING, "Voodoo2 3D card",      0, 0, 0, 0, EFFECT_NOW },
     { ROW_TOGGLE,  "Voodoo2",              config_get_voodoo2, config_set_voodoo2, 0, 0, EFFECT_RESTART },
@@ -177,6 +177,7 @@ static const Row templates[] = {
     { ROW_BIND, "Headphones volume up", 0, 0, 0, BIND_PHONES_UP, EFFECT_NOW },
     { ROW_BIND, "Settings", 0, 0, 0, BIND_SETTINGS, EFFECT_NOW },
     { ROW_BIND, "Disk manager", 0, 0, 0, BIND_DISKS, EFFECT_NOW },
+    { ROW_BIND, "Display output", 0, 0, 0, BIND_DISPLAY, EFFECT_NOW },
 #endif
     { ROW_TAB,     "POWER",                0, 0, 0, 0, EFFECT_NOW },
 #if !defined(FENIX86_BUILD)
@@ -187,6 +188,11 @@ static const Row templates[] = {
 #else
     { ROW_TOGGLE,  "Restart after guest shutdown", bare_restart_get, bare_restart_set, 0, 0, EFFECT_NOW },
     { ROW_TOGGLE,  "Sleep when lid closes", bare_lid_get, bare_lid_set, 0, 0, EFFECT_NOW },
+    { ROW_HEADING, "Machine", 0, 0, 0, 0, EFFECT_NOW },
+    { ROW_ACTION, "Resume", 0, 0, 0, SETTINGS_RESUME, EFFECT_NOW },
+    { ROW_ACTION, "Reset guest", 0, 0, 0, SETTINGS_RESET, EFFECT_NOW },
+    { ROW_ACTION, "Laptop power", 0, 0, 0, SETTINGS_LAPTOP, EFFECT_NOW },
+    { ROW_ACTION, "Power off computer", 0, 0, 0, SETTINGS_HOST_OFF, EFFECT_NOW },
 #endif
 };
 #define ALL_ROWS ((int)(sizeof templates / sizeof templates[0]))
@@ -194,7 +200,8 @@ static const Row templates[] = {
 /* Allow a spacer before each heading except the first one on a page. */
 static Row rows[2 * ALL_ROWS];
 static int row_count;
-static bool panel_changed, capturing;
+static bool panel_changed, capturing, laptop_power;
+void settingsui_laptop_power(bool available) { laptop_power = available; }
 static const char *binding_error;
 #define ROW_COUNT row_count
 static void append_row(const Row *r)
@@ -211,6 +218,7 @@ static void prepare_pages(void)
     row_count = 0;
     for (int i = 0; i < ALL_ROWS; ++i) {
         const Row *r = templates + i;
+        if (r->kind == ROW_ACTION && r->option_count == SETTINGS_LAPTOP && !laptop_power) continue;
         if (!bare_settings_machine()) {
             if (r->kind == ROW_TAB && !strcmp(r->label, "SOUND")) {
                 for (; i < ALL_ROWS && !(templates[i].kind == ROW_TAB &&
@@ -285,6 +293,12 @@ void settingsui_init(void)
 bool settingsui_is_open(void) { return state != STATE_CLOSED; }
 
 #ifdef FENIX86_BUILD
+int settingsui_action(void)
+{
+    return state == STATE_MAIN && !capturing && rows[cursor].kind == ROW_ACTION ?
+           rows[cursor].option_count : SETTINGS_NONE;
+}
+
 void settingsui_redraw(void)
 {
     draw();
@@ -345,6 +359,7 @@ static const int *row_options(const Row *r, int *count)
         if (r->get == bare_3d_memory && *count) { --*count; ++opt; }
         return opt;
     }
+    if (r->set == bare_mirror_set) return bare_output_options(count);
     if (r->set == bare_settings_audio_set) return bare_settings_audio_options(count);
     if (r->set == bare_settings_hda_analog_set) return bare_settings_hda_analog_options(count);
 #endif
@@ -365,7 +380,8 @@ static bool row_locked(const Row *r)
 #if defined(FENIX86_BUILD)
     if (fpu_is_fixed(r)) return true;
     if (r->get == bare_settings_audio_get && bare_audio_live()) return false;
-    if (r->get == bare_mirror_get) return !bare_mirror_available();
+    if (r->get == bare_mirror_get || (r->kind == ROW_BIND && r->option_count == BIND_DISPLAY))
+        return !bare_mirror_available();
     if (r->get == bare_settings_hda_analog_get) return !bare_audio_pins_available();
     if (r->get == bare_lid_get) return !bare_lid_available();
     if (r->get == config_get_speed_mhz) return !bare_cpu_speed_available();
@@ -388,15 +404,17 @@ static void format_value(const Row *r, char *out, size_t cap)
 {
     const int v = r->get ? r->get() : 0;
 #if defined(FENIX86_BUILD)
+    if (r->kind == ROW_ACTION) { snprintf(out, cap, "[Enter]"); return; }
     if (r->kind == ROW_BIND) {
         unsigned key = bare_binding(r->option_count);
-        if (capturing && r == rows + cursor) snprintf(out, cap, "Press a key...");
+        if (row_locked(r)) snprintf(out, cap, "unavailable");
+        else if (capturing && r == rows + cursor) snprintf(out, cap, "Press a key...");
         else if (!key) snprintf(out, cap, "Unassigned");
         else snprintf(out, cap, "%s%s", key & BIND_WIN ? "Win+" : "", bare_binding_name(key));
         return;
     }
     if (r->get == bare_mirror_get) {
-        snprintf(out, cap, "%s", !bare_mirror_available() ? "unavailable" : v ? "mirror" : "primary only");
+        snprintf(out, cap, "%s", bare_output_label(v));
         return;
     }
     if ((r->get == bare_settings_hda_analog_get && !bare_audio_pins_available()) ||
@@ -431,6 +449,7 @@ static void format_value(const Row *r, char *out, size_t cap)
         if (r->set == bare_settings_hda_analog_set) {
             const char *route = v == BARE_HDA_ANALOG_SPEAKER ? "speaker" :
                 v == BARE_HDA_ANALOG_HEADPHONES ? "headphones" :
+                v == BARE_HDA_ANALOG_BOTH ? "speaker + phones" :
                 v == BARE_HDA_ANALOG_LINE_OUT ? "line-out" : "automatic";
             snprintf(out, cap, "%s", route);
             break;
@@ -551,7 +570,7 @@ static void draw(void)
 
         bool show_arrows = selected;
 #if defined(FENIX86_BUILD)
-        show_arrows = show_arrows && r->kind != ROW_BIND && !row_locked(r);
+        show_arrows = show_arrows && r->kind != ROW_ACTION && r->kind != ROW_BIND && !row_locked(r);
 #endif
         if (show_arrows) {
             osd_putchar(vx - 2, y, '\x11', value_attr);   /* left arrow  */
@@ -569,13 +588,19 @@ static void draw(void)
     const int footer = PANEL_Y + PANEL_H - 2;
 #if defined(FENIX86_BUILD)
     if (rows[cursor].kind == ROW_BIND) {
-        const char *note = binding_error ? binding_error : capturing ?
+        const char *note = row_locked(&rows[cursor]) ? "No compatible second output at startup" :
+            binding_error ? binding_error : capturing ?
             "Key or Win + key    Esc cancel" : "Space assign    Del clear    Enter save";
         osd_print(x, footer - 2, note, OSD_ATTR_HIGHLIGHT);
     }
     if (rows[cursor].get == bare_mirror_get && (!bare_mirror_available() || bare_mirror_failed()))
         osd_print(x, footer - 2, bare_mirror_failed() ? "Could not enable second output" :
                   "No compatible second output at startup", OSD_ATTR_HINT);
+    else if (rows[cursor].get == bare_mirror_get && bare_mirror_live() != bare_mirror_get()) {
+        char live[48];
+        snprintf(live, sizeof(live), "Currently using %s", bare_output_label(bare_mirror_live()));
+        osd_print(x, footer - 2, live, OSD_ATTR_HINT);
+    }
     if (rows[cursor].effect == EFFECT_RESTART &&
         !(rows[cursor].get == bare_settings_audio_get && bare_audio_live())) {
         const char *note = fpu_is_fixed(&rows[cursor]) ? "Included in this processor" :
@@ -586,7 +611,7 @@ static void draw(void)
     }
     if (bare_settings_available() && (panel_changed || config_has_changes() || bare_settings_dirty()))
         osd_print(x, footer - 1, "changed, not yet saved", OSD_ATTR_HINT);
-    if (rows[cursor].kind == ROW_BIND)
+    if (rows[cursor].kind == ROW_ACTION || rows[cursor].kind == ROW_BIND)
         osd_print(x, footer, "Tab page    Up/Down choose    Esc back", OSD_ATTR_HINT);
     else if (bare_settings_available())
         osd_print(x, footer, "Tab page  \x18\x19 choose  \x1B\x1A change  Enter save  Esc", OSD_ATTR_HINT);
@@ -787,6 +812,7 @@ bool settingsui_handle_key(int keycode, bool is_down)
 #if defined(FENIX86_BUILD)
     if (capturing) return true;
     if (rows[cursor].kind == ROW_BIND && (keycode == KEY_SPACE || keycode == KEY_DELETE)) {
+        if (row_locked(&rows[cursor])) return true;
         capturing = keycode == KEY_SPACE;
         binding_error = NULL;
         if (!capturing) bare_binding_set(rows[cursor].option_count, 0);

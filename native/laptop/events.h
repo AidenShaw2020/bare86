@@ -10,7 +10,7 @@ struct uacpi_namespace_node;
 bool bare_events_discover(void);
 struct uacpi_namespace_node *bare_event_node(unsigned change, unsigned index);
 bool bare_event_overflow(unsigned change);
-void bare_events_start(bool hardware_guest);
+void bare_events_start(bool hardware_guest, bool vmx_irq_ready);
 void bare_events_resume(void);
 bool bare_events_off_mode(uint16_t port, bool enable);
 void bare_events_prepare_off(void);

@@ -25,6 +25,8 @@
 | https://github.com/user-attachments/assets/667b65e0-c65b-4de5-adea-3bb50033f72e | https://github.com/user-attachments/assets/556fb49c-d6da-4a9c-911f-e130583f6565 | https://github.com/user-attachments/assets/6246caac-19ee-4ee8-842a-495794890017 |
 | [ASUS Eee PC · DOS · 12 s](docs/tested-devices/asus-eee-pc-1005ha/video/05-prince-of-persia.mp4) | [Dell Wyse · DOS Glide · 11 s](docs/tested-devices/dell-wyse-3040/video/05-tombraider-dos-glide.mp4) | [Dell Wyse · Windows 2000 · 24 s](docs/tested-devices/dell-wyse-3040/video/07-nfs3-windows2000-dx5.mp4) |
 
+On the [HP EliteBook 840 G3](docs/tested-devices/hp-elitebook-840-g3/), Need for Speed III
+reached **55.50 visible FPS** in Windows 98 and **54.44** in Windows 2000 with Direct3D 5.
 On the [Dell Wyse 3040](docs/tested-devices/dell-wyse-3040/), Need for Speed III
 ran at **25.93 visible FPS** in Windows 2000 with Direct3D 5. On the
 [ASUS Eee PC 1005HA](docs/tested-devices/asus-eee-pc-1005ha/), Prince of Persia

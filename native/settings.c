@@ -42,9 +42,11 @@ typedef struct {
     uint8_t hda_analog_preference;
     uint8_t machine_version, cpu, fpu, ram_lo, ram_hi, vga_units, voodoo, voodoo_mib;
     uint8_t ui_version, mouse, joystick, headphones, picture, speed_lo, speed_hi, restart, lid;
-    uint16_t bindings[BIND_COUNT];
+    /* Keep the original seven slots and mirror byte at their on-disk offsets. */
+    uint16_t bindings[BIND_DISPLAY];
     uint8_t binding_version;
     uint8_t mirror;
+    uint16_t display_binding;
     uint8_t reserved[512 - 38 - 2 * FIELD_COUNT - 2 * BIND_COUNT];
     uint32_t crc;
 } Record;
@@ -108,10 +110,25 @@ static bool pins_available, live_audio;
 bool bare_audio_live(void) { return live_audio; }
 static int audio_options[5] = { BARE_AUDIO_AUTO };
 static int audio_count = 1, audio_pending, audio_saved;
-static const int hda_analog_options[] = {
-    BARE_HDA_ANALOG_AUTO, BARE_HDA_ANALOG_SPEAKER, BARE_HDA_ANALOG_HEADPHONES, BARE_HDA_ANALOG_LINE_OUT,
+static const int hda_analog_defaults[] = {
+    BARE_HDA_ANALOG_AUTO, BARE_HDA_ANALOG_SPEAKER, BARE_HDA_ANALOG_HEADPHONES, BARE_HDA_ANALOG_LINE_OUT, BARE_HDA_ANALOG_BOTH,
 };
 static int hda_analog_pending, hda_analog_saved;
+static int hda_analog_options[sizeof(hda_analog_defaults) / sizeof(int)];
+static int hda_analog_count;
+
+void bare_settings_hda_outputs(unsigned mask)
+{
+    hda_analog_count = 0;
+    bool supported = false;
+    for (unsigned i = 0; i < sizeof(hda_analog_defaults) / sizeof(int); ++i) {
+        const int option = hda_analog_defaults[i];
+        if (option && !(mask & (1u << option))) continue;
+        hda_analog_options[hda_analog_count++] = option;
+        if (option == hda_analog_pending) supported = true;
+    }
+    if (!supported) hda_analog_pending = BARE_HDA_ANALOG_AUTO;
+}
 bool bare_settings_dirty(void)
 {
     return (bare_mirror_available() && bare_mirror_get() != mirror_saved) ||
@@ -198,6 +215,7 @@ void bare_settings_open(uint32_t flags)
     audio_count = 1;
     audio_pending = audio_saved = BARE_AUDIO_AUTO;
     hda_analog_pending = hda_analog_saved = BARE_HDA_ANALOG_AUTO;
+    bare_settings_hda_outputs(~0u); /* Parse saved values before codec discovery. */
     if (audio_allowed & BARE_HDA_AUDIO)
         audio_options[audio_count++] = BARE_AUDIO_ANALOG;
     if (audio_allowed & BARE_DISPLAY_AUDIO)
@@ -353,7 +371,7 @@ uint32_t bare_settings_audio_flags(void)
 const int *bare_settings_hda_analog_options(int *count)
 {
     if (count)
-        *count = audio_allowed & BARE_HDA_AUDIO ? sizeof(hda_analog_options) / sizeof(hda_analog_options[0]) : 1;
+        *count = audio_allowed & BARE_HDA_AUDIO ? hda_analog_count : 1;
     return hda_analog_options;
 }
 
@@ -472,8 +490,9 @@ void bare_settings_load(void)
     restored_valid = true;
     if (bare_settings_machine()) {
         if (restored.binding_version == 1) {
-            for (unsigned i = 0; i < BIND_COUNT; ++i)
+            for (unsigned i = 0; i < BIND_DISPLAY; ++i)
                 bare_binding_set(i, restored.bindings[i]);
+            bare_binding_set(BIND_DISPLAY, restored.display_binding);
             memcpy(saved_bindings, bindings, sizeof(bindings));
         }
         apply_machine(&restored);
@@ -495,8 +514,8 @@ void bare_settings_restore(void)
 {
     if (!restored_valid)
         return;
-    if (bare_settings_machine() && bare_mirror_available() && restored.mirror == 1) {
-        bare_mirror_set(1);
+    if (bare_settings_machine() && bare_mirror_available() && restored.mirror <= OUTPUT_SECONDARY) {
+        bare_mirror_set(restored.mirror);
         mirror_saved = bare_mirror_get();
     }
     for (unsigned i = 0; i < FIELD_COUNT; ++i)
@@ -559,7 +578,8 @@ bool bare_settings_save(void)
         next.restart = auto_restart;
         next.lid = lid_sleep;
         next.binding_version = 1;
-        memcpy(next.bindings, bindings, sizeof(bindings));
+        memcpy(next.bindings, bindings, sizeof(next.bindings));
+        next.display_binding = bindings[BIND_DISPLAY];
     }
     next.crc = checksum(&next);
     if (!write_sector(lba, (const uint8_t *)&next) ||

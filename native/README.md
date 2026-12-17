@@ -204,7 +204,9 @@ alone or with Win. Esc cancels capture, Delete clears the assignment, and
 Enter saves it. Esc before saving discards binding changes. The fixed
 Win+F11 and Win+F12 shortcuts stay available. Duplicate assignments are
 rejected. Available actions include master and headphone volume, mute
-and restore, Settings and Disk manager. All extra bindings start empty.
+and restore, Settings, Disk manager and Display output. Assign Display
+output to cycle through available outputs while the guest runs. If a compatible pair
+is unavailable, the key goes to the guest. All extra bindings start empty.
 Only keys reported by the host keyboard driver can be assigned.
 CPU speed limits interpreted execution approximately. Framebuffer picture
 options are 4:3, fill and native pixels. The headphones slider attenuates
@@ -336,13 +338,34 @@ area. This profile starts with **Fill screen**. In the GPU tab, **Picture**
 also offers 4:3 and native pixels. Scaling uses the active video rectangle
 inside the VGA or Voodoo framebuffer.
 
-**Display output** in the GPU tab switches between **primary only** and
-**mirror** while the menu is open. The primary stays active. The option
-is locked when boot did not find a compatible pair. On UEFI, two
-independent active GOP framebuffers can share the same picture when
-their visible dimensions match, the second has a valid active EDID
-and their memory ranges do not overlap. Their strides and pixel formats
-may differ. The Cherryview driver also supports a shared scanout for
+**Display output** in the GPU tab offers **primary only** and **mirror**
+on compatible pairs. With two independent UEFI framebuffers you can also
+select **second only**. Single-output modes blank the other framebuffer.
+They leave both physical links active. Both framebuffers must have matching
+visible dimensions and separate memory ranges. The second requires a valid
+active EDID. Their strides and pixel formats may differ.
+
+On supported Skylake systems the two display engines can scan the same
+1920x1080 framebuffer with independent timings. Connect the monitor and
+open the lid before boot. This path requires a compatible eDP panel and
+four-lane HBR2 DisplayPort sink. In external-only mode the driver blanks
+the LCD and switches off its backlight on supported panels, preserving
+the brightness setting. Disconnecting the monitor restores the LCD.
+The menu keeps the preferred output and reports the temporary route.
+On reconnection the driver checks the link before blanking the LCD again.
+If training fails, leave the LCD open and reselect the desired output
+after the monitor is ready. Some docks keep signalling a connected sink
+when the downstream cable is unplugged. This path supports a single
+stream and does not configure multiple independent monitors on a hub.
+
+When firmware identifies an internal panel and an external display,
+the menu labels them **LCD only** and **external only**. A reported
+lid closure temporarily selects the external display. Reopening
+the lid restores the selected mode. This requires a working lid event
+route and a compatible pair of outputs. The selection is locked if only
+one output is usable.
+
+The Cherryview driver also supports a shared scanout for
 two HDMI/DVI sinks with the Wyse 3040 port layout and 1080p60 timing.
 Connect both before boot. This path does not train native DisplayPort.
 BIOS with one VBE surface cannot supply a second independent framebuffer.
@@ -372,9 +395,16 @@ tracks the codec clock with continuous stereo interpolation and a target
 queue of 1,536 frames at 48 kHz. The display samples stay unchanged.
 The RT5672 starts at 12/16 unless a headphone level has been saved.
 **Volume** applies to both outputs. **Headphones** adjusts the codec
-after the split. Other HDA
-systems retain automatic digital priority and analog fallback. Sharing a
-single HDA stream descriptor between unrelated pins is not supported.
+after the split.
+
+On HDA, a display codec and a separate analog codec on the same controller
+can listen to one stereo stream. **Host audio output** selects the active
+branches. **HDA analog output** selects automatic sensing, speakers,
+headphones, line-out or **speaker + phones** when the paths are compatible.
+Automatic selection prefers connected headphones, then line-out, then
+the speakers. A line-out on a docking station can feed headphones even
+when it is labelled line-out. The shared stream uses the master volume.
+Automatic host routing prefers a working digital display on these systems.
 Use Enter to persist choices when a settings area is present.
 
 Native HDA codec setup uses the
@@ -538,6 +568,11 @@ Private RAM backends with synchronous command validation may advertise
 `WGPU_FEATURE_SYNC_SUBMIT`. The updated Windows 98 HAL on the Fenix86 driver
 CD uses this to reduce register traffic. Older drivers retain their original
 submission method. Both paths apply the same packet and surface checks.
+On supported Intel Gen9 systems, the guest can write packets directly to
+a separate, page-aligned CPU allocation. The PCI device still validates
+a snapshot of each submission. This mapping excludes control registers,
+device memory and the framebuffer. GPU rendering can keep its own surfaces
+active independently of the command buffer.
 With a settings disk, the GPU tab in Win+F11 can disable WGPU or choose a
 workspace up to the capacity reserved in the boot image. Save with Enter.
 This takes effect the next time Fenix86 itself boots.
@@ -1270,22 +1305,29 @@ shutdown. QEMU must report the outer machine in the shutdown state.
 The separate `acpi_timer` guest waits for two timer
 interrupts with HLT and no intervening polling.
 
-Host interrupts currently require a software guest, a legacy xAPIC virtual
-wire with SCI on IRQ 9, one I/O PM1 bank and one GPE0 block of up to 32
-events. The bootstrap CPU services pending interrupts outside the guest
-interpreter. AML runs after interrupt return. EC queries release the firmware
+Host interrupts require a legacy xAPIC virtual wire with SCI on IRQ 9,
+one I/O PM1 bank and one GPE0 block of up to 128 events. Software guests
+use firmware GPE methods and EC queries. An experimental VT-x path handles
+one EC source on a recognized firmware layout when VM exits leave the
+interrupt pending for the host. The bootstrap CPU services pending
+interrupts outside the guest. AML runs after interrupt return. EC queries release the firmware
 lock before invoking query methods. A failed GPE is masked. Platforms without
 a supported route retain the initial snapshot and cannot track changes
 automatically.
 
-When a guest requests S5 through its emulated PM1 control register,
-Fenix86 synchronizes the disks and requests host power-off. This also covers
-SeaBIOS APM power-off through PM1. It works independently of laptop devices
-and the host SCI interrupt route. The host needs a supported ACPI S5
-package and a single PM1a control bank in I/O space. The POWER setting
-for automatic guest restart takes priority over an ordinary guest shutdown.
-Installer diagnostics and the legacy shutdown string never request automatic
-host power-off. If a disk is busy or firmware returns, the power menu shows
+Fenix86 synchronizes disks and requests host power-off when the guest
+writes PM1 S5 or shuts down through the bundled SeaBIOS APM service.
+The BIOS uses a legacy port string. Fenix86 recognizes its 16-bit and
+32-bit ROM output loops and requires the same sender for all eight bytes.
+A raw string from another caller stops only the guest. Installer diagnostics
+never request automatic host power-off. Automatic guest restart in POWER
+takes priority over an ordinary guest shutdown.
+
+For manual shutdown open **Settings** (Win+F11), select **POWER** and choose
+**Power off computer** under **Machine**. The confirmation defaults to **Cancel**.
+Save your work first. Manual power-off does not close guest applications.
+On supported hardware the host uses ACPI S5 with a single PM1a control bank
+in I/O space. If a disk is busy or firmware returns, the power menu shows
 the error so the user can retry.
 
 Fenix86 runs the firmware preparation method before releasing the USB
@@ -1293,7 +1335,8 @@ keyboard. It stops a managed PCI network controller before USB and checks
 a USB network adapter after its controller stops. An unclaimed Ethernet
 controller with bus mastering enabled blocks shutdown.
 
-Run the `acpi_s5` fixture for guest-initiated shutdown on a desktop and
+Run `acpi_s5` for PM1, `apm_off` for SeaBIOS, `legacy_off` for raw port
+isolation and Disk Manager confirmation, and
 `acpi_events` for the separate physical power-button flow. On hosts using
 LPE display audio or an SSP headphone output, shutdown parks the audio
 workers and verifies each active stream has stopped. If firmware returns,

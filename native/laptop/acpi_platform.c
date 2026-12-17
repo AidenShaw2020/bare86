@@ -23,6 +23,63 @@ static const BareBoot *platform_boot;
  * load time. Reject unknown layouts. Never hand AML a pointer into this
  * PCI configuration page: it only needs the two declared DWORDs. */
 static bool loading_lps2;
+static bool loading_pcr, hp_lid_layout, sampling_lid, lid_mapped;
+static uint8_t lid_snapshot[255];
+
+/* uACPI can retain the mapping across calls. Refresh the single CLID bit
+ * on the bootstrap CPU only for a power snapshot or a lid notification.
+ * AML ReservedField 40 05 skips 80 bits, then 07 skips another 7. */
+void bare_laptop_lid_sample(bool start)
+{
+    sampling_lid = start && hp_lid_layout;
+    if (sampling_lid && lid_mapped)
+        lid_snapshot[0x0a] = *(const volatile uint8_t *)(uintptr_t)0xfedf100au & 0x80;
+}
+
+bool bare_laptop_has_maio_lid(void)
+{
+    return lid_mapped && hp_lid_layout;
+}
+
+static uint32_t pcr_snapshot;
+
+static bool pcr_layout(const BareBoot *boot)
+{
+    if (boot->firmware != BARE_UEFI || bare_pci_read((BarePci){0x80001000u}, 0) != 0x19168086u)
+        return false;
+    uacpi_table table;
+    if (uacpi_table_find_by_signature("DSDT", &table) != UACPI_STATUS_OK)
+        return false;
+    static const unsigned char layout[] = {
+        0x50,0x43,0x52,0x52,0x0a,0x72,0x79,0x68,0x0a,0x10,0x00,0x69,
+        0x60,0x72,0x53,0x42,0x52,0x47,0x60,0x60,0x5b,0x80,0x50,0x43,
+        0x52,0x30,0x00,0x60,0x0a,0x04,0x5b,0x81,0x0b,0x50,0x43,0x52,
+        0x30,0x13,0x44,0x41,0x54,0x30,0x20,0xa4,0x44,0x41,0x54,0x30
+    };
+    static const unsigned char lid_field[] = {
+        0x5b,0x81,0x1f,'M','A','I','O',1,0,0x40,0x05,0,7,'C','L','I','D',1
+    };
+    const uint8_t *p = table.ptr;
+    size_t size = table.hdr->length;
+    bool found = false;
+    if (size >= sizeof(*table.hdr) + sizeof(layout) && !memcmp(p + 10,"HPQOEM",6) &&
+        !memcmp(p + 16,"8079",4))
+        for (size_t i = sizeof(*table.hdr); i <= size - sizeof(layout); ++i)
+            if (p[i] == 'P' && !memcmp(p + i, layout, sizeof(layout))) {
+                found = true;
+                break;
+            }
+    hp_lid_layout = false;
+    if (found)
+        for (size_t i = sizeof(*table.hdr); i <= size - sizeof(lid_field); ++i)
+            if (p[i] == 0x5b && !memcmp(p + i, lid_field, sizeof(lid_field))) {
+                hp_lid_layout = true;
+                break;
+            }
+    uacpi_table_unref(&table);
+    return found;
+}
+
 static uint32_t lps2_snapshot[64];
 
 static bool known_lps2_layout(const BareBoot *boot)
@@ -57,8 +114,10 @@ bool bare_laptop_acpi_load(const BareBoot *boot)
     platform_boot = boot;
     if (uacpi_initialize(UACPI_FLAG_NO_ACPI_MODE | UACPI_FLAG_BAD_CSUM_FATAL) == UACPI_STATUS_OK) {
         bare_laptop_acpi_prepare_global_lock(boot);
+        loading_pcr = pcr_layout(boot);
         loading_lps2 = known_lps2_layout(boot);
         const uacpi_status loaded = uacpi_namespace_load();
+        loading_pcr = false;
         loading_lps2 = false;
         if (loaded == UACPI_STATUS_OK)
             return true;
@@ -82,6 +141,17 @@ void *uacpi_kernel_map(uacpi_phys_addr address, uacpi_size size)
         return UACPI_MAP_FAILED;
     if (platform_boot->firmware == BARE_BIOS && address == platform_boot->rsdp && size <= 36)
         return (void *)(uintptr_t)address;
+    /* During DSDT load, PCRR reads one DMI register to resolve TCBS.
+     * Expose a copy only, never the chipset register or the rest of the page. */
+    if (sampling_lid && address == 0xfedf1000u && size == sizeof(lid_snapshot)) {
+        lid_mapped = true;
+        bare_laptop_lid_sample(true);
+        return lid_snapshot;
+    }
+    if (loading_pcr && address == 0xfdef2778u && size == sizeof(pcr_snapshot)) {
+        pcr_snapshot = *(const volatile uint32_t *)(uintptr_t)0xfdef2778u;
+        return &pcr_snapshot;
+    }
     if (loading_lps2 && address == 0x9151a000u && size == sizeof(lps2_snapshot)) {
         const volatile uint32_t *config = (const volatile uint32_t *)(uintptr_t)address;
         memset(lps2_snapshot, 0, sizeof(lps2_snapshot));

@@ -1948,7 +1948,10 @@ bool bare_svm_step(PC *pc)
         if (reason == EXIT_SWINT && !native_swint && svm_native_swint_mode())
             continue;
 
+        const bool apm_io = reason == SVM_EXIT_IO && (uint16_t)(vmcb[VMCB_INFO1 / 8] >> 16) == 0x8900;
+        if (apm_io) pc->apm_exit_ip = vmcb[(VMCB_CS + 8) / 8] + vmcb[VMCB_RIP / 8];
         bool scalar_io = reason == SVM_EXIT_IO && svm_scalar_io(bus);
+        if (apm_io) pc->apm_exit_ip = 0;
         bool device = reason == SVM_EXIT_NPF || reason == EXIT_SWINT || reason == SVM_EXIT_IRET ||
             (reason == SVM_EXIT_IO && (vmcb[VMCB_INFO1 / 8] & SVM_IO_STRING));
         if (scalar_io || (device && svm_emulate_device(pc, SVM_DEVICE_STEP))) {

@@ -70,6 +70,9 @@ size_t bare_velocity_bridge_encode_wgpu_tri_addrs(BareVelocityBridge *br, const 
                                                   BareGpuShaderKind *out_shader,
                                                   uint32_t *out_dwords, size_t max_dwords);
 
+unsigned bare_gen9_resident_prefix(const WgpuTextureTriangleCommand *commands, unsigned count,
+                                   const WgpuColorWindow *w, uint32_t pitch);
+
 size_t bare_velocity_bridge_encode_wgpu_tri_list(BareVelocityBridge *br,
                                                 const WgpuTextureTriangleCommand *list, unsigned count,
                                                 uint64_t color_gpu, uint64_t depth_gpu, uint64_t tex_gpu,

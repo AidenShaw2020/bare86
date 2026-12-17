@@ -133,6 +133,11 @@ def decode_intel(cmds: list[int], state: list[int], gen: str) -> dict:
             exp_db = 6 if is_gen45_5 else 7
             assert length == exp_db, f"Intel({gen}) DEPTH_BUF len {length} != {exp_db}"
             seen.add("DEPTH_BUF")
+        elif subop == 0x7823:  # 3DSTATE_VIEWPORT_STATE_POINTERS_CC
+            assert gen == "gen9" and length == 2 and pkt[1] == 0x1A0
+            offset = pkt[1] // 4
+            assert list(state[offset:offset+2]) == [0, 0x3F800000], "Gen9 CC depth range"
+            seen.add("CC_VIEWPORT")
         elif subop == 0x782A:  # 3DSTATE_BINDING_TABLE_POINTERS_PS (PRM Vol 2: EXACTLY 2 DW!)
             assert length == 2, f"3DSTATE_BINDING_TABLE_POINTERS_PS len {length} != 2"
             seen.add("BT_PS")
@@ -288,6 +293,8 @@ def decode_intel(cmds: list[int], state: list[int], gen: str) -> dict:
     if is_gen8p:
         req |= {"WM_DS", "PS_BLEND", "PS_EXTRA", "MULTISAMPLE", "RASTER", "VF_SGVS",
                 "VF_INST_0", "VF_INST_1", "VF_INST_2", "VF_INST_3"}
+    if gen == "gen9":
+        req.add("CC_VIEWPORT")
     assert req.issubset(seen), f"Intel({gen}) missing commands: {req - seen}"
 
     # Verify SAMPLER_STATE (0x0C0) per WyseDOS v9x_intel_gen8_sampler / Mesa gen5..gen20.xml
@@ -924,6 +931,8 @@ def run_spec_verification(dump_exe: str) -> dict:
     st_bad = list(states["intel_gen75"]); st_bad[0x100 // 4 + 2] = (1 << 1)
     expect_fail(lambda: decode_intel(streams["intel_gen75"], st_bad, "gen75"), "Intel Gen7.5 Gen8-style BLEND_STATE header shift in DW2")
 
+    st_bad = list(states["intel_gen9"]); st_bad[0x1A0 // 4 + 1] = 0
+    expect_fail(lambda: decode_intel(streams["intel_gen9"], st_bad, "gen9"), "Intel Gen9 collapsed depth range")
     st_bad = list(states["intel_gen9"]); st_bad[0x140 // 4 + 13] = 15
     expect_fail(lambda: decode_intel(streams["intel_gen9"], st_bad, "gen9"), "Intel Gen9 raw integer 15 in float32 SF_CLIP_VIEWPORT X Max ViewPort")
 

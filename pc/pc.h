@@ -17,6 +17,7 @@
 #include "i8257.h"
 #include "sb16.h"
 #include "pcspk.h"
+#include "covox_gate.h"
 #include "pci.h"
 #include "ini.h"
 #include "sn76489.h"
@@ -101,8 +102,9 @@ typedef struct PC {
 	SB16State *sb16;
 	PCSpkState *pcspk;
 
-	// Covox Speech Thing - no state object needed, just last sample + enable
+	// Covox Speech Thing - ignore LPT2 printer detection traffic
 	volatile uint8_t covox_sample;      /* last written DAC value */
+	CovoxGate covox_gate;
 	uint8_t covox_first_write;          /* firmware may probe LPT2 at POST */
 
 	// Runtime enable flags for audio devices (checked in mixer_callback)
@@ -133,6 +135,8 @@ typedef struct PC {
 
 	u8 port92;
 	u8 poweroff_s5;  /* Guest PM1 S5, distinct from the legacy shutdown string. */
+	uint32_t apm_writer; /* Same SeaBIOS OUT instruction for the entire APM request. */
+	uint32_t apm_exit_ip; /* Transient native I/O exit location, zero when interpreted. */
 	int shutdown_state;
 	int reset_request;
 	int paused;  // Emulation paused (e.g., for disk UI)

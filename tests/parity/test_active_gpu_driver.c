@@ -1243,7 +1243,7 @@ static void execute_intel_ring(bool is_rcs, uint32_t ring_gva, uint32_t head_b, 
     uint32_t bt_off = 0u, smp_off = 0u, bld_off = 0u;
     bool have_sba = false, have_bt = false, have_smp = false, have_bld = false;
     bool have_ps = false, have_ps_extra = false, have_vb = false, have_ve = false, have_rect = false, depth_wr_en = true;
-    bool have_urb_vs = false, have_vf_topo = false, have_sbe = false, have_wm = false, have_vp = false;
+    bool have_urb_vs = false, have_vf_topo = false, have_sbe = false, have_wm = false, have_vp = false, have_cc_vp = false;
     DecodedHwTri dt; zero_mem(&dt, sizeof(dt));
 
     while (idx != end) {
@@ -1419,6 +1419,12 @@ static void execute_intel_ring(bool is_rcs, uint32_t ring_gva, uint32_t head_b, 
             } else if (subop == 0x781Eu) { /* 3DSTATE_STREAMOUT: 3 DW Gen7-7.5, 5 DW Gen8+ */
                 const uint32_t exp = (prof.arch >= BARE_GPU_INTEL_GEN8) ? 5u : 3u;
                 if (dwords != exp) { g_mock.spec_rejects++; return; }
+            } else if (subop == 0x7823u) { /* CC viewport for Gen9 D3D depth */
+                if (prof.arch != BARE_GPU_INTEL_GEN9 || dwords != 2u || !dyn_base ||
+                    (pkt[1] & 31u) || pkt[1] > 4096u - 8u) { g_mock.spec_rejects++; return; }
+                const uint32_t *vp = (const uint32_t *)hw_mmu_walk(dyn_base + pkt[1]);
+                if (!vp || vp[0] != 0u || vp[1] != 0x3f800000u) { g_mock.spec_rejects++; return; }
+                have_cc_vp = true;
             } else if (subop == 0x7821u) { /* 3DSTATE_VIEWPORT_STATE_POINTERS_SF_CLIP: 2 DW */
                 if (dwords != 2u || pkt[1] == 0u) { g_mock.spec_rejects++; return; }
                 have_vp = true;
@@ -1538,6 +1544,7 @@ static void execute_intel_ring(bool is_rcs, uint32_t ring_gva, uint32_t head_b, 
                 const bool need_ps_extra  = (prof.arch >= BARE_GPU_INTEL_GEN8);
                 if (dwords != exp_p || !have_sba || !have_bt || !have_smp || !have_bld ||
                     !have_ps || (need_ps_extra && (!have_ps_extra || !have_vf_topo)) ||
+                    (prof.arch == BARE_GPU_INTEL_GEN9 && !have_cc_vp) ||
                     (need_gen7_pipe && (!have_urb_vs || !have_sbe || !have_wm || !have_vp)) ||
                     !have_vb || !have_ve || !have_rect) {
                     g_mock.spec_rejects++; return;
@@ -5542,6 +5549,12 @@ static bool esp83_read(void *ctx, uint32_t lba, unsigned sectors, uint8_t *buf)
 static uint8_t g_esp83_alloc_buf[2048];
 static void *esp83_alloc(size_t n) { return (n <= sizeof(g_esp83_alloc_buf)) ? g_esp83_alloc_buf : NULL; }
 static void esp83_free(void *p) { (void)p; }
+
+/* Host mocks have no mapped firmware scanout. */
+bool bare_display_ddi_ggtt_capture(const BareBoot *boot, const BareFramebuffer *fb)
+{ (void)boot; (void)fb; return false; }
+bool bare_display_ddi_ggtt_retained(const BareBoot *boot)
+{ (void)boot; return false; }
 
 static int run_all_tests(void) {
     static const struct { uint16_t v, d; const char *label; } archs[35] = {
@@ -13784,6 +13797,36 @@ static int check_gen9_list(void)
             for (unsigned j = 0; j < 30; ++j)
                 if (state[128+i*30+j] != expected[i][j]) return 4;
     }
+    WgpuColorWindow full = {.width = 640, .height = 480, .color_pitch = 1280};
+    for (unsigned i = 0; i < 29; ++i) {
+        items[i].triangle.pixel_bytes = 2;
+        items[i].texture.flags |= WGPU_TEXTURE_FOG;
+        items[i].texture.vertices[1].q |= 0x80ff0000u;
+    }
+    if (bare_gen9_resident_prefix(items, 29, &full, 1280) != 27 ||
+        LIST_DRAW(28) || !LIST_DRAW(1) || !LIST_DRAW(27) || state[1024] != 0x87654321) return 20;
+    for (unsigned i = 0; i < 27; ++i) {
+        const uint32_t *v = state + 128 + i * 33;
+        if (v[10] || v[21] != 0x3f800000u || v[32]) return 21;
+        for (unsigned j = 0; j < 30; ++j)
+            if (v[j + j/10] != expected[i][j]) return 22;
+    }
+    items[7].texture.vertices[1].q ^= 0x01000000u;
+    if (bare_gen9_resident_prefix(items, 27, &full, 1280) != 7 || LIST_DRAW(8)) return 23;
+    if (!bare_gpu_shader_build(&b.profile, BARE_SHADER_TEX2D_MODULATE, &b.shaders[BARE_SHADER_TEX2D_MODULATE])) return 27;
+    const BareGpuShaderProgram *ps = &b.shaders[BARE_SHADER_TEX2D_MODULATE];
+    uint32_t kernel[512];
+    const uint8_t rgb[3] = {255,128,0};
+    if (bare_gpu_gen9_fog_kernel(ps, kernel, ps->dword_count + 39, rgb) ||
+        !bare_gpu_gen9_fog_kernel(ps, kernel, 512, rgb)) return 24;
+    if (kernel[ps->dword_count + 3] != 0xbf800000u ||
+        kernel[ps->dword_count + 15] != 0xbf008081u) return 25;
+    for (unsigned j = 0; j < 4; ++j)
+        if (kernel[ps->dword_count + 36 + j] != ps->code[ps->dword_count - 4 + j]) return 26;
+    for (unsigned i = 0; i < 29; ++i) {
+        items[i].texture.flags &= ~WGPU_TEXTURE_FOG;
+        items[i].texture.vertices[1].q &= 65535u;
+    }
     unsigned fence = b.next_fence;
     if (LIST_DRAW(30)) return 5;
     items[1].texture.offset = 4096;
@@ -13795,6 +13838,20 @@ static int check_gen9_list(void)
     items[1].texture.vertices[0].q = 0;
     if (LIST_DRAW(2) || b.next_fence != fence) return 8;
 #undef LIST_DRAW
+    WgpuColorWindow win = {.width = 640, .height = 480, .color_pitch = 1280};
+    items[1].texture.vertices[0].q = 1;
+    for (unsigned i = 0; i < 29; ++i) items[i].triangle.pixel_bytes = 2;
+    if (bare_gen9_resident_prefix(items, 30, &win, 1280) != 29) return 9;
+    items[5].triangle.depth_offset = 4096;
+    if (bare_gen9_resident_prefix(items, 29, &win, 1280) != 5) return 10;
+    items[4].texture.flags ^= WGPU_TEXTURE_MODULATE;
+    if (bare_gen9_resident_prefix(items, 29, &win, 1280) != 4) return 11;
+    items[3].triangle.vertices[2].x = 640 * WGPU_TRIANGLE_SUBPIXEL + 1;
+    if (bare_gen9_resident_prefix(items, 29, &win, 1280) != 3) return 12;
+    items[2].triangle.vertices[2] = items[2].triangle.vertices[1];
+    if (bare_gen9_resident_prefix(items, 29, &win, 1280) != 2) return 13;
+    win.x = 1;
+    if (bare_gen9_resident_prefix(items, 29, &win, 1280) != 1) return 14;
     return 0;
 }
 
@@ -13803,9 +13860,3 @@ void start(void) {
     if (list_error) ExitProcess(15000 + list_error);
     ExitProcess((unsigned)run_all_tests());
 }
-
-/* Host mocks have no mapped firmware scanout. */
-bool bare_display_ddi_ggtt_capture(const BareBoot *boot, const BareFramebuffer *fb)
-{ (void)boot; (void)fb; return false; }
-bool bare_display_ddi_ggtt_retained(const BareBoot *boot)
-{ (void)boot; return false; }

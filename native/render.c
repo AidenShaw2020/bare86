@@ -620,6 +620,14 @@ bool wgpu_platform_backend(unsigned aperture_mb, uint8_t *lfb, uint32_t lfb_size
     const bool native_resident = (caps && caps->hw_ring_armed && caps->can_3d_triangle && !caps->quarantined);
     const bool has_resident = virgl_resident || native_resident;
     const bool private_ram = caps && !caps->hw_ring_armed && !has_resident && !direct_scanout;
+    /* Gen9 maps LFB surfaces, never this separately allocated command RAM.
+     * The PCI device takes private snapshots and validates them before
+     * dispatch. Keep control registers and all GPU-owned memory off this path. */
+    const bool isolated = native_resident && caps->gen9_resident_fog &&
+        !direct_scanout && !virgl_resident && !((uintptr_t)aperture & 4095u) &&
+        ((uintptr_t)lfb > (uintptr_t)aperture ?
+         (uintptr_t)lfb - (uintptr_t)aperture >= bytes :
+         (uintptr_t)aperture - (uintptr_t)lfb >= lfb_size);
     const bool staged = private_ram && caps->backend == BARE_GPU_BACKEND_GEN8_HW &&
                         caps->can_3d_triangle && !caps->quarantined && bare_gen8_window_available();
     const bool resident_fill = staged || (virgl_resident && direct_scanout) || native_resident;
@@ -627,7 +635,8 @@ bool wgpu_platform_backend(unsigned aperture_mb, uint8_t *lfb, uint32_t lfb_size
         .opaque = lfb,
         .aperture = aperture,
         .aperture_size = bytes,
-        .private_ram = private_ram,
+        .private_ram = private_ram || isolated,
+        .isolated_commands = isolated,
         .lfb_size = lfb_size,
         .open = render_open,
         .status = render_status,
@@ -648,7 +657,7 @@ bool wgpu_platform_backend(unsigned aperture_mb, uint8_t *lfb, uint32_t lfb_size
         .stage_color_copy = staged ? bare_gen8_window_begin : NULL,
         .resident_begin = has_resident ? bare_gpu_driver_resident_begin : NULL,
         .resident_switch = ((virgl_resident && direct_scanout) || native_resident) ? bare_gpu_driver_resident_switch : NULL,
-        .resident_fog = staged,
+        .resident_fog = staged || (native_resident && caps->gen9_resident_fog),
         .resident_draw = staged ? bare_gen8_window_draw : has_resident ? bare_gpu_driver_resident_draw : NULL,
         .resident_end = staged ? bare_gen8_window_end : has_resident ? bare_gpu_driver_resident_end : NULL,
         .resident_flat = staged ? bare_gen8_window_flat : has_resident ? bare_gpu_driver_resident_flat : NULL,

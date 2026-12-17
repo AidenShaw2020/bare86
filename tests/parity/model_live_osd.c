@@ -47,6 +47,7 @@ static HdaController ctrl;
 static HdaController *command = &ctrl, *output = &ctrl;
 static bool analog_muted;
 static bool pcm_handoff_uncertain;
+static bool multi_pin_active;
 static BareHdaAnalogPreference analog_preference;
 enum { BARE_DISPLAY_LINK_DP = 3 };
 static struct {

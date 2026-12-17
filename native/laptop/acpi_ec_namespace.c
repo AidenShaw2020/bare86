@@ -356,25 +356,30 @@ unsigned bare_laptop_acpi_register_ec(const BareBoot *boot)
 
 /* GPE numbers are firmware data, not a chipset default. The fixed GPE0
  * path handles only single integer _GPE objects with an unambiguous owner. */
-uint32_t bare_laptop_ec_events(void)
+void bare_laptop_ec_events(uint8_t *mask, unsigned width)
 {
-    uint32_t seen = 0, duplicates = 0;
+    uint8_t duplicates[ACPI_GPE_BYTES] = {0};
+    for (unsigned i = 0; i < width; ++i)
+        mask[i] = 0;
     for (unsigned i = 0; i < controller_count; ++i) {
         uacpi_u64 gpe;
-        ec_event[i] = 0;
-        if (uacpi_eval_integer(ec_nodes[i], "_GPE", NULL, &gpe) != UACPI_STATUS_OK || gpe >= 32)
+        ec_event[i] = UINT32_MAX;
+        if (uacpi_eval_integer(ec_nodes[i], "_GPE", NULL, &gpe) != UACPI_STATUS_OK || gpe >= width * 8)
             continue;
-        ec_event[i] = 1u << gpe;
-        duplicates |= seen & ec_event[i];
-        seen |= ec_event[i];
+        ec_event[i] = (uint32_t)gpe;
+        unsigned index = gpe / 8;
+        uint8_t bit = 1u << (gpe % 8);
+        duplicates[index] |= mask[index] & bit;
+        mask[index] |= bit;
     }
-    return seen & ~duplicates;
+    for (unsigned i = 0; i < width; ++i)
+        mask[i] &= ~duplicates[i];
 }
 
-bool bare_laptop_ec_dispatch(uint32_t bit)
+bool bare_laptop_ec_dispatch(unsigned gpe)
 {
     for (unsigned i = 0; i < controller_count; ++i) {
-        if (ec_event[i] != bit)
+        if (ec_event[i] != gpe)
             continue;
         for (unsigned n = 0; n < 16; ++n) {
             uint8_t code;

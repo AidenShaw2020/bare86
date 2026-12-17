@@ -25,8 +25,14 @@ typedef size_t uacpi_size;
 typedef struct { uint64_t base,size; } BareSpan;
 typedef struct { unsigned firmware,rsdp,range_count; struct { BareSpan span; } ranges[1]; } BareBoot;
 typedef struct { uint32_t length; uint8_t pad[32]; } Header;
-static struct { Header h; unsigned char body[38]; } dsdt;
+static struct { Header h; unsigned char body[128]; } dsdt;
 typedef union { Header *hdr; const void *ptr; } uacpi_table;
+typedef struct { uint32_t addr; } BarePci;
+static uint32_t gpu, pcr_reg;
+static uint8_t lid_reg;
+static uint32_t bare_pci_read(BarePci pci,unsigned off){
+    assert(pci.addr==0x80001000u && off==0); return gpu;
+}
 static bool ready;
 static unsigned refs;
 static uint32_t regs[64];
@@ -38,9 +44,11 @@ static int uacpi_table_find_by_signature(const char *sig,uacpi_table *t){
 }
 static void uacpi_table_unref(uacpi_table *t){assert(t->hdr==&dsdt.h); refs--;}
 ''' + extract('native/laptop/acpi_platform.c', 'static const BareBoot *platform_boot;',
-              'bool bare_laptop_acpi_load(') + extract(
+              'bool bare_laptop_acpi_load(').replace(
+    '*(const volatile uint8_t *)(uintptr_t)0xfedf100au', 'lid_reg') + extract(
     'native/laptop/acpi_platform.c','void *uacpi_kernel_map(', 'void uacpi_kernel_unmap('
-).replace('config = (const volatile uint32_t *)(uintptr_t)address;', 'config = regs;') + r'''
+).replace('config = (const volatile uint32_t *)(uintptr_t)address;', 'config = regs;').replace(
+    '*(const volatile uint32_t *)(uintptr_t)0xfdef2778u', 'pcr_reg') + r'''
 int main(void){
     BareBoot boot={0};
     platform_boot=&boot;
@@ -71,6 +79,37 @@ int main(void){
     assert(p && p!=regs);
     for(unsigned i=0;i<64;i++)assert(p[i]==((i==4||i==33)?regs[i]:0));
     p[4]=0; assert(regs[4]==5);
+    const unsigned char hp[]={
+        0x50,0x43,0x52,0x52,0x0a,0x72,0x79,0x68,0x0a,0x10,0x00,0x69,
+        0x60,0x72,0x53,0x42,0x52,0x47,0x60,0x60,0x5b,0x80,0x50,0x43,
+        0x52,0x30,0x00,0x60,0x0a,0x04,0x5b,0x81,0x0b,0x50,0x43,0x52,
+        0x30,0x13,0x44,0x41,0x54,0x30,0x20,0xa4,0x44,0x41,0x54,0x30,
+        0x5b,0x81,0x1f,'M','A','I','O',1,0,0x40,5,0,7,'C','L','I','D',1
+    };
+    memcpy(dsdt.body,hp,sizeof hp);
+    dsdt.h.length=sizeof(Header)+sizeof hp;
+    memcpy((uint8_t*)&dsdt.h+10,"HPQOEM8079",10);
+    assert(!pcr_layout(&boot));
+    gpu=0x19168086;
+    dsdt.body[0]^=1; assert(!pcr_layout(&boot)); dsdt.body[0]^=1;
+    dsdt.h.length--; assert(pcr_layout(&boot) && !hp_lid_layout); dsdt.h.length++;
+    loading_pcr=pcr_layout(&boot);
+    assert(loading_pcr && hp_lid_layout && !refs);
+    pcr_reg=123;
+    uint32_t *r=uacpi_kernel_map(0xfdef2778,4);
+    assert(r && *r==123); *r=0; assert(pcr_reg==123);
+    loading_pcr=false; assert(!uacpi_kernel_map(0xfdef2778,4));
+    assert(!uacpi_kernel_map(0xfedf1000,255));
+    lid_reg=255; bare_laptop_lid_sample(true);
+    assert(!uacpi_kernel_map(0xfedf1000,256));
+    uint8_t *m=uacpi_kernel_map(0xfedf1000,255);
+    const unsigned clid_bit = (hp[58] << 4) + hp[60];
+    assert(clid_bit == 87 && m && m[clid_bit / 8] == (1u << (clid_bit % 8)));
+    bare_laptop_lid_sample(false);
+    lid_reg=0; assert(m[0x0a]==128);
+    bare_laptop_lid_sample(true); assert(!m[0x0a]);
+    bare_laptop_lid_sample(false);
+    puts("PCR and event-driven lid snapshots PASS");
     puts("LPSS layout, board, bounds, snapshot isolation PASS");
 }
 '''

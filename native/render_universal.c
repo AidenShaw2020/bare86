@@ -573,7 +573,7 @@ static void zero_bytes(void *ptr, size_t n)
 
 /* Flush CPU write-back cache lines covering a DMA-visible buffer (page tables, command rings,
  * state/descriptor pages, uploaded shader binaries) before ringing any GPU MMIO doorbell. */
-static void flush_dma_range(const void *ptr, size_t bytes)
+static void flush_dma_part(const void *ptr, size_t bytes, bool last)
 {
     if (!ptr || bytes == 0u)
         return;
@@ -583,7 +583,8 @@ static void flush_dma_range(const void *ptr, size_t bytes)
 #if defined(__x86_64__)
     const uintptr_t start = (uintptr_t)ptr & ~(uintptr_t)63u;
     const uintptr_t end   = (uintptr_t)ptr + bytes;
-    /* Keep a full barrier after each range, including GPU-to-CPU reads. */
+    /* Strided rows are one transfer. Fence after the final row, before
+     * any submission or CPU read. All other transfers use flush_dma_range. */
     static int opt = -1;
     if (opt < 0) {
         uint32_t id[4];
@@ -595,15 +596,16 @@ static void flush_dma_range(const void *ptr, size_t bytes)
             opt = 0;
         }
     }
-    if (opt && bytes > 64u) {
+    if (opt && (bytes > 64u || !last)) {
         for (uintptr_t p = start; p < end; p += 64u)
             __asm__ volatile("clflushopt (%0)" :: "r"(p) : "memory");
     } else {
         for (uintptr_t p = start; p < end; p += 64u)
             __asm__ volatile("clflush (%0)" :: "r"(p) : "memory");
     }
-    __asm__ volatile("mfence" ::: "memory");
+    if (last) __asm__ volatile("mfence" ::: "memory");
 #elif defined(__i386__)
+    (void)last;
     /* Runtime CPUID.01H:EDX[19] (CLFSH) probe so i586/non-SSE CPUs never fault. */
     static int clfsh_state = -1;
     if (clfsh_state < 0) {
@@ -621,6 +623,11 @@ static void flush_dma_range(const void *ptr, size_t bytes)
     }
     __asm__ volatile("lock addl $0, (%%esp)" ::: "memory", "cc");
 #endif
+}
+
+static void flush_dma_range(const void *ptr, size_t bytes)
+{
+    flush_dma_part(ptr, bytes, true);
 }
 
 static void zero_caps(void)
@@ -1718,8 +1725,58 @@ static bool skl_console(const BareGpuProfile *prof)
            active_pci.address == active_boot->display_pci;
 }
 
+/* Skylake GT2 mobile. The capability register uses 50 MHz units and
+ * the request uses thirds of that. Let the power controller arbitrate
+ * the actual frequency. Never change power, thermal or voltage limits. */
+enum { SKL_RP_REQUEST = 0xa008u, SKL_RP_CAP = 0x145998u };
+static struct {
+    uint64_t sampled, busy;
+    uint32_t draws, previous, requested;
+    bool relinquished;
+} skl_rps;
+
+static void skl_rps_release(void)
+{
+    if (skl_rps.requested && active_mmio && skl_wake) {
+        if (mmio_r32(SKL_RP_REQUEST) == skl_rps.requested)
+            mmio_w32(SKL_RP_REQUEST, skl_rps.previous);
+        else
+            skl_rps.relinquished = true;
+    }
+    skl_rps.requested = 0;
+}
+
+void bare_gpu_driver_load_tick(uint64_t now)
+{
+    if (!skl_wake || !active_mmio || active_caps.pci_device != 0x1916u ||
+        !skl_console(&active_caps.profile) || skl_rps.relinquished ||
+        now - skl_rps.sampled < 200000u)
+        return;
+    uint32_t draws = active_caps.hw_submissions_3d;
+    bool busy = skl_rps.sampled && now - skl_rps.sampled < 400000u &&
+                draws - skl_rps.draws >= 512u;
+    skl_rps.draws = draws;
+    skl_rps.sampled = now;
+    if (!busy || suspended || !active_caps.hw_ring_armed || active_caps.quarantined) {
+        if (now - skl_rps.busy >= 500000u) skl_rps_release();
+        return;
+    }
+    skl_rps.busy = now;
+    if (skl_rps.requested) return;
+    uint32_t caps = mmio_r32(SKL_RP_CAP);
+    unsigned maximum = caps & 255u, minimum = (caps >> 16) & 255u;
+    if (!minimum || minimum >= maximum || maximum > 20u) return;
+    uint32_t old = mmio_r32(SKL_RP_REQUEST);
+    if (!(old >> 23) || (old >> 23) > minimum * 3u) return;
+    skl_rps.previous = old;
+    skl_rps.requested = (old & 0x7fffffu) | ((maximum * 3u) << 23);
+    mmio_w32(SKL_RP_REQUEST, skl_rps.requested);
+}
+
 static void skl_put_wake(void)
 {
+    skl_rps_release();
+    zero_bytes(&skl_rps, sizeof(skl_rps));
     if (!skl_wake) return;
     mmio_w32(0xa278u, 0x10000u); /* render */
     mmio_w32(0xa188u, 0x10000u); /* GT */
@@ -6782,6 +6839,18 @@ static bool ensure_guest_aperture_mapped(uint32_t offset, uint32_t span_bytes,
     if (pages == 0u || pages > max_pages)
         return false;
 
+    /* The Gen9 display path already mapped the full guest framebuffer.
+     * Reuse that translation for depth/texture reads and writes, including
+     * the sub-page offset. Keep the existing size and aperture checks. */
+    if (skl_console(&active_caps.profile) &&
+        active_caps.mmu_model == BARE_GPU_MMU_INTEL_GGTT_64 &&
+        active_caps.pci_vendor == 0x8086u &&
+        end_aligned <= active_caps.fb_mapped_bytes &&
+        end_aligned / 4096u <= active_fb_pages) {
+        *out_gva = (uint64_t)guest_fb_page(active_caps.pci_vendor) * 4096ull + offset;
+        return true;
+    }
+
     if (*cached_pages != pages || *cached_base_off != base_off) {
         if (*cached_pages > 0u)
             clear_pte_range(active_caps.mmu_model, gpu_start_page, *cached_pages);
@@ -6893,6 +6962,7 @@ static bool classify_pci_display(uint16_t pci_class)
 
             const bool armed = arm_native_hw_ring(dev, &universal_bridge.profile);
             active_caps.hw_ring_armed = armed;
+            active_caps.gen9_resident_fog = armed && skl_console(&active_caps.profile);
 
             if (universal_bridge.profile.arch == BARE_GPU_INTEL_GEN8) {
                 active_caps.backend = BARE_GPU_BACKEND_GEN8_HW;
@@ -7299,7 +7369,7 @@ static void flush_triangle_surface(const WgpuTriangleCommand *cmd, bool bounded,
     x1 = x1 + 2u < cmd->width ? x1 + 2u : cmd->width;
     y1 = y1 + 2u < cmd->height ? y1 + 2u : cmd->height;
     for (unsigned y = y0; y < y1; ++y)
-        flush_dma_range(base + (size_t)y * pitch + x0 * bpp, (x1 - x0) * bpp);
+        flush_dma_part(base + (size_t)y * pitch + x0 * bpp, (x1 - x0) * bpp, y + 1 == y1);
 }
 
 bool bare_gpu_driver_triangle(uint8_t *lfb, const WgpuTriangleCommand *cmd,
@@ -8071,8 +8141,7 @@ static void resident_copy_from_lfb(const uint8_t *lfb, int idx)
                          (uint64_t)s->window.x * 2u;
     uint8_t *dst = s->buf;
     for (uint32_t y = 0u; y < s->window.height; ++y) {
-        for (uint32_t x = 0u; x < row_bytes; ++x)
-            dst[y * s->pitch + x] = src[y * s->window.color_pitch + x];
+        __builtin_memcpy(dst + y * s->pitch, src + y * s->window.color_pitch, row_bytes);
         for (uint32_t x = row_bytes; x < s->pitch; ++x)
             dst[y * s->pitch + x] = 0u;
     }
@@ -8088,8 +8157,7 @@ static void resident_copy_to_lfb(uint8_t *lfb, int idx)
                    (uint64_t)s->window.y * s->window.color_pitch +
                    (uint64_t)s->window.x * 2u;
     for (uint32_t y = 0u; y < s->window.height; ++y) {
-        for (uint32_t x = 0u; x < row_bytes; ++x)
-            dst[y * s->window.color_pitch + x] = src[y * s->pitch + x];
+        __builtin_memcpy(dst + y * s->window.color_pitch, src + y * s->pitch, row_bytes);
     }
 }
 
@@ -8119,6 +8187,21 @@ static bool resident_setup_slot(int idx, const uint8_t *lfb, const WgpuColorWind
     const uint32_t pages = (bytes + 4095u) >> 12;
     const uint32_t va_page = (idx == 0) ? GPU_VA_RESIDENT0_PAGE : GPU_VA_RESIDENT1_PAGE;
 
+    /* Keep at most two private scratch mappings for the current display
+     * session. A new draw never inherits pixels from an earlier window. */
+    NativeResidentSlot *cached = &native_resident_slots[idx];
+    if (cached->raw_alloc) {
+        if (cached->active) return false;
+        if (skl_console(&active_caps.profile) && active_caps.hw_mmu_programmed &&
+            cached->bytes == bytes && cached->pitch == pitch && cached->va_page == va_page) {
+            cached->window = *window;
+            resident_copy_from_lfb(lfb, idx);
+            flush_dma_range(cached->buf, bytes);
+            cached->active = true;
+            return true;
+        }
+        resident_unmap_slot(idx);
+    }
     void *raw = malloc((size_t)bytes + 4096u);
     if (!raw)
         return false;
@@ -8156,7 +8239,8 @@ static bool resident_setup_slot(int idx, const uint8_t *lfb, const WgpuColorWind
 }
 
 static bool resident_submit_tri_into_slot(uint8_t *lfb, int idx, const WgpuTriangleCommand *cmd,
-                                          const WgpuTriangleTexture *texture)
+                                          const WgpuTriangleTexture *texture,
+                                          const WgpuTextureTriangleCommand *list, unsigned count)
 {
     if (!lfb || idx < 0 || idx > 1 || !native_resident_slots[idx].active || !cmd)
         return false;
@@ -8270,7 +8354,20 @@ static bool resident_submit_tri_into_slot(uint8_t *lfb, int idx, const WgpuTrian
     BareGpuShaderKind sk = BARE_SHADER_FLAT_COLOR;
     const uint32_t expected_fence = next_valid_fence();
     const uint64_t color_gva = (uint64_t)s->va_page * 4096ull;
-    const size_t n = bare_velocity_bridge_encode_wgpu_tri_addrs(&universal_bridge, &local, local_tex_ptr,
+    const bool fog = texture && (texture->flags & WGPU_TEXTURE_FOG);
+    WgpuTextureTriangleCommand single;
+    if (fog) {
+        if (!active_caps.gen9_resident_fog || !list || !count) return false;
+        if (count == 1u) {
+            single.triangle = local;
+            single.texture = *local_tex_ptr;
+            list = &single;
+        }
+    }
+    const size_t n = (count > 1u || fog) ?
+        bare_velocity_bridge_encode_wgpu_tri_list(&universal_bridge, list, count,
+            color_gva, depth_gva, tex_gva, &sk, pkt, 512u) :
+        bare_velocity_bridge_encode_wgpu_tri_addrs(&universal_bridge, &local, local_tex_ptr,
                                                                 color_gva, depth_gva, tex_gva,
                                                                 &sk, pkt, 512u);
     if (n == 0u) {
@@ -8279,16 +8376,23 @@ static bool resident_submit_tri_into_slot(uint8_t *lfb, int idx, const WgpuTrian
         return false;
     }
     const BareGpuShaderProgram *prog = &universal_bridge.shaders[sk];
-    if (!bare_gpu_shader_verify(prog) || prog->dword_count > 512u) {
+    if (fog) {
+        uint8_t rgb[3];
+        for (unsigned c = 0; c < 3u; ++c) rgb[c] = texture->vertices[c].q >> 24;
+        if (!bare_gpu_gen9_fog_kernel(prog, hw_shader_page, 512u, rgb)) return false;
+    } else if (!bare_gpu_shader_verify(prog) || prog->dword_count > 512u) {
         amd_stage_end(&st_depth);
         amd_stage_end(&st_tex);
         return false;
+    } else {
+        for (size_t i = 0; i < prog->dword_count; ++i)
+            hw_shader_page[i] = prog->code[i];
     }
-    for (size_t i = 0; i < prog->dword_count; ++i)
-        hw_shader_page[i] = prog->code[i];
     upload_active_vs();
 
-    if (has_depth && !st_depth.active)
+    if (has_depth && count > 1u)
+        flush_batch_surface(list, count, lfb + depth_sub_off, depth_pitch, 2u, depth_sub_span);
+    else if (has_depth && !st_depth.active)
         flush_triangle_surface(&local, skl_console(&active_caps.profile), lfb + depth_sub_off, depth_pitch, 2u, depth_sub_span);
     if (texture && !st_tex.active) {
         const uint32_t tbpp = texture->pixel_bytes ? texture->pixel_bytes : 2u;
@@ -8311,7 +8415,9 @@ static bool resident_submit_tri_into_slot(uint8_t *lfb, int idx, const WgpuTrian
                               s->window.width, s->window.height, 2u);
     amd_stage_end(&st_depth);
     amd_stage_end(&st_tex);
-    if (has_depth && !st_depth.active)
+    if (has_depth && count > 1u)
+        flush_batch_surface(list, count, lfb + depth_sub_off, depth_pitch, 2u, depth_sub_span);
+    else if (has_depth && !st_depth.active)
         flush_triangle_surface(&local, skl_console(&active_caps.profile), lfb + depth_sub_off, depth_pitch, 2u, depth_sub_span);
     return true;
 }
@@ -8364,10 +8470,17 @@ bool bare_gpu_driver_resident_draw(void *opaque, const WgpuTextureTriangleComman
         return bare_virgl_resident_draw(opaque, commands, count);
     if (!opaque || !commands || count == 0u || native_resident_active_slot < 0 || native_resident_failed)
         return false;
-    for (unsigned i = 0u; i < count; ++i) {
+    const NativeResidentSlot *slot = &native_resident_slots[native_resident_active_slot];
+    const WgpuColorWindow *w = &slot->window;
+    for (unsigned i = 0u; i < count;) {
+        const WgpuTriangleCommand *first = &commands[i].triangle;
+        const WgpuTriangleTexture *tex = &commands[i].texture;
+        const unsigned group = skl_console(&active_caps.profile) ?
+            bare_gen9_resident_prefix(commands + i, count - i, w, slot->pitch) : 1u;
         if (!resident_submit_tri_into_slot((uint8_t *)opaque, native_resident_active_slot,
-                                           &commands[i].triangle, &commands[i].texture))
+                                           first, tex, commands + i, group))
             return false;
+        i += group;
     }
     return true;
 }
@@ -8378,7 +8491,7 @@ bool bare_gpu_driver_resident_flat(void *opaque, const WgpuTriangleCommand *cmd)
         return bare_virgl_resident_flat(opaque, cmd);
     if (!opaque || !cmd || native_resident_active_slot < 0 || native_resident_failed)
         return false;
-    return resident_submit_tri_into_slot((uint8_t *)opaque, native_resident_active_slot, cmd, NULL);
+    return resident_submit_tri_into_slot((uint8_t *)opaque, native_resident_active_slot, cmd, NULL, NULL, 1u);
 }
 
 bool bare_gpu_driver_resident_fill(void *opaque, const WgpuRectCommand *cmd)
@@ -8443,12 +8556,18 @@ bool bare_gpu_driver_resident_end(void *opaque)
                 resident_copy_to_lfb((uint8_t *)opaque, i);
         }
     }
-    resident_abort_all();
+    if (can_commit && skl_console(&active_caps.profile)) {
+        native_resident_slots[0].active = native_resident_slots[1].active = false;
+        native_resident_active_slot = -1;
+    } else {
+        resident_abort_all();
+    }
     return can_commit;
 }
 
 bool bare_gpu_driver_s3_suspend(void)
 {
+    skl_rps_release();
     /* P238a/P238i: Separate command admission (hw_ring_armed) from hardware ownership (hw_owned).
      * Even after fence-timeout quarantine clears hw_ring_armed, live engines/contexts/MMU MUST be
      * verified quiesced BEFORE reporting suspend success or releasing page tables / fence mappings! */
@@ -8459,8 +8578,8 @@ bool bare_gpu_driver_s3_suspend(void)
         amd_vm_active || amd_psp_ring_active || amd_mes_active || amd_rlc_active;
 
     if (!needs_quiesce) {
-        if (native_resident_active_slot >= 0) {
-            native_resident_failed = true;
+        if (native_resident_active_slot >= 0 || native_resident_slots[0].raw_alloc || native_resident_slots[1].raw_alloc) {
+            if (native_resident_active_slot >= 0) native_resident_failed = true;
             resident_unmap_slot(0);
             resident_unmap_slot(1);
             native_resident_active_slot = -1;
@@ -8614,8 +8733,8 @@ bool bare_gpu_driver_s3_suspend(void)
     }
 
     /* Hardware quiesce confirmed: now safe to unmap resident slots, page tables (incl. fence page), & detach IOMMU! */
-    if (native_resident_active_slot >= 0) {
-        native_resident_failed = true;
+    if (native_resident_active_slot >= 0 || native_resident_slots[0].raw_alloc || native_resident_slots[1].raw_alloc) {
+        if (native_resident_active_slot >= 0) native_resident_failed = true;
         resident_unmap_slot(0);
         resident_unmap_slot(1);
         native_resident_active_slot = -1;

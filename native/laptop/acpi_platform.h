@@ -7,8 +7,11 @@
 
 /* Load the host AML namespace on the bootstrap CPU before installing handlers. */
 bool bare_laptop_acpi_load(const BareBoot *boot);
-uint32_t bare_laptop_ec_events(void);
-bool bare_laptop_ec_dispatch(uint32_t bit);
+bool bare_laptop_has_maio_lid(void);
+void bare_laptop_lid_sample(bool start);
+enum { ACPI_GPE_BYTES = 16 };
+void bare_laptop_ec_events(uint8_t *mask, unsigned width);
+bool bare_laptop_ec_dispatch(unsigned gpe);
 unsigned bare_laptop_acpi_register_ec(const BareBoot *boot);
 
 /* Dim the firmware-described internal LCD and restore its previous brightness. */

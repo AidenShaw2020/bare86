@@ -76,6 +76,7 @@ typedef struct {
     const char          *name;
     bool                 has_35arch_bridge;
     bool                 hw_mmu_programmed;/* True ONLY when real HW page tables + TLB flush succeeded */
+    bool                 gen9_resident_fog;
     bool                 hw_ring_armed;    /* True ONLY when DMA/IOMMU + MMU + FW gate + rings armed */
     bool                 fw_verified;      /* True when required signed GPU firmware passed header/CRC check */
     bool                 iommu_blocked;    /* True if active IOMMU/DMAR prevented unsafe raw-phys DMA */
@@ -113,10 +114,17 @@ static inline bool bare_gpu_voodoo_route(const BareGpuDriverCaps *caps, bool iso
     return caps->hw_ring_armed && caps->can_3d_triangle;
 }
 
+static inline bool bare_gpu_needs_textured_w_workaround(const BareGpuDriverCaps *caps)
+{
+    return caps && caps->backend == BARE_GPU_BACKEND_INTEL_NATIVE &&
+           caps->profile.arch == BARE_GPU_INTEL_GEN9;
+}
+
 /* Single public GPU driver entry points for active native/render.c: */
 void bare_gpu_driver_set_boot_info(const BareBoot *boot);
 const BareGpuDriverCaps *bare_gpu_driver_probe(uint8_t *lfb, uint32_t lfb_size);
 const BareGpuDriverCaps *bare_gpu_driver_caps(void);
+void bare_gpu_driver_load_tick(uint64_t now);
 uint32_t bare_gpu_driver_resets(void);
 
 bool bare_gpu_driver_copy(uint8_t *lfb, const WgpuRectCommand *cmd);

@@ -153,6 +153,15 @@ static void pack_vertices(BareGpuVertex3D *vertices, const WgpuTriangleCommand *
     }
 }
 
+static bool same_fog_colour(const WgpuTriangleTexture *a, const WgpuTriangleTexture *b)
+{
+    if (!(a->flags & WGPU_TEXTURE_FOG)) return true;
+    /* RGB is constant per draw, visibility is per vertex. */
+    for (unsigned c = 0; c < 3; ++c)
+        if ((a->vertices[c].q ^ b->vertices[c].q) & 0xff000000u) return false;
+    return true;
+}
+
 static size_t encode_draw(const WgpuTextureTriangleCommand *list, unsigned count,
                                                   BareVelocityBridge *br, const WgpuTriangleCommand *cmd,
                                                   const WgpuTriangleTexture *texture,
@@ -179,7 +188,10 @@ static size_t encode_draw(const WgpuTextureTriangleCommand *list, unsigned count
         const uint32_t known_tex_flags = WGPU_TEXTURE_FILTER_LINEAR | WGPU_TEXTURE_MODULATE |
             WGPU_TEXTURE_BLEND_ALPHA | WGPU_TEXTURE_ARGB1555 | WGPU_TEXTURE_ARGB4444 |
             WGPU_TEXTURE_REPEAT | WGPU_TEXTURE_SAMPLE_ALPHA | WGPU_TEXTURE_MIXED_AXES |
-            WGPU_TEXTURE_MIRROR_AXES;
+            WGPU_TEXTURE_MIRROR_AXES | (list ? WGPU_TEXTURE_FOG : 0u);
+        if ((texture->flags & WGPU_TEXTURE_FOG) &&
+            (br->profile.vendor != BARE_GPU_VENDOR_INTEL || br->profile.arch != BARE_GPU_INTEL_GEN9 ||
+             count > BARE_GEN9_FOG_LIMIT)) return 0;
         if ((texture->flags & ~known_tex_flags) != 0u) return 0;
         if ((texture->flags & (WGPU_TEXTURE_ARGB1555 | WGPU_TEXTURE_ARGB4444)) ==
             (WGPU_TEXTURE_ARGB1555 | WGPU_TEXTURE_ARGB4444))
@@ -260,7 +272,7 @@ static size_t encode_draw(const WgpuTextureTriangleCommand *list, unsigned count
         for (unsigned i = 1; i < count; ++i) {
             const WgpuTriangleCommand *t = &list[i].triangle;
             const WgpuTriangleTexture *x = &list[i].texture;
-            if (t->flags != cmd->flags || x->flags != texture->flags ||
+            if (!same_fog_colour(texture, x) || t->flags != cmd->flags || x->flags != texture->flags ||
                 t->width != cmd->width || t->height != cmd->height ||
                 t->color_pitch != cmd->color_pitch || t->color_offset != cmd->color_offset ||
                 t->depth_pitch != cmd->depth_pitch || t->depth_offset != cmd->depth_offset ||
@@ -305,12 +317,53 @@ size_t bare_velocity_bridge_encode_wgpu_tri(BareVelocityBridge *br, const WgpuTr
         out_shader, out_dwords, max_dwords);
 }
 
+unsigned bare_gen9_resident_prefix(const WgpuTextureTriangleCommand *commands, unsigned count,
+                                   const WgpuColorWindow *w, uint32_t pitch)
+{
+    if (!commands || !count || !w) return 0u;
+    const WgpuTriangleCommand *first = &commands->triangle;
+    const WgpuTriangleTexture *tex = &commands->texture;
+    /* The resident colour buffer starts at the window origin. Subwindows
+     * need per-vertex translation by the single-triangle path. */
+    if (w->x || w->y || first->width != w->width || first->height != w->height ||
+        first->color_pitch != pitch || first->pixel_bytes != 2u)
+        return 1u;
+    unsigned group = 0u;
+    const unsigned limit = (tex->flags & WGPU_TEXTURE_FOG) ? BARE_GEN9_FOG_LIMIT : BARE_GEN9_TRI_LIMIT;
+    while (group < limit && group < count) {
+        const WgpuTriangleCommand *c = &commands[group].triangle;
+        const WgpuTriangleTexture *t = &commands[group].texture;
+        if (!same_fog_colour(tex, t) || c->flags != first->flags || c->pixel_bytes != first->pixel_bytes ||
+            c->width != first->width || c->height != first->height ||
+            c->color_pitch != first->color_pitch || c->color_offset != first->color_offset ||
+            c->depth_pitch != first->depth_pitch || c->depth_offset != first->depth_offset ||
+            t->flags != tex->flags || t->pixel_bytes != tex->pixel_bytes ||
+            t->width != tex->width || t->height != tex->height ||
+            t->offset != tex->offset || t->pitch != tex->pitch)
+            break;
+        unsigned v = 0;
+        for (; v < 3u; ++v)
+            if (c->vertices[v].x > w->width * WGPU_TRIANGLE_SUBPIXEL ||
+                c->vertices[v].y > w->height * WGPU_TRIANGLE_SUBPIXEL)
+                break;
+        if (v != 3u) break;
+        const int64_t dx = (int64_t)c->vertices[1].x - c->vertices[0].x;
+        const int64_t dy = (int64_t)c->vertices[1].y - c->vertices[0].y;
+        if (dx * ((int64_t)c->vertices[2].y - c->vertices[0].y) ==
+            dy * ((int64_t)c->vertices[2].x - c->vertices[0].x))
+            break;
+        ++group;
+    }
+    return group ? group : 1u;
+}
+
 size_t bare_velocity_bridge_encode_wgpu_tri_list(BareVelocityBridge *br,
                                                 const WgpuTextureTriangleCommand *list, unsigned count,
                                                 uint64_t color_gpu, uint64_t depth_gpu, uint64_t tex_gpu,
                                                 BareGpuShaderKind *out_shader, uint32_t *out_dwords, size_t max_dwords)
 {
-    if (!list || count < 2u || count > BARE_GEN9_TRI_LIMIT) return 0;
+    if (!list || !count || count > BARE_GEN9_TRI_LIMIT ||
+        (count == 1u && !(list->texture.flags & WGPU_TEXTURE_FOG))) return 0;
     return encode_draw(list, count, br, &list->triangle, &list->texture, color_gpu,
                        depth_gpu, tex_gpu, out_shader, out_dwords, max_dwords);
 }

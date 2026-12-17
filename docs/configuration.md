@@ -10,8 +10,8 @@ The left Windows key is the host key. Implemented platform shortcuts are:
 
 | Shortcut | Action |
 |---|---|
-| Win+F11 | Settings: CPU, RAM, sound, input, display |
-| Win+F12 | Disk Manager: media, ownership and boot selection |
+| Win+F11 | Settings including CPU, RAM, sound, input, display and Power |
+| Win+F12 | Disk Manager for media, ownership and boot selection |
 | Win+Delete | Reset guest PC |
 | Win+R | Reboot physical Wyse |
 
@@ -81,6 +81,11 @@ backend CPUID behavior. [Intel Pentium II clock range](https://www.intel.com/pre
 | `[wyseDOS] picture` | Layout: choose aspect/fill/integer options in Settings |
 | `[wyseDOS] display_output` | `0` automatic, `1` first DisplayPort, `2` second DisplayPort, `3` mirror |
 
+Covox plays samples written to the LPT2 data port (0x278). To keep printer
+detection quiet, the device ignores samples for 10 ms after a write to the
+LPT2 control register (0x27A). Ordinary data-only playback starts with the
+first sample. The LPT1 Disney Sound Source has a separate path.
+
 `[pc] hwvga=0` is a diagnostic startup override, not a prerequisite for
 automatic safe per-mode fallback. Not every debug key survives menu saving.
 `devctl` enables development control; the installer removes it from defaults.
@@ -131,5 +136,12 @@ NE2000 ISA PnP advertises 300h–31Fh, IRQ 3. Guest Windows detects this model,
 not the host Ethernet adapter. Install [Velocity9x](../drivers/windows9x/velocity9x/README.md)
 for high-colour Windows modes and CuteMouse for DOS mouse applications.
 
-Master **Volume** affects display audio and analog sound. **Headphones** adjusts
-only the analog jack through the codec volume stage. See [headphone routing](headphone-volume.md).
+Open **Win+F11 → SOUND**. **Host audio output** selects automatic, analog,
+digital, digital + analog or off, depending on the detected outputs.
+**HDA analog output** selects the analog pins. Automatic sensing prefers
+headphones, then line-out, then speakers. Choose **speaker + phones** to
+keep speakers active when headphones are connected. This requires compatible
+codec paths. A dock jack may appear as **line-out**.
+
+Master **Volume** affects both branches. An independent **Headphones**
+level requires a separate gain stage. See [headphone routing](headphone-volume.md).

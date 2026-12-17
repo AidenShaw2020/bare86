@@ -391,24 +391,29 @@ static uint64_t *child_table(uint64_t *parent, size_t index)
 }
 
 /* The loader owns these page tables. Split only existing uncached leaves
- * for the visible part of a Cherryview graphics aperture. PAT index 4 is
+ * for the visible part of a validated Intel graphics aperture. PAT index 4 is
  * otherwise unused here. Keep adjacent pages and a partial last page UC. */
 static void prepare_scanout_cache(void)
 {
     const BareFramebuffer *fb = &boot.framebuffer;
     const BarePci gpu = {0x80001000u};
+    const uint32_t id = bare_pci_read(gpu, 0);
+    const bool cherryview = (id & 0xfffcffffu) == 0x22b08086u;
+    /* Use the existing DDI device list. Restrict newer parts to the low
+     * 128 MiB of the prefetchable graphics BAR, never the register BAR. */
+    const unsigned limit = cherryview ? 256u << 20 : 128u << 20;
     if (!bare_framebuffer_valid(fb) || (fb->span.base & (PAGE_SIZE - 1)) ||
-        (bare_pci_read(gpu, 0) & 0xfffcffffu) != 0x22b08086u ||
+        (!cherryview && !bare_display_ddi_id(id)) ||
         !(bare_pci_read(gpu, 4) & 2) || !(bare_pci_read(gpu, 0x18) & 8))
         return;
     uint32_t cpu[4];
     cpuid(1, 0, cpu);
     if (!(cpu[3] & (1u << 16))) return;
-    const uintptr_t aperture = bare_pci_mmio32(gpu, 0x18, 256u << 20);
+    const uintptr_t aperture = bare_pci_mmio32(gpu, 0x18, limit);
     const uint64_t start = fb->span.base;
     const uint64_t bytes = (uint64_t)fb->stride_bytes * fb->height;
-    if (!aperture || start < aperture || start >= aperture + (256ull << 20) ||
-        bytes > fb->span.size || bytes > aperture + (256ull << 20) - start) return;
+    if (!aperture || start < aperture || start >= (uint64_t)aperture + limit ||
+        bytes > fb->span.size || bytes > (uint64_t)aperture + limit - start) return;
     const uint64_t end = (start + bytes) & ~(uint64_t)(PAGE_SIZE - 1);
     const uint64_t first = start & ~(uint64_t)(LARGE_PAGE - 1);
     if (end <= start || (end - first + LARGE_PAGE - 1) / LARGE_PAGE > TABLE_COUNT - used_tables)

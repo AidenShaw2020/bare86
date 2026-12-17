@@ -31,6 +31,14 @@ void start(void) {
     CHECK(!bare_gpu_voodoo_route(&caps, true));
     caps.backend = BARE_GPU_BACKEND_VIRGL;
     CHECK(bare_gpu_voodoo_route(&caps, false));
+    CHECK(!bare_gpu_needs_textured_w_workaround(NULL));
+    caps.profile.arch = BARE_GPU_INTEL_GEN9;
+    CHECK(!bare_gpu_needs_textured_w_workaround(&caps));
+    caps.backend = BARE_GPU_BACKEND_INTEL_NATIVE;
+    CHECK(bare_gpu_needs_textured_w_workaround(&caps));
+    caps.profile.arch = BARE_GPU_INTEL_GEN9_5;
+    CHECK(!bare_gpu_needs_textured_w_workaround(&caps));
+    caps.backend = BARE_GPU_BACKEND_VIRGL;
     caps.quarantined = true;
     CHECK(!bare_gpu_voodoo_route(&caps, true));
     ExitProcess(0);

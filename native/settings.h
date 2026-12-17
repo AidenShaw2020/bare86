@@ -7,7 +7,7 @@
 
 /* Low byte is a Set 1 slot (bit 7 denotes E0). Bit 8 adds either Win key. */
 enum { BIND_VOLUME_DOWN, BIND_VOLUME_UP, BIND_MUTE, BIND_PHONES_DOWN, BIND_PHONES_UP,
-       BIND_SETTINGS, BIND_DISKS, BIND_COUNT, BIND_WIN = 256 };
+       BIND_SETTINGS, BIND_DISKS, BIND_DISPLAY, BIND_COUNT, BIND_WIN = 256 };
 unsigned bare_binding(unsigned action);
 const char *bare_binding_name(unsigned key);
 const char *bare_binding_set(unsigned action, unsigned key);
@@ -34,15 +34,20 @@ bool bare_audio_pins_available(void);
 bool bare_audio_live(void);
 bool bare_mirror_available(void);
 int bare_mirror_get(void);
-void bare_mirror_set(int enabled);
+const char *bare_output_label(int mode);
+enum { OUTPUT_PRIMARY, OUTPUT_MIRROR, OUTPUT_SECONDARY };
+const int *bare_output_options(int *count);
+void bare_mirror_set(int mode);
 bool bare_mirror_failed(void);
+int bare_mirror_live(void);
 const int *bare_settings_audio_options(int *count);
 int bare_settings_audio_get(void);
 void bare_settings_audio_set(int route);
 uint32_t bare_settings_audio_flags(void);
 typedef enum {
-    BARE_HDA_ANALOG_AUTO, BARE_HDA_ANALOG_LINE_OUT, BARE_HDA_ANALOG_SPEAKER, BARE_HDA_ANALOG_HEADPHONES,
+    BARE_HDA_ANALOG_AUTO, BARE_HDA_ANALOG_LINE_OUT, BARE_HDA_ANALOG_SPEAKER, BARE_HDA_ANALOG_HEADPHONES, BARE_HDA_ANALOG_BOTH,
 } BareHdaAnalogPreference;
+void bare_settings_hda_outputs(unsigned mask);
 const int *bare_settings_hda_analog_options(int *count);
 int bare_settings_hda_analog_get(void);
 void bare_settings_hda_analog_set(int preference);

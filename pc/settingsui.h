@@ -19,6 +19,9 @@ bool settingsui_restart_requested(void);
 void settingsui_clear_restart(void);
 
 #if defined(FENIX86_BUILD)
+enum { SETTINGS_NONE, SETTINGS_RESUME, SETTINGS_RESET, SETTINGS_LAPTOP, SETTINGS_HOST_OFF };
+void settingsui_laptop_power(bool available);
+int settingsui_action(void);
 void settingsui_redraw(void);
 bool settingsui_binding_key(unsigned slot, bool win, bool modified);
 #endif

@@ -42,6 +42,14 @@ Test it with the matching existing driver components in a disposable Windows
 uses the capabilities reported by the selected backend. Unsupported draws
 use the existing software rasterizer.
 
+The portable Direct3D path advertises perspective-correct textures. It
+normalizes reciprocal W per triangle for both batched and individual draws.
+Applications can disable correction with `D3DRENDERSTATE_TEXTUREPERSPECTIVE`.
+Run `python native/tests/check_velocity_lists.py` from the repository root
+to compare the two packet paths on IA-32 and x64. On hardware, check a
+receding grid while moving the camera across it. The lines should stay
+straight across triangle boundaries.
+
 When the backend advertises direct resident presentation, the HAL can
 present an exclusive RGB565 flip chain from the GPU. Fenix86 offers this mode only after preparing the OSD and software scanout
 resources. If setup fails, the driver continues to use firmware scanout.

@@ -11,7 +11,7 @@ import host_build as b
 
 
 def section(path, start, end):
-    source = (ROOT / 'native' / path).read_text()
+    source = (ROOT / 'native' / path).read_text(encoding='utf-8')
     i = source.index(start)
     return source[i:source.index(end, i)]
 
@@ -24,12 +24,19 @@ void __stdcall ExitProcess(unsigned);
 #define CHECK(x) do { if (!(x)) ExitProcess(__LINE__); } while (0)
 static const BareFramebuffer *menu_framebuffer;
 static int clears;
-static bool available;
+static bool available, plugged, reject_link;
+static int routed, samples;
+static bool link_connected(void) { ++samples; return plugged; }
+static bool link_route(int m) {
+    if (reject_link && m != OUTPUT_PRIMARY) return false;
+    routed = m;
+    return true;
+}
 bool bare_framebuffer_valid(const BareFramebuffer *fb) { return fb && fb->span.base && fb->width; }
 bool chv_mirror_enable(void) { return available; }
 void chv_mirror_disable(void) {}
 static void clear_framebuffer(const BareFramebuffer *fb) {
-    CHECK(fb != menu_framebuffer); ++clears;
+    CHECK(fb && fb->span.base); ++clears;
 }
 static bool restored_valid, dirty;
 static int phones_level;
@@ -38,6 +45,122 @@ static bool config_has_changes(void) { return dirty; }
 static void config_clear_changes(void) { dirty = false; }
 static void config_set_mix_headphones(int n) { phones_level = n; dirty = true; }
 static bool pins_available, live_audio;
+typedef struct { unsigned node, connection; } TestWidget;
+#include <string.h>
+typedef struct { unsigned codec,length,group,pin_caps; bool headphones; TestWidget path[4]; } HdaRoute;
+typedef struct { unsigned codecs,codec; bool command_failed; HdaRoute route; } HdaController;
+static HdaController fake, *output, *command;
+static bool multi_pin_active, shared_analog, display_muted;
+static struct { unsigned next_poll; } analog;
+static unsigned analog_preference, attached, enabled, published, reject_pin;
+static unsigned display_stream;
+static bool analog_only;
+static int requested;
+enum { ANALOG_CONNECTED=3, ANALOG_FIXED=2, PIN_EXTERNAL=0, PIN_UNCONNECTED=1,
+       PIN_DETECT=4, PIN_TRIGGER=2, PIN_NO_DETECT=256, HDA_NO_DISPLAY=0, ANALOG_POLL_US=100 };
+static unsigned parameter(unsigned p,unsigned id) {
+    if (id==4) return p ? (1u<<16)|3 : (1u<<16)|1;
+    if (id==5) return 1;
+    if (id==9) return 4u<<20;
+    return 16|PIN_DETECT;
+}
+static bool power_d0(unsigned p,bool live){return p==1 && !live;}
+static bool output_pin_config(unsigned p,uint32_t *cfg) {
+    if (analog_only && p==1) return false;
+    *cfg=((p-1)<<20) | (p==2 ? 2u<<30 : 0);
+    return true;
+}
+static unsigned find_converter(unsigned g,unsigned p,TestWidget *path,int n,bool digital) {
+    CHECK(g==1 && !n && !digital);
+    path[0].node=p;path[1].node=9;return 2;
+}
+static unsigned analog_pin_priority(unsigned p,unsigned caps,unsigned i) {
+    CHECK(p==i && (caps & PIN_DETECT));
+    return p==2 ? ANALOG_FIXED : (attached & (1u<<p)) ? ANALOG_CONNECTED : 0;
+}
+static bool setup_route(unsigned g,const TestWidget *path,unsigned n,unsigned pin,int link,bool x,bool y) {
+    CHECK(g==1 && n==2 && (pin & 16) && !link && !x && !y);
+    if (reject_pin==path[0].node) return false;
+    enabled |= 1u<<path[0].node;return true;
+}
+static bool verb(unsigned p,unsigned id,unsigned val,uint32_t *r) {
+    if (id==0xf06) *r=16;
+    else if (id==0xf07) *r=(enabled & (1u<<p)) ? 64 : 0;
+    else if (id==0x707) enabled &= ~(1u<<p);
+    else if (id==0x706) display_stream=val;
+    else return false;
+    return true;
+}
+static int mock_host(void){ return requested; }
+static void mock_mask(unsigned m){published=m;}
+static uint64_t mock_clock(void){return 0;}
+#define bare_settings_audio_get mock_host
+#define bare_settings_hda_outputs mock_mask
+#define bare_time_us mock_clock
+#include "hda_outputs.h"
+#undef bare_time_us
+#undef bare_settings_hda_outputs
+#undef bare_settings_audio_get
+static void check_pins(void) {
+    unsigned speaker = 1u << BARE_HDA_ANALOG_SPEAKER;
+    unsigned phones = 1u << BARE_HDA_ANALOG_HEADPHONES;
+    unsigned dock = 1u << BARE_HDA_ANALOG_LINE_OUT;
+    unsigned all = speaker | phones | dock;
+    CHECK(pick_outputs(all, BARE_HDA_ANALOG_AUTO) == phones);
+    CHECK(pick_outputs(speaker | dock, BARE_HDA_ANALOG_AUTO) == dock);
+    CHECK(pick_outputs(speaker, BARE_HDA_ANALOG_AUTO) == speaker);
+    CHECK(pick_outputs(all, BARE_HDA_ANALOG_SPEAKER) == speaker);
+    CHECK(pick_outputs(all, BARE_HDA_ANALOG_LINE_OUT) == dock);
+    CHECK(pick_outputs(all, BARE_HDA_ANALOG_BOTH) == (speaker | phones));
+    CHECK(pick_outputs(speaker, BARE_HDA_ANALOG_BOTH) == speaker);
+    CHECK(pick_outputs(0, BARE_HDA_ANALOG_HEADPHONES) == 0);
+    HdaRoute a = {.length=3,.path={{1,0},{3,0},{4,0}}};
+    HdaRoute b = {.length=3,.path={{2,0},{3,0},{4,0}}};
+    CHECK(compatible_paths(&a,&b));
+    b.path[1].connection = 1;
+    CHECK(!compatible_paths(&a,&b));
+    CHECK(!compatible_paths(&a,&a));
+    b.codec = 1;
+    CHECK(compatible_paths(&a,&b));
+    fake.codecs=1; fake.codec=2; fake.route.codec=2; fake.route.length=1;
+    output=&fake; enabled=speaker; attached=dock; display_stream=16;
+    requested=BARE_AUDIO_BOTH;
+    discover_outputs(true);
+    CHECK(multi_pin_active && published==30 && enabled==dock && shared_analog);
+    attached=phones; update_outputs(100);
+    CHECK(enabled==phones && command==NULL && fake.codec==2);
+    requested=BARE_AUDIO_ANALOG; update_outputs(101);
+    CHECK(enabled==phones && !display_stream);
+    requested=BARE_AUDIO_DIGITAL; update_outputs(102);
+    CHECK(!enabled && !shared_analog && display_stream==16);
+    requested=BARE_AUDIO_BOTH; update_outputs(103);
+    CHECK(enabled==phones && display_stream==16);
+    attached=0; update_outputs(250);
+    CHECK(enabled==speaker);
+    attached=phones; reject_pin=3; update_outputs(400);
+    CHECK(enabled==speaker && sinks.enabled==speaker);
+    reject_pin=0; analog_preference=BARE_HDA_ANALOG_BOTH;
+    update_outputs(401);
+    CHECK(enabled==(speaker|phones));
+    requested=BARE_AUDIO_OFF; update_outputs(402);
+    CHECK(!enabled && !display_stream);
+    requested=BARE_AUDIO_AUTO; analog_preference=0;
+    /* Analog-only notebook: built-in speaker and a sensed jack. */
+    analog_only=true;
+    discover_outputs(false);
+    CHECK(enabled==phones && !sinks.screen);
+    CHECK(published==(speaker|phones|(1u<<BARE_HDA_ANALOG_BOTH)));
+    analog_preference=BARE_HDA_ANALOG_SPEAKER; update_outputs(1);
+    CHECK(enabled==speaker);
+    analog_preference=BARE_HDA_ANALOG_HEADPHONES; update_outputs(2);
+    CHECK(enabled==phones);
+    analog_preference=BARE_HDA_ANALOG_BOTH; update_outputs(3);
+    CHECK(enabled==(speaker|phones));
+    analog_preference=BARE_HDA_ANALOG_AUTO; update_outputs(4);
+    CHECK(enabled==phones);
+    attached=0; update_outputs(150);
+    CHECK(enabled==speaker);
+}
 static unsigned audio_allowed = BARE_AUDIO_FLAGS;
 static int audio_pending, audio_saved, audio_count, audio_options[5];
 bool bare_settings_machine(void) { return true; }
@@ -87,7 +210,10 @@ static void test_scale(unsigned w, unsigned h, unsigned sw, unsigned sh, unsigne
         }
     }
 }
-''' + section('guest.c','static BareFramebuffer other_output','static void present_surface(') + section(
+static bool boot_server;
+static uint32_t *menu_surface;
+enum { PICTURE_SHARP_2X = 77 };
+''' + section('guest.c','static void present_one(', 'static unsigned vga_snapshot_dirty') + section('uefi_mirror.h','static unsigned panel_of_pair(', '/* Two independent') + section('guest.c','static BareFramebuffer other_output','static void present(void *opaque') + section(
     'settings.c', 'void bare_settings_ssp_start(', 'const int *bare_settings_hda_analog_options(') + r'''
 
 
@@ -184,10 +310,10 @@ static void check_audio_pair(bool board) {
 }
 #if UINTPTR_MAX > UINT32_MAX
 #include "pci_host.h"
-static unsigned graphics_id = 0x22b08086u;
+static unsigned graphics_id = 0x22b08086u, gpu_command = 2, gpu_prefetch = 8;
 uint32_t bare_pci_read(BarePci dev, unsigned offset) {
     (void)dev;
-    return !offset ? graphics_id : offset == 4 ? 2 : 8;
+    return !offset ? graphics_id : offset == 4 ? gpu_command : gpu_prefetch;
 }
 uintptr_t bare_pci_mmio32(BarePci dev, unsigned offset, unsigned size) {
     (void)dev; (void)offset; (void)size;
@@ -197,7 +323,7 @@ static void cpuid(unsigned leaf, unsigned sub, uint32_t cpu[4]) {
     (void)leaf; (void)sub; cpu[3] = 1u << 16;
 }
 uintptr_t bare_scanout_root;
-''' + section('uefi.c', '#define PAGE_SIZE', 'static const EFI_GUID loaded_image_guid') + section(
+''' + section('display_skl.c', 'bool bare_display_ddi_id(', 'static uint32_t read32(') + section('uefi.c', '#define PAGE_SIZE', 'static const EFI_GUID loaded_image_guid') + section(
     'uefi.c', 'static BareBoot boot;', 'static _Alignas(16) uint8_t stack') + section(
     'uefi.c', 'static uint64_t *child_table(', '#else') + r'''
 static void check_scanout(void) {
@@ -209,7 +335,19 @@ static void check_scanout(void) {
     graphics_id = 0xffffffff;
     prepare_scanout_cache();
     CHECK(!bare_scanout_root && pd[0] == large);
-    graphics_id = 0x22b08086u;
+    graphics_id = 0x19168086u;
+    gpu_command = 0;
+    prepare_scanout_cache();
+    CHECK(!bare_scanout_root && pd[0] == large);
+    gpu_command = 2;
+    gpu_prefetch = 0;
+    prepare_scanout_cache();
+    CHECK(!bare_scanout_root && pd[0] == large);
+    gpu_prefetch = 8;
+    boot.framebuffer.span.base += 128u << 20;
+    prepare_scanout_cache();
+    CHECK(!bare_scanout_root && pd[0] == large);
+    boot.framebuffer.span.base -= 128u << 20;
     pd[1] &= ~CACHE_DISABLE;
     prepare_scanout_cache();
     CHECK(!bare_scanout_root && pd[0] == large);
@@ -233,6 +371,12 @@ static void check_scanout(void) {
     for (unsigned i=0; i<512; ++i) CHECK(mirror[i] == tables[0][i]);
     bare_scanout_root = 0;
     CHECK(finalize_page_root(mirror) == (uintptr_t)mirror && !bare_scanout_root);
+    /* Restore uncached large leaves and repeat on the original platform. */
+    pd[0] = large;
+    pd[1] = large + LARGE_PAGE;
+    graphics_id = 0x22b08086u;
+    prepare_scanout_cache();
+    CHECK(bare_scanout_root == (uintptr_t)tables[0]);
 }
 #endif
 static void check_clocks(void) {
@@ -258,7 +402,162 @@ static void check_clocks(void) {
 }
 static BarePcmCopy q;
 static int16_t input[2 * (COPY_FRAMES + 3)], out[2 * COPY_FRAMES];
+static bool skl_wake, active_mmio, suspended;
+static struct { unsigned pci_device, profile, hw_submissions_3d; bool hw_ring_armed, quarantined; } active_caps;
+static bool skl_console(const unsigned *profile) { return *profile == 9; }
+static unsigned request, caps, writes;
+static unsigned mmio_r32(unsigned off) {
+    CHECK(off == 0xa008 || off == 0x145998);
+    return off == 0xa008 ? request : caps;
+}
+static void mmio_w32(unsigned off, unsigned val) {
+    CHECK(off == 0xa008);
+    request = val;
+    ++writes;
+}
+''' + section('render_universal.c', '/* Skylake GT2 mobile.', 'static void skl_put_wake') + r'''
+static void check_load(void) {
+    active_caps.pci_device = 0x1916;
+    active_caps.profile = 9;
+    active_caps.hw_ring_armed = active_mmio = skl_wake = true;
+    caps = 0x60614;
+    request = (6u << 23) | 0x80;
+    bare_gpu_driver_load_tick(200000);
+    active_caps.hw_submissions_3d += 600;
+    bare_gpu_driver_load_tick(400000);
+    CHECK(writes == 1 && request == ((60u << 23) | 0x80));
+    bare_gpu_driver_load_tick(600000);
+    CHECK(writes == 1);
+    bare_gpu_driver_load_tick(1000000);
+    CHECK(writes == 2 && request == ((6u << 23) | 0x80));
+    caps = 0xffffffff;
+    active_caps.hw_submissions_3d += 600;
+    bare_gpu_driver_load_tick(1200000);
+    CHECK(writes == 2);
+    caps = 0x60614;
+    active_caps.hw_submissions_3d += 600;
+    bare_gpu_driver_load_tick(1400000);
+    CHECK(writes == 3);
+    request = 18u << 23;
+    bare_gpu_driver_load_tick(2100000);
+    CHECK(writes == 3 && request == (18u << 23));
+}
+
+enum { PLANE_CTL=0x70180, PLANE_SURF=0x7019c, PIPE_FRAME=0x70040, PIPE_STEP=0x1000,
+       TRANS_DDI_EDP=0x6f400, COLOR_XRGB=4u<<24, DP_LANES_READY=2 };
+#define ENABLE 0x80000000u
+static uint32_t regs[0xc7208/4];
+enum { PLANE_STRIDE=0x70188, PLANE_SIZE=0x70190, TRANS_CONF=0x70008,
+       TRANS_DDI=0x60400, DPLL_CTRL1=0x6c058, DPLL_CTRL2=0x6c05c };
+#define ACTIVE 0x40000000u
+''' + section('display_skl_pair.h', 'static uintptr_t trained_base;', 'static bool pair_begin(') + r'''
+static void check_capture(void) {
+    (void)pair_receiver;
+    uintptr_t base=(uintptr_t)regs;
+    CHECK(!bare_pair_candidate(base,false));
+    regs[0xc4000/4]=1u<<21;
+    regs[0x7027c/4]=0x1bd0000;
+    regs[0x7127c/4]=0x37b01be;
+    regs[PLANE_CTL/4]=0x84000000;
+    regs[PLANE_STRIDE/4]=120;
+    regs[PLANE_SIZE/4]=0x437077f;
+    regs[TRANS_DDI_EDP/4]=0x82210002;
+    CHECK(bare_pair_candidate(base,false) && !bare_pair_candidate(base,true));
+    regs[0x7127c/4]--;
+    CHECK(!bare_pair_candidate(base,false));
+    regs[0x7127c/4]++;
+    regs[TRANS_DDI_EDP/4]&=~ENABLE;
+    regs[TRANS_DDI/4]=0x92030006;
+    regs[0x64100/4]=0x80000006;
+    regs[0x64140/4]=0x80040300;
+    regs[DPLL_CTRL1/4]=0x443;
+    regs[DPLL_CTRL2/4]=0xa28019;
+    regs[0x46140/4]=0x40000000;
+    regs[0x6001c/4]=0x77f0437;
+    regs[0x60000/4]=0x897077f;
+    regs[0x6000c/4]=0x4640437;
+    CHECK(!bare_pair_capture(base));
+    regs[0x60410/4]=0x21;
+    CHECK(bare_pair_capture(base) && trained_msa==0x21);
+    regs[DPLL_CTRL2/4]=0xa08019;
+    CHECK(bare_pair_capture(base));
+    regs[DPLL_CTRL2/4]=0xa18019;
+    CHECK(!bare_pair_capture(base));
+    regs[DPLL_CTRL2/4]=0xa08009;
+    CHECK(!bare_pair_capture(base));
+    regs[DPLL_CTRL2/4]=0xa08019;
+    CHECK(trained_timing[0]==0x897077f && trained_timing[3]==0x4640437);
+    bare_pair_panel_ready(base);
+    CHECK(!panel_ready);
+    regs[TRANS_DDI/4]&=~ENABLE;
+    regs[TRANS_DDI_EDP/4]|=ENABLE;
+    bare_pair_panel_ready(base);
+    CHECK(panel_ready);
+}
+static uintptr_t audio_regs;
+typedef struct { bool answered; unsigned misses, lane_faults; } AuxLink;
+static AuxLink aux_links[1];
+static bool link_good, frame_good, can_reconnect, shared_active;
+#define SURFACE_MASK 0xfffff000u
+enum { PLANE_LIVE=0x701ac, PLANE_POS=0x7018c, PLANE_OFFSET=0x701a4 };
+static bool pair_reconnect(void) {return can_reconnect;}
+static uint32_t read32(unsigned off) { CHECK(off < sizeof(regs)); return regs[off/4]; }
+static void write32(unsigned off,uint32_t value) {
+    CHECK(off==0xc7204 || off==PLANE_CTL || off==PLANE_CTL+PIPE_STEP || off==PLANE_SURF || off==PLANE_SURF+PIPE_STEP);
+    regs[off/4]=value;
+}
+static bool scanout_latched(unsigned off, uint32_t old) {
+    CHECK(off==PIPE_STEP && !old); return frame_good;
+}
+static unsigned dp_check_lanes(unsigned channel,unsigned lanes,unsigned rate,unsigned width) {
+    CHECK(channel==1 && lanes==4 && rate==20 && width==4); return link_good?DP_LANES_READY:0;
+}
+''' + section('display_skl.c','static bool pair_panel_active(', 'static bool scanout_suspend(') + section('display_skl_pair.h', 'static bool pair_present(', 'void bare_pair_bind(') + r'''
+static void check_planes(void) {
+    audio_regs=(uintptr_t)regs;
+    regs[TRANS_DDI_EDP/4]=0x82210002;
+    regs[0x61400/4]=0x92030006;
+    regs[0xc4000/4]=1u<<21;
+    regs[PLANE_CTL/4]=regs[(PLANE_CTL+PIPE_STEP)/4]=ENABLE|COLOR_XRGB;
+    shared_active=true;
+    regs[TRANS_CONF/4]=0;
+    regs[0x7f008/4]=ENABLE|ACTIVE;
+    CHECK(pair_panel_active());
+    regs[0x7f008/4]=0;
+    regs[TRANS_CONF/4]=ENABLE|ACTIVE;
+    CHECK(!pair_panel_active());
+    regs[0x7f008/4]=ENABLE|ACTIVE;
+    regs[PLANE_LIVE/4]=4096;
+    CHECK(!pair_panel_active());
+    regs[PLANE_LIVE/4]=0;
+    CHECK(pair_route(OUTPUT_PRIMARY));
+    CHECK(!(read32(PLANE_CTL+PIPE_STEP)&ENABLE));
+    CHECK(!pair_route(OUTPUT_SECONDARY) && (read32(PLANE_CTL)&ENABLE));
+    frame_good=true;
+    CHECK(!pair_route(OUTPUT_SECONDARY) && (read32(PLANE_CTL)&ENABLE));
+    regs[0xc7204/4]=7;
+    link_good=true;
+    CHECK(pair_route(OUTPUT_SECONDARY) && !(read32(PLANE_CTL)&ENABLE));
+    CHECK(read32(0xc7204)==3);
+    CHECK(read32(PLANE_CTL+PIPE_STEP)&ENABLE);
+    aux_links[0]=(AuxLink){true,2,0};
+    CHECK(!pair_present());
+    aux_links[0]=(AuxLink){true,0,0};
+    regs[0xc4000/4]=0;
+    CHECK(!pair_present() && pair_route(OUTPUT_PRIMARY) && (read32(PLANE_CTL)&ENABLE));
+    CHECK(read32(0xc7204)==7);
+    regs[0xc4000/4]=0xffffffffu;
+    CHECK(!pair_present());
+    regs[0xc4000/4]=1u<<21;
+    link_good=false; can_reconnect=true;
+    CHECK(pair_route(OUTPUT_MIRROR) && (read32(PLANE_CTL+PIPE_STEP)&ENABLE));
+    regs[(PLANE_SURF+PIPE_STEP)/4]=4096;
+    CHECK(!pair_route(OUTPUT_SECONDARY) && (read32(PLANE_CTL)&ENABLE));
+}
 void start(void) {
+    check_capture();
+    check_planes();
+    check_load();
     test_scale(1280,720,640,480,0);
     test_scale(1280,720,640,480,1);
     test_scale(1024,600,320,200,0);
@@ -304,6 +603,12 @@ void start(void) {
     available = true;
     bare_mirror_set(1);
     CHECK(bare_mirror_get() && !bare_mirror_failed() && !bare_mirror_target(&fb));
+    int modes;
+    bare_output_options(&modes);
+    CHECK(modes == 2);
+    CHECK(!memcmp(bare_output_label(OUTPUT_SECONDARY),"unavailable",12));
+    bare_mirror_set(OUTPUT_SECONDARY);
+    CHECK(bare_mirror_get() == OUTPUT_MIRROR);
     bare_mirror_set(0);
     second.width = fb.width;
     bare_mirror_register(&fb,&second,false);
@@ -311,13 +616,83 @@ void start(void) {
     CHECK(bare_mirror_target(&fb) && !bare_mirror_target(&second) && clears == 1);
     bare_mirror_set(0);
     CHECK(!bare_mirror_target(&fb) && clears == 2 && !cached_w);
+    CHECK(bare_output_options(&modes)[2] == OUTPUT_SECONDARY && modes == 3);
+    CHECK(!panel_of_pair(4,4) && !panel_of_pair(4,0) && !panel_of_pair(3,1));
+    CHECK(!memcmp(bare_output_label(OUTPUT_PRIMARY),"primary only",13));
+    bare_mirror_panel(panel_of_pair(4,3));
+    CHECK(!memcmp(bare_output_label(OUTPUT_PRIMARY),"LCD only",9));
+    CHECK(!memcmp(bare_output_label(OUTPUT_SECONDARY),"external only",14));
+    CHECK(output_lid(true) && output_target(&fb) == &other_output);
+    CHECK(!output_lid(true) && !bare_mirror_target(&fb));
+    bare_mirror_set(OUTPUT_MIRROR);
+    CHECK(active_output() == OUTPUT_SECONDARY && bare_mirror_get() == OUTPUT_MIRROR);
+    CHECK(output_lid(false) && bare_mirror_target(&fb) && output_target(&fb) == &fb);
+    bare_mirror_panel(panel_of_pair(1,4));
+    CHECK(!memcmp(bare_output_label(OUTPUT_SECONDARY),"LCD only",9));
+    CHECK(!memcmp(bare_output_label(OUTPUT_PRIMARY),"external only",14));
+    bare_mirror_set(OUTPUT_SECONDARY);
+    CHECK(!bare_mirror_target(&fb) && output_target(&fb) == &other_output);
+    CHECK(output_lid(true) && output_target(&fb) == &fb);
+    CHECK(output_lid(false) && output_target(&fb) == &other_output);
+    bare_mirror_set(-1); bare_mirror_set(3);
+    CHECK(bare_mirror_get() == OUTPUT_SECONDARY);
+    bare_mirror_set(OUTPUT_PRIMARY);
+    CHECK(output_target(&fb) == &fb);
+    plugged = true;
+    bare_mirror_shared(&fb,link_route,link_connected);
+    CHECK(bare_mirror_get() == OUTPUT_MIRROR && !bare_mirror_target(&fb));
+    bare_mirror_set(OUTPUT_SECONDARY);
+    CHECK(routed == OUTPUT_SECONDARY && output_target(&fb) == &fb);
+    output_link_tick(10);
+    int reads = samples;
+    plugged = false;
+    output_link_tick(110);
+    CHECK(samples == reads);
+    output_link_tick(200010);
+    CHECK(routed == OUTPUT_PRIMARY && bare_mirror_live() == OUTPUT_PRIMARY);
+    CHECK(bare_mirror_get() == OUTPUT_SECONDARY);
+    CHECK(!output_lid(true) && active_output() == OUTPUT_PRIMARY);
+    plugged = true;
+    output_link_tick(400010);
+    CHECK(routed == OUTPUT_SECONDARY);
+    bare_mirror_set(OUTPUT_MIRROR);
+    CHECK(output_lid(false) && routed == OUTPUT_MIRROR);
+    reject_link = true;
+    bare_mirror_set(OUTPUT_SECONDARY);
+    CHECK(bare_mirror_failed() && routed == OUTPUT_PRIMARY);
+    reject_link = false;
+    output_link_tick(7000000);
+    CHECK(routed == OUTPUT_PRIMARY);
+    bare_mirror_set(OUTPUT_SECONDARY);
+    CHECK(routed == OUTPUT_SECONDARY);
+    static uint32_t a[8], b[10];
+    fb.span.base=(uintptr_t)a;
+    second.span.base=(uintptr_t)b; second.span.size=sizeof(b);
+    second.stride_bytes=20; second.format=BARE_PIXELS_RGBX;
+    bare_mirror_register(&fb,&second,false);
+    g_picture=PICTURE_SHARP_2X;
+    surface[0]=0x123456; surface[surface_width+3]=0x102030;
+    b[4]=b[9]=0xdeadbeef;
+    bare_mirror_set(OUTPUT_SECONDARY);
+    present_surface(&fb,surface,0,0,4,2);
+    CHECK(!a[0] && !a[7] && b[0]==0x563412 && b[8]==0x302010);
+    CHECK(b[4]==0xdeadbeef && b[9]==0xdeadbeef);
+    bare_mirror_set(OUTPUT_MIRROR);
+    present_surface(&fb,surface,0,0,4,2);
+    CHECK(a[0]==0x123456 && a[7]==0x102030 && b[8]==0x302010);
+    bare_mirror_set(OUTPUT_PRIMARY);
+    surface[0]=0x334455;
+    present_surface(&fb,surface,0,0,1,1);
+    CHECK(a[0]==0x334455 && b[0]==0x563412);
     bare_audio_capabilities(true,true,false,true);
     CHECK(!live_audio && audio_count == 4 && pins_available);
     bare_settings_audio_set(BARE_AUDIO_BOTH);
     CHECK(bare_settings_audio_get() == BARE_AUDIO_AUTO);
     bare_audio_capabilities(true,true,true,false);
     check_audio_pair(true);
+    /* LPE + RT5672 has no HDA speaker selector. */
     use_lpe = true;
+    CHECK(!pins_available && live_audio && audio_count==5);
     check_audio_pair(true);
     use_lpe = false;
     check_audio_pair(false);
@@ -326,6 +701,7 @@ void start(void) {
     CHECK(bare_settings_audio_flags() == BARE_AUDIO_FLAGS);
     bare_audio_capabilities(false,true,true,false);
     CHECK(!live_audio && audio_saved == BARE_AUDIO_AUTO && audio_pending == BARE_AUDIO_AUTO && audio_count == 3);
+    check_pins();
     audio_allowed = BARE_HDA_AUDIO;
     bare_audio_capabilities(true,true,true,true);
     CHECK(!live_audio && audio_count == 3 && audio_options[1] == BARE_AUDIO_ANALOG);
@@ -350,4 +726,4 @@ with tempfile.TemporaryDirectory() as temp:
         b.run('lld-link.exe', '-machine:' + machine, '-entry:start', '-nodefaultlib',
               '-subsystem:console', '-opt:ref', '-out:' + str(exe), obj, b.SDK / machine / 'kernel32.lib')
         subprocess.run([exe], check=True, timeout=5)
-        print(arch, 'PASS: scaled rows, clipping, pitch, EDID, output availability, mirror failure, independent framebuffer, audio routing, SSP clock drift, PCM FIFO')
+        print(arch, 'PASS:', 'UEFI x64 scanout cache,' if arch == 'x64' else '', 'scaled rows, clipping, pitch, EDID, output availability, mirror failure, independent framebuffer, audio routing, SSP clock drift, PCM FIFO')

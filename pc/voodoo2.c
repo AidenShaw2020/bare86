@@ -125,6 +125,7 @@ struct Voodoo2State {
     V2gState *gpu;
     /* Optional VirGL/WGPU 3D offload callback (voodoo2_set_virgl_submit) */
     Voodoo2VirglSubmitFn virgl_submit;
+    bool textured_w_workaround;
     /* Texture writes and reset invalidate every entry. The palette
      * is compared separately because it can change independently. */
     struct {
@@ -1578,6 +1579,14 @@ static bool voodoo2_try_virgl_triangle(Voodoo2State *state, voodoo_t *device, vo
 {
     if (!state->virgl_submit || state->gpu || !device->fb_mem || !device->row_width ||
         device->col_tiled || device->aux_tiled)
+        return false;
+    /* Gen9 can drop horizontal spans on constant-W textured surfaces.
+     * Reject before translation so the original rasterizer handles color
+     * and depth together. Varying W and untextured draws stay eligible. */
+    if (state->textured_w_workaround &&
+        (params->fbzColorPath & FBZCP_TEXTURE_ENABLED) &&
+        (params->fbzMode & (FBZ_W_BUFFER | FBZ_DEPTH_ENABLE)) == (FBZ_W_BUFFER | FBZ_DEPTH_ENABLE) &&
+        !params->dWdX && !params->dWdY)
         return false;
     /* WGPU always writes RGB and does not support auxiliary alpha-plane modes. */
     if (!(params->fbzMode & FBZ_RGB_WMASK) ||
@@ -3979,6 +3988,11 @@ void voodoo2_track_buffer(Voodoo2State *state, void (*notify)(uint8_t *, size_t)
     if (state->buffer_notify) state->buffer_notify(state->fb, 0);
     state->buffer_notify = notify;
     if (notify) notify(state->fb, VOODOO2_FB_SIZE + VOODOO2_TEX_STAGE_BYTES);
+}
+
+void voodoo2_set_textured_w_workaround(Voodoo2State *state, bool enabled)
+{
+    if (state) state->textured_w_workaround = enabled;
 }
 
 void voodoo2_set_virgl_submit(Voodoo2State *state, Voodoo2VirglSubmitFn fn)

@@ -17,7 +17,7 @@ extern void bare_sci_irq(void);
 extern void bare_sci_spurious(void);
 volatile uint8_t bare_sci_pending;
 static uint8_t changes;
-static bool active;
+static bool active, ec_only;
 static DebugEvents counters;
 unsigned bare_last_query;
 
@@ -29,7 +29,9 @@ void bare_events_snapshot(DebugEvents *out)
 }
 static uint16_t status_port, control_port, gpe_port;
 static unsigned width;
-static uint32_t ec_mask, edge_mask, level_mask, enabled;
+/* FADT GPE0 contains equal status and enable halves. Keep GPE numbers
+ * absolute for AML and use a byte-local mask even for banks above GPE31. */
+static uint8_t ec_mask[ACPI_GPE_BYTES], edge_mask[ACPI_GPE_BYTES], enabled[ACPI_GPE_BYTES];
 static unsigned bursts;
 static uint64_t window;
 
@@ -147,18 +149,10 @@ static void route_sci(void)
     out8(0xa1, 0xfd); out8(0x21, 0xfb);
 }
 
-static uint32_t read_bank(unsigned offset)
-{
-    uint32_t bits = 0;
-    for (unsigned i = 0; i < width; ++i)
-        bits |= (uint32_t)in8(gpe_port + offset + i) << (8 * i);
-    return bits;
-}
-
-static void enable_bank(uint32_t bits)
+static void enable_bank(bool on)
 {
     for (unsigned i = 0; i < width; ++i)
-        out8(gpe_port + width + i, (uint8_t)(bits >> (8 * i)));
+        out8(gpe_port + width + i, on ? enabled[i] : 0);
 }
 
 /* PM1 sleep control also works on desktops and hardware-accelerated
@@ -198,7 +192,7 @@ static bool setup_route(void)
         f->pm1b_evt_blk || f->pm1b_cnt_blk || f->x_pm1b_evt_blk.address ||
         f->x_pm1b_cnt_blk.address || f->gpe1_blk_len || f->gpe1_blk || f->x_gpe1_blk.address ||
         f->pm1_evt_len != 4 || f->pm1_cnt_len != 2 || !f->gpe0_blk_len ||
-        f->gpe0_blk_len > 8 || (f->gpe0_blk_len & 1) ||
+        f->gpe0_blk_len > 2 * ACPI_GPE_BYTES || (f->gpe0_blk_len & 1) ||
         !io_matches(f->x_pm1a_evt_blk, f->pm1a_evt_blk, 4) ||
         !io_matches(f->x_pm1a_cnt_blk, f->pm1a_cnt_blk, 2) ||
         !io_matches(f->x_gpe0_blk, f->gpe0_blk, f->gpe0_blk_len))
@@ -209,34 +203,52 @@ static bool setup_route(void)
     width = f->gpe0_blk_len / 2;
     if (in16(control_port) == UINT16_MAX || (in16(status_port + 2) & ~BUTTON))
         return false;
-    ec_mask = bare_laptop_ec_events();
-    edge_mask = level_mask = 0;
-    for (unsigned n = 0; n < width * 8; ++n) {
-        char path[] = "\\_GPE._L00";
-        uacpi_namespace_node *node;
-        uint32_t bit = 1u << n;
-        if (ec_mask & bit)
-            continue;
-        method(path, false, n);
-        if (uacpi_namespace_node_find(uacpi_namespace_root(), path, &node) == UACPI_STATUS_OK)
-            level_mask |= bit;
-        method(path, true, n);
-        if (uacpi_namespace_node_find(uacpi_namespace_root(), path, &node) == UACPI_STATUS_OK)
-            edge_mask |= bit;
+    bare_laptop_ec_events(ec_mask, width);
+    /* A fresh firmware handoff may leave legacy wake enables set.
+     * Only own the verified EC source in this case. Never take over
+     * an existing SCI, or clear unrelated status bits. */
+    if (ec_only) {
+        if ((in16(control_port) & 1) || width != 16 || gpe_port != 0x1880 ||
+            status_port != 0x1800 || control_port != 0x1804 || ec_mask[13] != 0x40)
+            return false;
+        for (unsigned i = 0; i < width; ++i)
+            enabled[i] = i == 13 ? 0x40 : 0;
     }
-    enabled = ((edge_mask ^ level_mask) | ec_mask) & (UINT32_MAX >> (32 - width * 8));
-    if (!enabled || (read_bank(width) & ~enabled) || !switch_mode(f, control_port, true))
+    bool any = ec_only;
+    for (unsigned i = 0; !ec_only && i < width; ++i) {
+        uint8_t level = 0, edge = 0;
+        for (unsigned j = 0; j < 8; ++j) {
+            char path[] = "\\_GPE._L00";
+            uacpi_namespace_node *node;
+            uint8_t bit = 1u << j;
+            if (ec_mask[i] & bit)
+                continue;
+            method(path, false, i * 8 + j);
+            if (uacpi_namespace_node_find(uacpi_namespace_root(), path, &node) == UACPI_STATUS_OK)
+                level |= bit;
+            method(path, true, i * 8 + j);
+            if (uacpi_namespace_node_find(uacpi_namespace_root(), path, &node) == UACPI_STATUS_OK)
+                edge |= bit;
+        }
+        edge_mask[i] = edge;
+        enabled[i] = (edge ^ level) | ec_mask[i];
+        if (in8(gpe_port + width + i) & ~enabled[i])
+            return false;
+        any |= enabled[i] != 0;
+    }
+    if (!any || !switch_mode(f, control_port, true))
         return false;
     route_sci();
     if (!(f->flags & ACPI_PWR_BUTTON))
         out16(status_port + 2, in16(status_port + 2) | BUTTON);
-    enable_bank(enabled);
+    enable_bank(true);
     return true;
 }
 
-void bare_events_start(bool hardware_guest)
+void bare_events_start(bool hardware_guest, bool vmx_irq_ready)
 {
-    active = !hardware_guest && setup_route();
+    ec_only = hardware_guest && vmx_irq_ready && bare_laptop_has_maio_lid();
+    active = (!hardware_guest || ec_only) && setup_route();
     bare_serial(active ? "Fenix86: ACPI SCI events armed\n" :
                          "Fenix86: no supported host SCI route, initial power snapshot only\n");
 }
@@ -254,16 +266,16 @@ void bare_events_prepare_off(void)
         return;
     /* This route owns one PM1a bank and GPE0. Stop runtime events after
      * _PTS so a pending EC notification cannot immediately wake the host. */
-    enable_bank(0);
+    enable_bank(false);
     out16(status_port, (1u << 15) | BUTTON);
     for (unsigned i = 0; i < width; ++i)
-        out8(gpe_port + i, in8(gpe_port + i));
+        out8(gpe_port + i, in8(gpe_port + i) & (ec_only ? enabled[i] : 0xff));
 }
 
 void bare_events_cancel_off(void)
 {
     if (!active) return;
-    enable_bank(enabled);
+    enable_bank(true);
     changes |= EVENT_LID | EVENT_POWER;
 }
 
@@ -273,24 +285,26 @@ static void dispatch(void)
         out16(status_port, BUTTON);
         changes |= EVENT_BUTTON;
     }
-    uint32_t pending = read_bank(0) & enabled;
-    if (!pending)
-        return;
-    enable_bank(enabled & ~pending);
+    uint8_t pending[ACPI_GPE_BYTES];
+    for (unsigned i = 0; i < width; ++i) {
+        pending[i] = in8(gpe_port + i) & enabled[i];
+        if (pending[i])
+            out8(gpe_port + width + i, enabled[i] & ~pending[i]);
+    }
     for (unsigned n = 0; n < width * 8; ++n) {
-        uint32_t bit = 1u << n;
-        if (!(pending & bit))
+        unsigned i = n / 8;
+        uint8_t mask = 1u << (n % 8);
+        if (!(pending[i] & mask))
             continue;
         ++counters.gpes;
         counters.last_gpe = n;
-        uint16_t port = gpe_port + n / 8;
-        uint8_t mask = (uint8_t)(1u << (n % 8));
-        bool edge = ((edge_mask | ec_mask) & bit) != 0;
+        uint16_t port = gpe_port + i;
+        bool edge = ((edge_mask[i] | ec_mask[i]) & mask) != 0;
         if (edge)
             out8(port, mask);
         bool ok;
-        if (ec_mask & bit) {
-            ok = bare_laptop_ec_dispatch(bit);
+        if (ec_mask[i] & mask) {
+            ok = bare_laptop_ec_dispatch(n);
         } else {
             char path[] = "\\_GPE._L00";
             method(path, edge, n);
@@ -299,11 +313,11 @@ static void dispatch(void)
         if (!edge)
             out8(port, mask);
         if (!ok) {
-            enabled &= ~bit;
+            enabled[i] &= ~mask;
             bare_serial("Fenix86: failed host GPE masked\n");
         }
     }
-    enable_bank(enabled);
+    enable_bank(true);
 }
 
 unsigned bare_events_take(void)

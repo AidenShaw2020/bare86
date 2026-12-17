@@ -151,6 +151,9 @@ typedef struct {
     bool (*resident_present)(void *opaque);
     bool (*resident_release)(void *opaque);
     int (*resident_disjoint_fill)(void *opaque, const WgpuRectCommand *cmd);
+    /* Only the independent CPU command allocation may be guest RAM while
+     * the backend owns render surfaces. Never expose a device aperture. */
+    bool isolated_commands;
     bool private_ram;                 /* page-aligned CPU storage without device ownership */
     /* A synchronous copy of an RGB565 window in separate device scratch.
      * The device never maps the command aperture or guest surface. */

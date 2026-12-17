@@ -17,6 +17,14 @@ static BareVmxControls native_controls;
 static bool native_host_ready;
 static vm_t *native_guest;
 
+/* An external interrupt must return to the BSP scheduler still pending.
+ * Acknowledging it in VMX would bypass the host PIC interrupt gate. */
+bool bare_vmx_host_irq_ready(void)
+{
+    return native_host_ready && native_guest && (native_controls.pin & PIN_EXT_INTR_EXIT) &&
+           !(native_controls.exit & EXIT_ACK_INTR);
+}
+
 typedef struct NativeVmAllocation {
     struct NativeVmAllocation *next;
 } NativeVmAllocation;
@@ -1158,6 +1166,12 @@ BareVmxSliceResult bare_vmx_run_slice(vm_t *vm, const PC *pc, uint32_t timer_tic
                 if (!vm->exit_instr_len || vm->exit_instr_len > 15 || !vmx_step_device(vm, false))
                     return BARE_VMX_SLICE_EXIT_PENDING;
                 stepped_device = true;
+            } else if ((vm->exit_qual >> 16) == 0x8900 && bus && bus->io == pc) {
+                PC *io_pc = bus->io;
+                io_pc->apm_exit_ip = vm_read(VMCS_GUEST_CS_BASE) + vm_read(VMCS_GUEST_RIP);
+                const bool ok = bare_vmx_scalar_io(vm, bus);
+                io_pc->apm_exit_ip = 0;
+                if (!ok) return BARE_VMX_SLICE_EXIT_PENDING;
             } else if (!bus || !bare_vmx_scalar_io(vm, bus)) {
                 return BARE_VMX_SLICE_EXIT_PENDING;
             }

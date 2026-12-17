@@ -5,6 +5,7 @@
 #include "pc.h"
 
 bool bare_vmx_start(PC *pc);
+bool bare_vmx_host_irq_ready(void);
 bool bare_vmx_step(PC *pc);
 bool bare_vmx_reset_pc(PC *pc);
 

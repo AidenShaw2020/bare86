@@ -101,6 +101,7 @@ bool voodoo2_set_gpu(Voodoo2State *state, struct V2gState *gpu);
 bool voodoo2_set_gpu_after_swap(Voodoo2State *state, struct V2gState *gpu);
 typedef bool (*Voodoo2VirglSubmitFn)(uint8_t *lfb, const void *tri_cmd, const void *tex_cmd);
 void voodoo2_track_buffer(Voodoo2State *state, void (*notify)(uint8_t *, size_t));
+void voodoo2_set_textured_w_workaround(Voodoo2State *state, bool enabled);
 void voodoo2_set_virgl_submit(Voodoo2State *state, Voodoo2VirglSubmitFn fn);
 struct voodoo_t *voodoo2_device(Voodoo2State *state);
 

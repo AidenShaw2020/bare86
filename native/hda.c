@@ -79,6 +79,7 @@ typedef struct HdaController {
 /* Only the BSP selects the codec command target. The output lock covers
  * the handoff and the AP's use of the selected PCM ring. */
 static HdaController *command, *controllers, *output;
+static bool shared_analog, multi_pin_active;
 static bool controllers_scanned, output_locked, output_handoff, pcm_handoff_uncertain, display_muted, analog_muted;
 typedef struct {
     uint8_t codec, node;
@@ -1215,6 +1216,7 @@ static void poll_analog_jacks(void)
 void bare_audio_set_analog_preference(BareHdaAnalogPreference preference)
 {
     analog_preference = preference;
+    if (multi_pin_active) return;
     if (pcm_handoff_uncertain)
         return;
     command = output;
@@ -1227,9 +1229,14 @@ void bare_audio_set_analog_preference(BareHdaAnalogPreference preference)
 }
 
 /* The BSP owns codec commands even when an AP services the PCM DMA stream. */
+#include "hda_outputs.h"
+
 BareAudioPollResult bare_audio_poll(PC *pc, uint64_t now)
 {
     if (pcm_handoff_uncertain)
+        return BARE_AUDIO_NO_HANDOFF;
+    update_outputs(now);
+    if (sinks.owner && sinks.owner == output && sinks.display_off)
         return BARE_AUDIO_NO_HANDOFF;
     if (analog.next_poll && now >= analog.next_poll) {
         analog.next_poll = now + ANALOG_POLL_US;
@@ -1389,7 +1396,8 @@ static void pump_hda(BareAudioFill fill, bool worker)
             if (gain >= 0 && gain < 16)
                 for (unsigned i = 0; i < FRAMES * 2; ++i) samples[i] = (samples[i] * gain) >> 4;
         }
-        if (__atomic_load_n(&display_muted, __ATOMIC_ACQUIRE) ||
+        if ((__atomic_load_n(&display_muted, __ATOMIC_ACQUIRE) &&
+             !__atomic_load_n(&shared_analog, __ATOMIC_ACQUIRE)) ||
             __atomic_load_n(&analog_muted, __ATOMIC_ACQUIRE))
             memset(controller->pcm[controller->played], 0, PERIOD_BYTES);
         controller->played = (controller->played + 1) % PERIODS;
@@ -1578,8 +1586,12 @@ bool bare_audio_setup(PC *pc, const BareBoot *boot, BareHdaAnalogPreference pref
     bool screen = output && output->route.link != HDA_NO_DISPLAY;
     bool pins = output && !screen;
     copy_usb = screen && usb;
+    if (started && output && analog && !usb)
+        discover_outputs(screen);
+    const bool shared = output && sinks.owner == output;
+    if (!shared) bare_settings_hda_outputs(0x0eu);
     bare_audio_capabilities(usb || (started && !screen) || analog_detected,
-                            screen || digital_detected, copy_usb, pins);
+                            screen || digital_detected, copy_usb || (shared && screen), pins || shared);
     return started;
 }
 

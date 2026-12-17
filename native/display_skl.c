@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "display.h"
+#include "mirror.h"
 #include "hda_display.h"
 #include "display_dp_aux.h"
 #include "x86.h"
@@ -24,6 +25,7 @@ enum {
 #define SURFACE_MASK UINT32_C(0xfffff000)
 
 static uintptr_t audio_regs;
+static bool shared_active;
 static BareFramebuffer audio_framebuffer;
 static unsigned audio_fb_offset;
 static bool audio_link_seen;
@@ -251,6 +253,7 @@ void bare_display_intel_bind(const BareBoot *boot, const BareFramebuffer *frameb
         audio_aux[i] = boot->display_aux[i];
     for (unsigned i = 0; i < sizeof(display_ddc); ++i)
         display_ddc[i] = boot->display_ddc[i];
+    bare_pair_bind(framebuffer);
 }
 
 static bool pipe_uses_framebuffer(unsigned pipe)
@@ -299,7 +302,8 @@ static BareDisplayAudioRoute read_route_pipe(bool require_ready, unsigned *pipe_
         const unsigned pipe = input ? input - 4 : 0;
         const unsigned regs = pipe * PIPE_STEP;
         if (pipe == selected_pipe ||
-            ((read32(PLANE_CTL + regs) & ENABLE) &&
+            (!(shared_active && pipe == 0 && selected_pipe == 1 && selected == 0x92030006) &&
+             (read32(PLANE_CTL + regs) & ENABLE) &&
              (read32(PLANE_LIVE + regs) & SURFACE_MASK) == audio_fb_offset))
             return (BareDisplayAudioRoute){0};
     }
@@ -484,7 +488,7 @@ typedef struct {
     uint32_t buffer, transport;
     bool touched;
     uint32_t pipe_conf, ddi, plane, surface;
-    bool suspend_scanout, scanout_touched;
+    bool suspend_scanout, scanout_touched, reconnect;
     const BareBoot *wake;
 } DdiRecovery;
 
@@ -813,12 +817,29 @@ static bool scanout_simple(unsigned offsets)
            (pipe == 2 || !(read32(SCALER2_A + scaler) & ENABLE));
 }
 
+/* Pipe A drives the internal panel via the dedicated eDP transcoder.
+ * Its ordinary TRANS_CONF is intentionally off in this topology. */
+static bool pair_panel_active(void)
+{
+    return shared_active && read32(TRANS_DDI_EDP) == 0x82210002 &&
+           (read32(0x7f008) & (ENABLE | ACTIVE)) == (ENABLE | ACTIVE) &&
+           read32(PLANE_CTL) == (ENABLE | COLOR_XRGB) && !read32(PLANE_SURF) &&
+           !(read32(PLANE_LIVE) & SURFACE_MASK) && read32(PLANE_STRIDE) == 120 &&
+           read32(PLANE_SIZE) == 0x437077f && !read32(PLANE_POS) && !read32(PLANE_OFFSET);
+}
+
 static bool scanout_suspend(DdiRecovery *state)
 {
     const unsigned offsets = state->pipe * PIPE_STEP;
     unsigned pipe = 0;
     if (state->wake) {
         if (!bare_display_ddi_ggtt_retained(state->wake) || !ddi_s3_matches(&saved_ddi.route, DDI_S3_ACTIVE))
+            return false;
+    } else if (state->reconnect) {
+        /* Only the external pipe owned by the shared eDP/DP backend.
+         * Do not depend on the audio monitor having observed the unplug. */
+        if (!shared_active || state->port != 1 || state->pipe != 1 ||
+            state->ddi != 0x92030006 || !pair_panel_active())
             return false;
     } else {
         const BareDisplayAudioRoute route = read_route_pipe(false, &pipe);
@@ -1633,3 +1654,5 @@ void bare_display_recovery_poll(uint64_t now)
         break;
     }
 }
+
+#include "display_skl_pair.h"

@@ -40,10 +40,18 @@ bool wgpu_register_dword(const WgpuState *s, uint32_t addr)
     return s && s->bar0 && !(addr & 3u) && addr - s->bar0 <= REG_BYTES - 4u;
 }
 
+static bool private_commands(const WgpuState *s)
+{
+    if (!s || !s->be.private_ram || s->be.write || s->be.map_aperture || s->be.submit)
+        return false;
+    return !s->be.resident_begin || (s->be.isolated_commands && s->be.aperture &&
+        s->be.aperture_size && !((uintptr_t)s->be.aperture & 4095u) &&
+        !(s->be.aperture_size & 4095u));
+}
+
 bool wgpu_ram_window(const WgpuState *s, uint32_t *base, uint32_t *size, uint8_t **ram)
 {
-    if (!s || !s->bar2 || !s->be.private_ram || s->be.write || s->be.map_aperture ||
-        s->be.submit || s->be.resident_begin ||
+    if (!private_commands(s) || !s->bar2 ||
         (s->bar0 && (uint64_t)s->bar0 + REG_BYTES > s->bar2 &&
          s->bar0 < (uint64_t)s->bar2 + s->be.aperture_size))
         return false;
@@ -419,8 +427,7 @@ static int submit_triangle_batch(WgpuState *s, uint32_t at, uint32_t bytes, uint
 
 static bool sync_submit_supported(const WgpuState *s)
 {
-    return s->be.private_ram && s->be.rectangle && !s->be.submit && !s->be.write &&
-           !s->be.map_aperture && !s->be.resident_begin;
+    return private_commands(s) && s->be.rectangle;
 }
 
 static bool staged_color_supported(const WgpuState *s)

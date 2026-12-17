@@ -3,6 +3,7 @@
 #include <uacpi/uacpi.h>
 #include <uacpi/utilities.h>
 #include "events.h"
+#include "acpi_platform.h"
 #include <uacpi/acpi.h>
 
 static bool package_integer(uacpi_object_array values, unsigned index, uacpi_u64 *value)
@@ -73,7 +74,12 @@ BareLid bare_laptop_lid_read(void)
         if (!node)
             return sample;
         uacpi_u64 state;
-        if (!available(node) || uacpi_eval_integer(node, "_LID", NULL, &state) != UACPI_STATUS_OK)
+        if (!available(node))
+            continue;
+        bare_laptop_lid_sample(true);
+        uacpi_status result = uacpi_eval_integer(node, "_LID", NULL, &state);
+        bare_laptop_lid_sample(false);
+        if (result != UACPI_STATUS_OK)
             continue;
         BareLid lid = state ? BARE_LID_OPEN : BARE_LID_CLOSED;
         if (sample != BARE_LID_UNKNOWN && sample != lid)

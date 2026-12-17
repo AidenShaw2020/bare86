@@ -73,7 +73,15 @@
  }
  
  /*
-@@ -801,6 +813,14 @@
+@@ -770,6 +782,7 @@
+     draw->texture.levels = 0;
+     draw->texture.level_count = 0ul;
+     draw->explicit_state = 0ul;
++    draw->texture_perspective_disabled = context->texture_perspective_disabled;
+     draw->vertex_alpha_opaque = 0ul;
+     draw->centre_offset = v9x_d3d_engine_centre(ops);
+     draw->texture1.object = 0;
+@@ -801,6 +814,14 @@
      raw.alpha_force = context->alpha_force;
      raw.color_key_enable = context->color_key_enable;
      v9x_d3d_state_fill(&raw, draw);
@@ -88,7 +96,7 @@
  }
  
  /* A byte of the census's packed state; a value past 255 reads as 255. */
-@@ -1770,6 +1790,39 @@
+@@ -1770,6 +1791,39 @@
   * A triangle list from one of the DX5 entry points, clipped where the engine
   * needs it, then drawn; r3d_clip.c says how the runs and fans are formed.
   */
@@ -128,7 +136,7 @@
  static int v9x_d3d_draw_list(const V9X_D3D_ENGINE_OPS *ops,
                               V9X_D3D_CONTEXT *context,
                               const V9X_D3DTLVERTEX *vertices,
-@@ -1797,8 +1850,17 @@
+@@ -1797,8 +1851,17 @@
      list.stats = &stats;
      /* Onto the engine's pixel centres, in the staging (v9x_d3d_centre). */
      list.pixel_offset = v9x_d3d_centre_offset(ops);
@@ -148,7 +156,7 @@
      if (v9x_hal != 0) {
          ++v9x_hal->d3d_diagnostics.r3d_list_calls;
          v9x_hal->d3d_diagnostics.r3d_list_triangles_in +=
-@@ -2522,6 +2584,7 @@
+@@ -2522,6 +2585,7 @@
              /* Direct3D's own default for D3DRENDERSTATE_TEXTUREADDRESS, so an
               * application that never sets it tiles rather than stretching. */
              context->texture_address = V9X_D3DTADDRESS_WRAP;
@@ -156,7 +164,7 @@
              context->texture_border = 0ul;
              context->wrap_u = 0ul;
              context->wrap_v = 0ul;
-@@ -2682,6 +2745,7 @@
+@@ -2682,6 +2746,7 @@
      context->texture_alpha_diffuse = 0ul;
      context->texture_wrap = 0ul;
      context->texture_address = V9X_D3DTADDRESS_WRAP;
@@ -164,16 +172,27 @@
      context->texture_border = 0ul;
      context->wrap_u = 0ul;
      context->wrap_v = 0ul;
-@@ -2767,6 +2831,8 @@
+@@ -2766,7 +2831,10 @@
+             v9x_d3d_contexts[index].texture_blend = 0ul;
              v9x_d3d_contexts[index].texture_alpha_diffuse = 0ul;
              v9x_d3d_contexts[index].texture_wrap = 0ul;
++            v9x_d3d_contexts[index].texture_perspective_disabled = 0ul;
              v9x_d3d_contexts[index].texture_address = V9X_D3DTADDRESS_WRAP;
 +            v9x_d3d_contexts[index].texture_address_u = V9X_D3DTADDRESS_WRAP;
 +            v9x_d3d_contexts[index].texture_address_v = V9X_D3DTADDRESS_WRAP;
              v9x_d3d_contexts[index].texture_border = 0ul;
              v9x_d3d_contexts[index].wrap_u = 0ul;
              v9x_d3d_contexts[index].wrap_v = 0ul;
-@@ -3012,6 +3078,10 @@
+@@ -2974,7 +3042,7 @@
+         }
+         break;
+     case V9X_D3DRENDERSTATE_TEXTUREPERSPECTIVE:
+-        /* Perspective setup is added after the affine texture gate. */
++        context->texture_perspective_disabled = argument == 0ul;
+         break;
+     case V9X_D3DRENDERSTATE_WRAPU:
+     case V9X_D3DRENDERSTATE_WRAPV:
+@@ -3012,6 +3080,10 @@
      case V9X_D3DRENDERSTATE_TEXTUREADDRESSU:
      case V9X_D3DRENDERSTATE_TEXTUREADDRESSV:
          context->texture_address = argument;
@@ -184,7 +203,7 @@
          if (v9x_hal != 0) {
              v9x_hal->d3d_diagnostics.address_seen[
                  type == V9X_D3DRENDERSTATE_TEXTUREADDRESS ? 0 :
-@@ -8576,7 +8646,7 @@
+@@ -8576,7 +8648,7 @@
      return v9x_d3d_selected_ops(
          v9x_d3d_select_engine(
              (v9x_hal->engine.flags & V9X_DD_ENGINE_VALID) != 0ul,
@@ -193,7 +212,7 @@
  }
  
  /*
-@@ -9525,6 +9595,8 @@
+@@ -9525,6 +9597,8 @@
      }
      /* The CPU writes both surfaces; anything the engine still owes them has
       * to land first, or it would land on top of the clear. */
@@ -202,7 +221,7 @@
      result = v9x_r3d_drain();
      if (result != V9X_R3D_RESULT_OK) {
          return result;
-@@ -9612,6 +9684,10 @@
+@@ -9612,6 +9686,10 @@
      V9X_DP2_RING_EVENT(V9X_DP2R_CLEAR2, data->dwFlags, data->dwNumRects);
      /* Pending triangles land before the clear, not on top of it. */
      v9x_d3d_dp2_flush_pending();
@@ -213,7 +232,7 @@
      v9x_fpu_save(&fpu);
      context = v9x_d3d_context_from_handle(data->dwhContext);
      if (context == 0 || v9x_hal == 0 ||
-@@ -9967,7 +10043,16 @@
+@@ -9967,7 +10045,16 @@
      out->hw_texture_size_max = 0ul;
      out->hw_texture_shape = 0ul;
      out->hw_texture_size_min = 1ul;
@@ -233,7 +252,14 @@
      } else if (ops == &v9x_d3d_engine_virge) {
 --- a/src/display32/d3d/d3d_internal.h
 +++ b/src/display32/d3d/d3d_internal.h
-@@ -141,11 +141,8 @@
+@@ -135,17 +135,15 @@
+      * vertex's alpha (v9x_d3d_state_stage0_alpha_diffuse); 0 once the
+      * application sets TEXTUREMAPBLEND itself. */
+     DWORD texture_alpha_diffuse;
++    DWORD texture_perspective_disabled;
+     DWORD texture_wrap;
+     /*
+      * D3DTADDRESS_*, from D3DRENDERSTATE_TEXTUREADDRESS and its two per-axis
       * forms, and distinct from texture_wrap above - which carries
       * D3DRENDERSTATE_WRAPU/WRAPV, a different render state about how a
       * coordinate is interpolated rather than about what happens past its end.
@@ -392,6 +418,15 @@
      if (!v9x_d3d_raster_texture_valid(texture)) {
          /* The rasterizer's own validation, which the arms above cannot
           * anticipate: a pitch too narrow for the row it claims, or a size
+@@ -534,7 +540,7 @@
+  *     surface is accepted and its top level sampled.
+  *   - D3DPTEXTURECAPS_ALPHA, and every alpha blend cap. Both texture formats
+  *     carry alpha and the sampler decodes neither.
+- *   - D3DPTEXTURECAPS_PERSPECTIVE. Interpolation is linear in screen space.
++ *   - D3DPTEXTURECAPS_PERSPECTIVE is exposed only by portable WGPU.
+  *   - D3DPTBLENDCAPS_COPY. Distinguished from DECAL only by alpha.
+  *   - The fog caps. The core folds fog into the vertex colour before the
+  *     engine sees it, so a flat-shaded fogged triangle already comes out
 @@ -557,6 +563,7 @@
   */
  static void v9x_d3d_soft_describe_caps(V9X_DD_SHARED *shared)
@@ -415,7 +450,7 @@
      shared->d3d_global.hwCaps.dpcTriCaps.dwTextureCaps =
 -        V9X_D3DPTEXTURECAPS_POW2 | V9X_D3DPTEXTURECAPS_SQUAREONLY;
 +        V9X_D3DPTEXTURECAPS_POW2 | V9X_D3DPTEXTURECAPS_SQUAREONLY |
-+        (portable ? V9X_D3DPTEXTURECAPS_ALPHA : 0ul);
++        (portable ? (V9X_D3DPTEXTURECAPS_ALPHA | V9X_D3DPTEXTURECAPS_PERSPECTIVE) : 0ul);
      shared->d3d_global.hwCaps.dpcTriCaps.dwTextureFilterCaps =
          V9X_D3DPTFILTERCAPS_NEAREST | V9X_D3DPTFILTERCAPS_LINEAR;
      shared->d3d_global.hwCaps.dpcTriCaps.dwTextureBlendCaps =
@@ -435,7 +470,18 @@
      /*
       * GUID_D3DExtendedCaps, which the runtime asks for and which carries the
       * texture limits D3DDEVICEDESC_V1 has nowhere to put. These are the same
-@@ -1122,8 +1126,12 @@
+@@ -1002,9 +1006,7 @@
+      * with no blend ignores it, and reading it only when blending is enabled
+      * would make the vertex mean two different things. */
+     result->alpha = (v9x_s32)((source->color >> 24) & 0xfful);
+-    /* Affine, as this engine has always drawn: its caps do not claim
+-     * D3DPTEXTURECAPS_PERSPECTIVE, and feeding the vertex's rhw here is a
+-     * Direct3D behaviour change that gets its own gate. */
++    /* Start affine. Portable textured draws normalize RHW per triangle. */
+     result->q = V9X_D3D_RASTER_Q_ONE;
+     /* Unfogged, and the draw carries no fog colour: the core has folded
+      * fog into the vertex colour already on the path that fogs at all. */
+@@ -1122,8 +1124,12 @@
      }
  }
  
@@ -450,7 +496,7 @@
      if (src != V9X_D3D_RASTER_BLEND_SRC_ONE &&
          src != V9X_D3D_RASTER_BLEND_SRC_SRCALPHA &&
          src != V9X_D3D_RASTER_BLEND_SRC_DESTCOLOR) {
-@@ -1148,6 +1156,224 @@
+@@ -1148,6 +1154,234 @@
   * v9x_d3d_soft_vertex has already clamped every coordinate into range, so a
   * zero here means the render target itself is not one this engine can write.
   */
@@ -608,13 +654,13 @@
 +    return 1;
 +}
 +
-+/* Assemble the ordinary affine list directly. Keep the CPU raster
++/* Assemble the ordinary list directly. Keep the CPU raster
 + * vertex path for mixed addressing, single draws and refused packets.
 + * The converters, wrap origin and 8-bit channel values are identical. */
 +static int v9x_d3d_soft_pack_list(WgpuTextureTriangleCommand *out,
 +                                  const WgpuTextureTriangleCommand *state,
 +                                  const V9X_R3D_VERTEX *vertices,
-+                                  DWORD count, int wrapping)
++                                  DWORD count, int wrapping, int perspective)
 +{
 +    DWORD n, i;
 +    const int textured = state->texture.pixel_bytes != 0ul;
@@ -643,6 +689,15 @@
 +            }
 +        }
 +        if (textured) {
++            V9X_D3D_RASTER_VERTEX weights[3];
++            int project = perspective && (vertices[0].rhw != vertices[1].rhw ||
++                                          vertices[0].rhw != vertices[2].rhw);
++            if (project) {
++                for (i = 0ul; i < 3ul; ++i)
++                    weights[i].q = V9X_D3D_RASTER_Q_ONE;
++                v9x_d3d_soft_perspective(vertices, weights);
++                project = weights[0].q != weights[1].q || weights[0].q != weights[2].q;
++            }
 +            if (wrapping) {
 +                v9x_d3d_soft_normalise_axis(&u[0], &u[1], &u[2]);
 +                v9x_d3d_soft_normalise_axis(&v[0], &v[1], &v[2]);
@@ -650,7 +705,8 @@
 +            for (i = 0ul; i < 3ul; ++i) {
 +                out->texture.vertices[i].u = u[i];
 +                out->texture.vertices[i].v = v[i];
-+                out->texture.vertices[i].q = 1ul;
++                out->texture.vertices[i].q = !project ? 1ul :
++                    weights[i].q >= 65536l ? 65535ul : (DWORD)weights[i].q;
 +            }
 +        }
 +    }
@@ -675,7 +731,7 @@
  static int v9x_d3d_soft_draw(const V9X_R3D_DRAW *draw,
                               const V9X_R3D_VERTEX *vertices,
                               DWORD triangle_count)
-@@ -1169,8 +1395,14 @@
+@@ -1169,8 +1403,15 @@
      V9X_D3D_RASTER_LEVEL mips1[V9X_D3D_RASTER_MIPS_MAX];
      int explicit_draw;
      int wrapping;
@@ -686,11 +742,12 @@
 +    WgpuTextureTriangleCommand pair[2], *batch = 0;
 +    HANDLE heap = 0;
 +    DWORD features, pending = 0ul, batch_limit;
++    int perspective;
 +    int portable_draw, batch_enabled, offscreen;
  
      if (draw == 0 || vertices == 0 || v9x_hal == 0) {
          return 0;
-@@ -1299,7 +1531,7 @@
+@@ -1299,7 +1540,7 @@
      } else if (draw->blend_enable != 0ul) {
          alpha.src = draw->src_blend;
          alpha.dst = draw->dst_blend;
@@ -699,7 +756,7 @@
              if (v9x_hal != 0) {
                  ++v9x_hal->d3d_diagnostics.blend_skipped;
                  v9x_hal->d3d_diagnostics.blend_last_pair =
-@@ -1317,11 +1549,13 @@
+@@ -1317,11 +1558,13 @@
       * clamping conversion, which is the cheaper one and samples nothing. */
      wrapping = texture_arg != 0 &&
                 texture.address == V9X_D3D_RASTER_ADDRESS_WRAP;
@@ -718,11 +775,12 @@
          alpha_test.compare = draw->alpha_func;
          alpha_test.reference = (v9x_s32)(draw->alpha_ref & 0xfful);
          alpha_test_arg = &alpha_test;
-@@ -1333,14 +1567,59 @@
+@@ -1333,14 +1576,60 @@
          fog_arg = &fog;
      }
  
 -    for (index = 0ul; index < triangle_count; ++index) {
++    perspective = texture_arg && !draw->texture_perspective_disabled && v9x_wgpu_portable_adapter();
 +    features = v9x_wgpu_portable_features();
 +    offscreen = (features & WGPU_FEATURE_RESIDENT_COLOR) && draw->target.object &&
 +        v9x_present_resident_allowed((const V9X_DD_SURFACE_LCL *)draw->target.object, draw->target.offset);
@@ -753,7 +811,7 @@
 +        while (index < triangle_count) {
 +            DWORD count = triangle_count - index;
 +            if (count > batch_limit) count = batch_limit;
-+            if (!v9x_d3d_soft_pack_list(batch, &portable, vertices + index * 3ul, count, wrapping) ||
++            if (!v9x_d3d_soft_pack_list(batch, &portable, vertices + index * 3ul, count, wrapping, perspective) ||
 +                !v9x_wgpu_portable_texture_batch(batch, count * sizeof(*batch), offscreen)) {
 +                /* The rejected list made no writes. Retry from its first
 +                 * vertex without replaying any earlier accepted list. */
@@ -780,7 +838,14 @@
              /* An explicit draw's fog factor is specular's alpha. */
              if (explicit_draw) {
                  triangle[corner].fog = (v9x_s32)(source->specular >> 24);
-@@ -1361,19 +1640,64 @@
+@@ -1355,25 +1644,70 @@
+                                                             wrapping1);
+             }
+         }
+-        if (explicit_draw && texture_arg != 0) {
++        if ((explicit_draw || perspective) && texture_arg != 0) {
+             v9x_d3d_soft_perspective(&vertices[index * 3ul], triangle);
+         }
          if (wrapping) {
              v9x_d3d_soft_normalise(triangle);
          }
@@ -852,7 +917,7 @@
  }
  
  /* Passive capability half of the software draw path. Descriptor validity is
-@@ -1402,7 +1726,7 @@
+@@ -1402,7 +1736,7 @@
          return 1;
      }
      if (draw->blend_enable != 0ul &&
@@ -861,7 +926,7 @@
          return 0;
      }
      /* D3D's execute-buffer front end may already have folded fog into the
-@@ -1411,8 +1735,9 @@
+@@ -1411,8 +1745,9 @@
      if (draw->fog_enable != 0ul) {
          return 0;
      }
@@ -873,7 +938,7 @@
          return 0;
      }
      if (draw->texture.object != 0) {
-@@ -1422,7 +1747,9 @@
+@@ -1422,7 +1757,9 @@
              return 0;
          }
          if (draw->texture.address != V9X_R3D_ADDRESS_WRAP &&
@@ -1909,6 +1974,14 @@
  
  /* How the texel combines with the fragment colour: D3DTBLEND_*'s numbers.
   * The split into a colour op and an alpha op that the plan describes comes
+@@ -256,6 +259,7 @@
+      * (V9X_R3D_ABI_WRITE_*).
+      */
+     v9x_u32 explicit_state;
++    v9x_u32 texture_perspective_disabled;
+     v9x_u32 scissor_left;
+     v9x_u32 scissor_top;
+     v9x_u32 scissor_right;
 --- a/src/display32/r3d/r3d_clip.c
 +++ b/src/display32/r3d/r3d_clip.c
 @@ -51,5 +51,6 @@

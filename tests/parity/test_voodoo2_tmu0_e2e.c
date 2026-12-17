@@ -290,6 +290,32 @@ int main(void)
         return 2;
     }
 
+    /* Same textured draw on both routes. Compare always, W-buffer on. */
+    {
+        const unsigned saved_calls = g_e2e_calls, saved_tex = g_e2e_tex_calls;
+        reg_w(v, 0x110u, (1u << 9) | (1u << 3) | (1u << 4) | (7u << 5));
+        reg_w(v, 0x03Cu, 1u << 29);
+        reg_w(v, 0x05Cu, 0);
+        reg_w(v, 0x07Cu, 0);
+        reg_w(v, 0x080u, 0);
+        if (g_e2e_calls != saved_calls + 1u) { fprintf(stderr, "constant W baseline failed\n"); return 101; }
+        voodoo2_set_textured_w_workaround(v, true);
+        voodoo2_write(v, BAR + 0x400000u + 4u * 2048u + 8u, 4u, 0);
+        reg_w(v, 0x080u, 0);
+        if (g_e2e_calls != saved_calls + 1u || lfb_r16(v, 4u, 4u) != px_tl) {
+            fprintf(stderr, "constant W fallback failed\n"); return 102;
+        }
+        reg_w(v, 0x05Cu, 1u << 18);
+        reg_w(v, 0x080u, 0);
+        if (g_e2e_calls != saved_calls + 2u) { fprintf(stderr, "varying W lost acceleration\n"); return 103; }
+        reg_w(v, 0x05Cu, 0);
+        reg_w(v, 0x03Cu, 0);
+        reg_w(v, 0x110u, 1u << 9);
+        voodoo2_set_textured_w_workaround(v, false);
+        g_e2e_calls = saved_calls;
+        g_e2e_tex_calls = saved_tex;
+    }
+
     /* TEST 2: Perspective-corrected (TEXTUREMODE_TPERSP_ST) + TEX_ARGB1555 (0x0B)
      * Upload ARGB1555: (0,0)=0xFC00 (A=1,R=31->0xF800), (1,0)=0x83E0 (A=1,G=31->0x07E0), (0,1)=0x801F (B=31->0x001F) */
     for (uint32_t ty = 0u; ty < 256u; ++ty) {

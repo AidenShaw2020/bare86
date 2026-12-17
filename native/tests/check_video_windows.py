@@ -32,6 +32,7 @@ typedef struct {
         uint8_t *aperture;
         bool private_ram;
         int submit, resident_begin;
+        bool isolated_commands;
     } be;
 } WgpuState;
 typedef struct {
@@ -88,7 +89,7 @@ void start(void)
         CHECK(!vmx_video_unchanged_io(q|1) && !vmx_video_unchanged_io(q|3|8));
         CHECK(!vmx_video_unchanged_io(q|16) && !vmx_video_unchanged_io(q|32|8));
     }
-    WgpuState w = {0xf7000000, 0xf8000000, {0, 0, 0x1000000, (uint8_t *)0x11000000, false, 0, 0}};
+    WgpuState w = {0xf7000000, 0xf8000000, {0, 0, 0x1000000, (uint8_t *)0x11000000, false, 0, 0, false}};
     CHECK(!wgpu_register_dword(NULL,w.bar0));
     CHECK(wgpu_register_dword(&w,w.bar0) && wgpu_register_dword(&w,w.bar0+4092));
     CHECK(!wgpu_register_dword(&w,w.bar0+1) && !wgpu_register_dword(&w,w.bar0-4));
@@ -105,7 +106,25 @@ void start(void)
     CHECK(ptes[4096] == 0x10000033 && ptes[6143] == 0x107ff033 && !ptes[6144] && !ptes[4095]);
     m.exit_gpa = w.bar2;
     CHECK(map_video_fault(&m, &p) == 0 && !m.video[1].size);
+    w.be.resident_begin = 1;
+    w.be.isolated_commands = true;
+    CHECK(!guest_video_range(&m,&p,true,&probe));
     w.be.private_ram = true;
+    w.be.isolated_commands = false;
+    CHECK(!guest_video_range(&m,&p,true,&probe));
+    w.be.isolated_commands = true;
+    CHECK(guest_video_range(&m,&p,true,&probe));
+    w.be.map_aperture = 1;
+    CHECK(!guest_video_range(&m,&p,true,&probe));
+    w.be.map_aperture = 0;
+    w.be.submit = 1;
+    CHECK(!guest_video_range(&m,&p,true,&probe));
+    w.be.submit = 0;
+    ++w.be.aperture;
+    CHECK(!guest_video_range(&m,&p,true,&probe));
+    --w.be.aperture;
+    w.be.resident_begin = 0;
+    w.be.isolated_commands = false;
     CHECK(map_video_fault(&m, &p) == 1 && m.video[1].size == w.be.aperture_size && flushes == 2);
     CHECK(ptes[0] == 0x11000073 && ptes[4095] == 0x11fff073);
     w.bar0 = 0xf9001000;

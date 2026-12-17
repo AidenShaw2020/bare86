@@ -19,7 +19,7 @@ typedef struct {
     uint32_t argb;   /* 0xAARRGGBB */
     uint32_t u;      /* 16.16 fixed-point texture U */
     uint32_t v;      /* 16.16 fixed-point texture V */
-    uint32_t q;      /* perspective reciprocal W [1..65535] */
+    uint32_t q;      /* low 16 bits reciprocal W, Gen9 fog visibility in bits 16..23 */
 } BareGpuVertex3D;
 
 typedef struct {
@@ -59,6 +59,7 @@ size_t bare_gpu_encode_triangle(const BareGpuProfile *prof, const BareGpuTriOp *
 /* The 4 KiB state page holds one list of up to 29 triangles, each with three 40-byte vertices
  * starting at byte 512. The first triangle is supplied by op. */
 #define BARE_GEN9_TRI_LIMIT 29u
+#define BARE_GEN9_FOG_LIMIT 27u
 size_t bare_gpu_encode_gen9_list(const BareGpuProfile *prof, const BareGpuTriOp *op,
                                  const BareGpuVertex3D *more, unsigned count,
                                  uint32_t *out, size_t max_dwords);

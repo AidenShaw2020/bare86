@@ -125,7 +125,7 @@ def check_voodoo_scanout(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fixture",
-                        choices=("acpi", "acpi_events", "acpi_s5", "acpi_timer", "rtc", "fpu_rounding", "fpu_i64", "nt5_cpu", "ata_dma", "chs255", "optical", "speaker", "sb16", "ethernet", "storage", "overlay_capacity", "vbe", "edid",
+                        choices=("acpi", "acpi_events", "acpi_s5", "apm_off", "legacy_off", "acpi_timer", "rtc", "fpu_rounding", "fpu_i64", "nt5_cpu", "ata_dma", "chs255", "optical", "speaker", "sb16", "ethernet", "storage", "overlay_capacity", "vbe", "edid",
                                  "usb_keyboard", "usb_mouse", "ps2_wheel", "usb_hotplug", "voodoo2", "render_rect", "x86_translate", "x86_byte", "x86_ram_mov", "x86_ram_rmw", "x86_strings", "x86_native", "x86_segments"))
     parser.add_argument("firmware", choices=("bios", "uefi"))
     parser.add_argument("arch", choices=("ia32", "x64"))
@@ -318,6 +318,10 @@ def main():
         extra = ["--wait-for", "guest PM timer wake OK", "--expect", "guest PM timer wake OK"]
     elif args.fixture == "acpi_s5":
         extra = ["--guest-s5-test", "--expect", "Fenix86: guest S5 requested host shutdown"]
+    elif args.fixture == "apm_off":
+        extra = ["--guest-s5-test", "--expect", "Fenix86: guest APM requested host shutdown"]
+    elif args.fixture == "legacy_off":
+        extra = ["--legacy-off-test", "--expect", "Fenix86: host power cancelled"]
     elif args.fixture == "acpi_events":
         extra = ["--acpi-button-test", "--expect", "Fenix86: ACPI SCI events armed",
                  "--expect", "guest host SCI delivery OK"]
