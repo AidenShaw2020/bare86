@@ -14,15 +14,21 @@ SYMBOL(bare_ap_begin):
 .code16
     cli
     cld
+    /* S3 firmware may use a nonzero IP for the same physical entry.
+     * Establish the page-relative CS before accessing any embedded data.
+     * Use CS overrides until the protected-mode data descriptors are live. */
+    .byte 0xea
+    .word .LapCanonical - SYMBOL(bare_ap_begin)
+.LapSegment: .word 0
+.LapCanonical:
     movw %cs, %ax
-    movw %ax, %ds
     movzwl %ax, %ebx
     shll $4, %ebx
-    lgdt (.LapGdtr - SYMBOL(bare_ap_begin))
+    lgdtl %cs:(.LapGdtr - SYMBOL(bare_ap_begin))
     movl %cr0, %eax
     orl $1, %eax
     movl %eax, %cr0
-    ljmpl *(.LapFar32 - SYMBOL(bare_ap_begin))
+    ljmpl *%cs:(.LapFar32 - SYMBOL(bare_ap_begin))
 
 .code32
 .Lap32:
@@ -111,3 +117,4 @@ SYMBOL(bare_ap_offsets):
     .long .LapStack - SYMBOL(bare_ap_begin)
     .long .LapEntry - SYMBOL(bare_ap_begin)
     .long .LapSlot - SYMBOL(bare_ap_begin)
+    .long .LapSegment - SYMBOL(bare_ap_begin)

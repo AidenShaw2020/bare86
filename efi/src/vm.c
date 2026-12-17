@@ -640,6 +640,19 @@ static bool vmx_vga_window(vm_t *vm, VGAState *v)
     return ept_flush();
 }
 
+bool bare_vmx_rebind_host(vm_t *vm)
+{
+    if (!vm || vm != native_guest || !native_host_ready || vm->blocked ||
+        vm->launched || vmwrite_errors || !ept_flush())
+        return false;
+    /* LTR requires an available TSS. Reuse the original descriptor slot,
+     * including on rollback when the firmware never entered S3. */
+    host_gdt[host_tr_sel >> 3] &= ~(UINT64_C(2) << 40);
+    host_gdt_load();
+    vmcs_host_state();
+    return !vmwrite_errors;
+}
+
 bool bare_vmx_reset_guest(vm_t *vm)
 {
     if (vm != native_guest || !native_host_ready)

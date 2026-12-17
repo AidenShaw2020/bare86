@@ -22,17 +22,18 @@ bool bare_laptop_start(const BareBoot *boot, const BareFramebuffer *framebuffer)
 {
     if (!bare_laptop_acpi_load(boot))
         return false;
+    bare_events_prepare_ec();
     bare_laptop_acpi_register_ec(boot);
     if (uacpi_namespace_initialize() != UACPI_STATUS_OK)
-        return false;
+        goto failed;
 
     if (!bare_events_discover())
-        return false;
+        goto failed;
     power.lid = bare_laptop_lid_read();
     guest_snapshot = bare_guest_power_sample(&power, EVENT_POWER);
     const bool has_bays = bare_event_node(EVENT_BATTERY, 0) != NULL;
     if (!has_bays && power.ac == BARE_AC_UNKNOWN && power.lid == BARE_LID_UNKNOWN)
-        return false;
+        goto failed;
     if (boot->display_kind == BARE_DISPLAY_I945 && boot->display_mmio) {
         lid_backlight = (BareI945LidBacklight){.registers = boot->display_mmio,
             .firmware_framebuffer = boot->framebuffer, .active_framebuffer = *framebuffer,
@@ -41,6 +42,9 @@ bool bare_laptop_start(const BareBoot *boot, const BareFramebuffer *framebuffer)
     laptop_present = true;
     bare_serial("Fenix86: laptop power available\n");
     return true;
+failed:
+    bare_events_cancel_ec();
+    return false;
 }
 
 BareLid bare_laptop_event(PC *pc, bool before_guest_start, unsigned events)

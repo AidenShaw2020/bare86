@@ -26,6 +26,11 @@ enum {
 
 static uintptr_t audio_regs;
 static bool shared_active;
+static unsigned shared_port;
+static unsigned shared_ddi(void)
+{
+    return 0x82030006u | (shared_port << 28);
+}
 static BareFramebuffer audio_framebuffer;
 static unsigned audio_fb_offset;
 static bool audio_link_seen;
@@ -302,7 +307,7 @@ static BareDisplayAudioRoute read_route_pipe(bool require_ready, unsigned *pipe_
         const unsigned pipe = input ? input - 4 : 0;
         const unsigned regs = pipe * PIPE_STEP;
         if (pipe == selected_pipe ||
-            (!(shared_active && pipe == 0 && selected_pipe == 1 && selected == 0x92030006) &&
+            (!(shared_active && pipe == 0 && selected_pipe == 1 && selected == shared_ddi()) &&
              (read32(PLANE_CTL + regs) & ENABLE) &&
              (read32(PLANE_LIVE + regs) & SURFACE_MASK) == audio_fb_offset))
             return (BareDisplayAudioRoute){0};
@@ -502,6 +507,7 @@ static const unsigned stream_registers[] = {
 
 static struct {
     DdiRecovery route;
+    uint8_t dp_receiver[6];
     uint32_t clock_mux, stream[sizeof(stream_registers) / sizeof(*stream_registers)];
     uint32_t translation[2 * DDI_HDMI_LEVELS], hdmi_dividers[2], hdmi_pll_control;
     uint32_t hdmi_boost, hdmi_plane_stride, hdmi_plane_size, hdmi_trans_clock;
@@ -838,8 +844,8 @@ static bool scanout_suspend(DdiRecovery *state)
     } else if (state->reconnect) {
         /* Only the external pipe owned by the shared eDP/DP backend.
          * Do not depend on the audio monitor having observed the unplug. */
-        if (!shared_active || state->port != 1 || state->pipe != 1 ||
-            state->ddi != 0x92030006 || !pair_panel_active())
+        if (!shared_active || state->port != shared_port || state->pipe != 1 ||
+            state->ddi != shared_ddi() || !pair_panel_active())
             return false;
     } else {
         const BareDisplayAudioRoute route = read_route_pipe(false, &pipe);
@@ -1131,6 +1137,31 @@ static DpLanes ddi_s3_lanes(const DdiRecovery *route)
     return dp_check_lanes(route->channel, route->lanes, route->rate, lanes);
 }
 
+/* A dock can advertise downstream ports while forwarding a single
+ * firmware-trained stream. Never retrain a branch as a direct sink. */
+static bool s3_dp_receiver(DdiRecovery *route, bool capture)
+{
+    uint8_t caps[6];
+    if (!recovery_read(route, 0, caps, sizeof(caps)))
+        return false;
+    if (caps[5] & 1) {
+#if !FENIX86_EXPERIMENTAL_S3
+        return false;
+#else
+        uint8_t mst;
+        if (caps[0] != 0x12 || caps[1] < route->rate ||
+            (caps[2] & 31) < route->lanes ||
+            !recovery_read(route, 0x111, &mst, 1) || (mst & 1))
+            return false;
+#endif
+    } else if (capture && !recovery_sink_supported(route)) {
+        return false;
+    }
+    if (capture)
+        memcpy(saved_ddi.dp_receiver, caps, sizeof(caps));
+    return !memcmp(saved_ddi.dp_receiver, caps, sizeof(caps));
+}
+
 bool bare_display_ddi_s3_capture(const BareBoot *boot, const BareFramebuffer *framebuffer)
 {
     if (saved_ddi.hdmi_pending)
@@ -1190,7 +1221,7 @@ bool bare_display_ddi_s3_capture(const BareBoot *boot, const BareFramebuffer *fr
             return false;
     }
     if (!ddi_s3_matches(&route, DDI_S3_ACTIVE) ||
-        (!hdmi && (!recovery_sink_supported(&route) || ddi_s3_lanes(&route) != DP_LANES_READY)) ||
+        (!hdmi && (!s3_dp_receiver(&route, true) || ddi_s3_lanes(&route) != DP_LANES_READY)) ||
         !scanout_latched(offsets, read32(PIPE_FRAME + offsets)) || !ddi_s3_matches(&route, DDI_S3_ACTIVE) ||
         !bare_display_ddi_ggtt_retained(boot))
         return false;
@@ -1579,11 +1610,15 @@ bool bare_display_ddi_s3_resume(const BareBoot *boot)
                    "Fenix86: S3 Skylake HDMI scanout retained, monitor unverified\n");
         return true;
     }
+    DdiRecovery receiver = *route;
+    if (!s3_dp_receiver(&receiver, false))
+        return false;
     const DpLanes lanes = ddi_s3_lanes(route);
     if (lanes == DP_LANES_UNKNOWN)
         return false;
     if (lanes == DP_LANES_FAULT &&
-        recovery_run(route->port, route->pipe, true, boot) != BARE_DP_RETRAIN_COMPLETE) {
+        ((saved_ddi.dp_receiver[5] & 1) ||
+         recovery_run(route->port, route->pipe, true, boot) != BARE_DP_RETRAIN_COMPLETE)) {
         bare_serial("Fenix86: S3 Skylake DisplayPort retraining unverified\n");
         return false;
     }

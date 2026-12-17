@@ -16,27 +16,40 @@ static uint32_t pair_reg(uintptr_t base, unsigned offset)
 
 bool bare_pair_candidate(uintptr_t base, bool external)
 {
-    if (!(pair_reg(base, 0xc4000) & (1u << 21)) || pair_reg(base, 0x7027c) != 0x1bd0000 ||
+    const unsigned pins = pair_reg(base, 0xc4000);
+    if (pins == UINT32_MAX || !(pins & (3u << 21)) || pair_reg(base, 0x7027c) != 0x1bd0000 ||
         pair_reg(base, 0x7127c) != 0x37b01be || pair_reg(base, PLANE_CTL) != 0x84000000 ||
         pair_reg(base, PLANE_SURF) || pair_reg(base, PLANE_STRIDE) != 120 ||
         pair_reg(base, PLANE_SIZE) != 0x437077f || pair_reg(base, PLANE_CTL + PIPE_STEP) ||
         pair_reg(base, 0x46144) || (pair_reg(base, TRANS_CONF + PIPE_STEP) & (ACTIVE | ENABLE)))
         return false;
-    return external ? pair_reg(base, TRANS_DDI) == 0x92030006 : pair_reg(base, TRANS_DDI_EDP) == 0x82210002;
+    if (!external)
+        return pair_reg(base, TRANS_DDI_EDP) == 0x82210002;
+    const unsigned ddi = pair_reg(base, TRANS_DDI);
+    return (ddi == 0x92030006 && (pins & (1u << 21))) ||
+           (ddi == 0xa2030006 && (pins & (1u << 22)));
 }
 
-/* Firmware may leave DDI C clock gated or ungated after a warm
- * restart. Only change the DDI B gate and preserve the other ports. */
 enum { PAIR_B_GATE = 1u << 16, PAIR_C_GATE = 1u << 17 };
 
 bool bare_pair_capture(uintptr_t base)
 {
-    if (!bare_pair_candidate(base, true) || pair_reg(base, 0x64100) != 0x80000006 ||
-        pair_reg(base, 0x64140) != 0x80040300 || pair_reg(base, DPLL_CTRL1) != 0x443 ||
-        (pair_reg(base, DPLL_CTRL2) & ~PAIR_C_GATE) != 0xa08019 || pair_reg(base, 0x46140) != 0x40000000 ||
+    panel_ready = false;
+    trained_base = 0;
+    if (!bare_pair_candidate(base, true)) return false;
+    const unsigned port = (pair_reg(base, TRANS_DDI) >> 28) & 7;
+    const unsigned buf = 0x64000 + port * 0x100;
+    const unsigned clocks = pair_reg(base, DPLL_CTRL2);
+    /* Accept only firmware-trained four-lane SST with known clock routing. */
+    if (pair_reg(base, buf) != 0x80000006 || pair_reg(base, buf + 0x40) != 0x80040300 ||
+        (port == 2 ? (pair_reg(base, DPLL_CTRL1) & ~0x1000u) != 0x45u
+                   : pair_reg(base, DPLL_CTRL1) != 0x443u) ||
+        (port == 2 ? clocks != 0xa080c3 : (clocks & ~PAIR_C_GATE) != 0xa08019) ||
+        pair_reg(base, 0x46140) != ((port + 1) << 29) ||
         pair_reg(base, 0x60410) != 0x21 || pair_reg(base, 0x6001c) != 0x77f0437 ||
         pair_reg(base, 0x60000) != 0x897077f || pair_reg(base, 0x6000c) != 0x4640437)
         return false;
+    shared_port = port;
     for (unsigned i = 0; i < 6; i++)
         trained_timing[i] = pair_reg(base, 0x60000 + i * 4);
     for (unsigned i = 0; i < 2; i++) {
@@ -49,23 +62,38 @@ bool bare_pair_capture(uintptr_t base)
 }
 void bare_pair_panel_ready(uintptr_t base)
 {
-    panel_ready = base == trained_base && bare_pair_candidate(base, false);
+    panel_ready = base && base == trained_base && bare_pair_candidate(base, false) &&
+                  (pair_reg(base, 0xc4000) & (1u << (20 + shared_port)));
 }
 static bool pair_begin(void *p) { return recovery_route_free(p); }
 static bool pair_finish(void *p, bool ok) { return ok || recovery_disable(p); }
 static unsigned pair_start(void)
 {
+    const bool port_c = shared_port == 2;
+    const uint32_t buf = DDI_BUF + shared_port * PORT_STEP;
     const uint32_t clocks = read32(DPLL_CTRL2);
+    const uint32_t pll = port_c ? 0x46040 : 0x46014;
+    const uint32_t saved = read32(pll);
+    const uint32_t lock = port_c ? (1u << 16) : (1u << 8);
+    const uint32_t power_bits = port_c ? 0xc0 : 0x30;
+    const uint32_t ctrl = read32(DPLL_CTRL1);
+    if (port_c) {
+        /* Warm reset may retain the rate selection while disabling DPLL2.
+         * Never retune a live PLL or disturb the panel on DPLL1. */
+        if (clocks != 0xa200c3 || read32(0x46014) != ENABLE || (read32(0x62400) & ENABLE) ||
+            (ctrl & ~0x1000u) != 0x4c5 || saved != 0x202418 || (read32(DPLL_STATUS) & lock))
+            return 1;
+    } else if (read32(DPLL_CTRL1) != 0x443 || (clocks & ~PAIR_C_GATE) != 0xa10019 || saved)
+        return 1;
     if (read32(0x6f400) != 0x82210002 || read32(0x60400) != 0x02030006 || read32(0x61400) != 0x30000 ||
-        read32(0x64100) != 0x86 || read32(0x64140) != 0x40300 || read32(0x6c058) != 0x443 ||
-        (clocks & ~PAIR_C_GATE) != 0xa10019 || read32(0x46014) || read32(0x7127c) != 0x37b01be ||
+        read32(buf) != 0x86 || read32(buf + 0x40) != 0x40300 || read32(0x7127c) != 0x37b01be ||
         read32(0x7027c) != 0x1bd0000 || read32(0x70180) != 0x84000000 || read32(0x7019c) || read32(0x71180) ||
-        read32(0x6001c) != 0x77f0437 || read32(0x60000) != 0x897077f || !(read32(0xc4000) & (1u << 21)) ||
+        read32(0x6001c) != 0x77f0437 || read32(0x60000) != 0x897077f || !(read32(0xc4000) & (1u << (20 + shared_port))) ||
         !scanout_simple(0x1000))
         return 1;
-    DdiRecovery st = {.port = 1,
+    DdiRecovery st = {.port = shared_port,
                       .pipe = 1,
-                      .channel = 1,
+                      .channel = shared_port,
                       .rate = 0x14,
                       .lanes = 4,
                       .buffer = 0x80000006,
@@ -76,18 +104,23 @@ static unsigned pair_start(void)
     unsigned power = read32(0x45404), rc = 2;
     if (power != 0x50000005 || !recovery_route_free(&st))
         return 2;
-    /* Request DDI B power, then LCPLL2. Keep the panel clock untouched. */
-    write32(0x45404, power | 32);
-    if (!recovery_wait(0x45404, 0x30, 0x30))
+    if (port_c && !recovery_level(&st, 0)) return 2;
+    write32(0x45404, power | (power_bits & 0xa0));
+    if (!recovery_wait(0x45404, power_bits, power_bits))
         goto end;
     rc = 3;
-    write32(0x46014, ENABLE);
-    if (!recovery_wait(0x6c060, 256, 256))
+    if (port_c && ctrl == 0x4c5) {
+        write32(DPLL_CTRL1, 0x14c5);
+        if (read32(DPLL_CTRL1) != 0x14c5) goto end;
+    }
+    write32(pll, saved | ENABLE);
+    if (!recovery_wait(DPLL_STATUS, lock, lock))
         goto end;
-    write32(DPLL_CTRL2, clocks & ~PAIR_B_GATE);
+    write32(DPLL_CTRL2, port_c ? (clocks & ~(PAIR_C_GATE | (3u << 7))) | (2u << 7)
+                              : clocks & ~PAIR_B_GATE);
     recovery_delay(NULL, 100);
     rc = 4;
-    if (dp_source_rate(1) != st.rate)
+    if (dp_source_rate(shared_port) != st.rate)
         goto end;
     uint8_t on = 1, info[6];
     rc = 5;
@@ -106,7 +139,7 @@ static unsigned pair_start(void)
         goto end;
     memcpy(pair_receiver, info, sizeof(info));
     /* Same surface, separate clock, link and timings. */
-    write32(0x46144, 0x40000000);
+    write32(0x46144, (shared_port + 1) << 29);
     for (unsigned i = 0; i < 6; i++)
         write32(0x61000 + i * 4, trained_timing[i]);
     for (unsigned i = 0; i < 2; i++) {
@@ -118,7 +151,7 @@ static unsigned pair_start(void)
         write32(0x71240 + i * 4, read32(0x70240 + i * 4));
     write32(0x71268, read32(0x70268));
     write32(0x61410, trained_msa);
-    write32(0x61400, 0x92030006);
+    write32(0x61400, shared_ddi());
     write32(0x71008, ENABLE);
     if (!pipe_wait(0x1000, true)) {
         write32(0x71008, 0);
@@ -138,10 +171,12 @@ static unsigned pair_start(void)
     recovery_delay(NULL, 55000);
     return 0;
 end:
-    if (read32(0x64100) & ENABLE)
+    if (read32(DDI_BUF + shared_port * PORT_STEP) & ENABLE)
         recovery_disable(&st);
     write32(DPLL_CTRL2, clocks);
-    write32(0x46014, 0);
+    write32(pll, saved);
+    if (port_c && recovery_wait(DPLL_STATUS, lock, 0))
+        write32(DPLL_CTRL1, ctrl);
     write32(0x45404, power);
     return rc;
 }
@@ -151,17 +186,17 @@ end:
 static bool pair_reconnect(void)
 {
     if (!pair_panel_active() || !pipe_uses_framebuffer(1) ||
-        !scanout_simple(PIPE_STEP) || dp_source_rate(1) != 0x14 || audio_aux[0] != 1)
+        !scanout_simple(PIPE_STEP) || dp_source_rate(shared_port) != 0x14 || audio_aux[shared_port - 1] != shared_port)
         return false;
     DdiRecovery st = {
-        .port = 1, .pipe = 1, .channel = 1, .rate = 0x14, .lanes = 4,
-        .buffer = read32(0x64100), .transport = read32(0x64140),
+        .port = shared_port, .pipe = 1, .channel = shared_port, .rate = 0x14, .lanes = 4,
+        .buffer = read32(DDI_BUF + shared_port * PORT_STEP), .transport = read32(DP_TP_CTL + shared_port * PORT_STEP),
         .pipe_conf = read32(TRANS_CONF + PIPE_STEP), .ddi = read32(TRANS_DDI + PIPE_STEP),
         .plane = read32(PLANE_CTL + PIPE_STEP), .surface = read32(PLANE_SURF + PIPE_STEP),
         .suspend_scanout = true, .reconnect = true,
     };
     if ((st.buffer & ~DDI_LEVEL_MASK) != 0x80000006 || st.transport != 0x80040300 ||
-        st.ddi != 0x92030006 || !recovery_level(&st, 0))
+        st.ddi != shared_ddi() || !recovery_level(&st, 0))
         return false;
     uint8_t on = 1, caps[6], params[] = {0x14, 0x84};
     if (!recovery_write(&st, 0x600, &on, 1)) return false;
@@ -183,7 +218,7 @@ static bool pair_reconnect(void)
     if (!st.scanout_touched || !scanout_resume(&st) || result != BARE_DP_RETRAIN_COMPLETE)
         return false;
     recovery_delay(NULL, 55000);
-    return dp_check_lanes(1, 4, 0x14, 4) == DP_LANES_READY;
+    return dp_check_lanes(shared_port, 4, 0x14, 4) == DP_LANES_READY;
 }
 
 static bool pair_present(void)
@@ -191,11 +226,11 @@ static bool pair_present(void)
     if (!audio_regs)
         return false;
     const unsigned pins = read32(0xc4000);
-    if (pins == UINT32_MAX || !(pins & (1u << 21))) return false;
+    if (pins == UINT32_MAX || !(pins & (1u << (20 + shared_port)))) return false;
     /* Use the existing link monitor while DP is scanning out. A dock can
      * retain HPD while its downstream sink disappears. */
     if (read32(PLANE_CTL + PIPE_STEP) & ENABLE) {
-        const AuxLink *link = &aux_links[0];
+        const AuxLink *link = &aux_links[shared_port - 1];
         if (link->answered && (link->misses >= 2 || link->lane_faults >= 2)) return false;
     }
     return true;
@@ -235,13 +270,13 @@ static bool pair_route(int mode)
     if (mode != OUTPUT_SECONDARY) pair_backlight(true);
     if (mode == OUTPUT_PRIMARY)
         return plane_on(PIPE_STEP, false);
-    if (!pair_present() || read32(0x61400) != 0x92030006 || !plane_on(PIPE_STEP, true))
+    if (!pair_present() || read32(0x61400) != shared_ddi() || !plane_on(PIPE_STEP, true))
         return false;
     const unsigned frame = read32(PIPE_FRAME + PIPE_STEP);
     if (!scanout_latched(PIPE_STEP, frame)) return false;
-    if (dp_check_lanes(1, 4, 0x14, 4) != DP_LANES_READY && !pair_reconnect())
+    if (dp_check_lanes(shared_port, 4, 0x14, 4) != DP_LANES_READY && !pair_reconnect())
         return false;
-    aux_links[0] = (AuxLink){0};
+    aux_links[shared_port - 1] = (AuxLink){0};
     if (!pair_present()) return false;
     if (mode == OUTPUT_SECONDARY) {
         if (!plane_on(0, false)) return false;
@@ -252,7 +287,7 @@ static bool pair_route(int mode)
 
 void bare_pair_bind(const BareFramebuffer *fb)
 {
-    if (!panel_ready || !trained_base || trained_base != audio_regs || audio_aux[0] != 1 || audio_fb_offset ||
+    if (!panel_ready || !trained_base || trained_base != audio_regs || audio_aux[shared_port - 1] != shared_port || audio_fb_offset ||
         fb->width != 1920 || fb->height != 1080 || fb->stride_bytes != 7680 ||
         fb->format != BARE_PIXELS_BGRX || !bare_pair_candidate(audio_regs, false))
         return;

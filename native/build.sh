@@ -8,6 +8,9 @@ if [ "${1:-x64}" = all ]; then
     exec sh native/build.sh x64
 fi
 out=efi/build/native-laptop
+if [ "${FENIX86_EXPERIMENTAL_S3:-0}" = 1 ]; then
+    out=efi/build/native-laptop-s3
+fi
 uacpi_dir=${FENIX86_UACPI_DIR:-work/uacpi-7.0.0}
 if [ "$(git -C "$uacpi_dir" rev-parse HEAD 2>/dev/null)" != 686a9a52d9ad72690406d7cada82801377d5e2fa ] ||
     [ -n "$(git -C "$uacpi_dir" status --porcelain -- include source)" ]; then
@@ -54,6 +57,9 @@ flags="$arch_flags -std=gnu11 -O2 -ffreestanding -nostdlibinc
        -DSOUND_FREQUENCY=48000 -DCIRCLE_PC_NO_UART=1 -DVOODOO_PORT_NO_JIT=1"
 
 flags="$flags -DFENIX86_LAPTOP_ACPI=1 -DFF_MAX_SS=4096"
+if [ "${FENIX86_EXPERIMENTAL_S3:-0}" = 1 ]; then
+    flags="$flags -DFENIX86_EXPERIMENTAL_S3=1"
+fi
 
 stamp="$objdir/headers"
 if [ ! -f "$stamp" ] || [ -n "$(find native pc efi/src efi/include efi/libc efi/platform efi/fatfs \

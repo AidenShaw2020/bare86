@@ -117,6 +117,7 @@ int main(void){
     memcpy(dsdt.body+sizeof hp,pdw,sizeof pdw);
     dsdt.h.length+=sizeof pdw;
     assert(pcr_layout(&boot) && hp_power_layout);
+    assert(bare_laptop_s3_blocked());
     assert(!uacpi_kernel_map(0xfdae0508,4));
     power_reg=0x1234; bare_laptop_power_sample(true);
     uint32_t *snapshot=uacpi_kernel_map(0xfdae0508,4);
@@ -132,9 +133,44 @@ int main(void){
     bare_laptop_power_sample(false);
     for(unsigned i=0;i<sizeof pdw;i++){
         dsdt.body[sizeof hp+i]^=1; assert(pcr_layout(&boot) && !hp_power_layout);
+        assert(!bare_laptop_s3_blocked());
         dsdt.body[sizeof hp+i]^=1;
     }
+    assert(pcr_layout(&boot) && hp_power_layout);
+    memcpy((uint8_t*)&dsdt.h+10,"DELL  CBX3   ",14);
+    loading_pcr=pcr_layout(&boot);
+    assert(loading_pcr && !hp_power_layout && !hp_lid_layout);
+    assert(!uacpi_kernel_map(0xfdae05b8,4));
+    const unsigned char lid_output[]={
+        0x5b,0x80,'P','D','W','0',0,0x0c,0xb8,5,0xae,0xfd,0x0a,4,
+        0x5b,0x81,0x0d,'P','D','W','0',0,'T','E','M','P',1,0,0x1f
+    };
+    memcpy(dsdt.body+48,lid_output,sizeof lid_output);
+    dsdt.h.length=sizeof(Header)+48+sizeof lid_output;
+    assert(pcr_layout(&boot));
+    uint32_t *shadow=uacpi_kernel_map(0xfdae05b8,4);
+    assert(shadow==&dell_lid_shadow && !*shadow);
+    *shadow=1;
+    assert(!uacpi_kernel_map(0xfdae05b8,8) && !uacpi_kernel_map(0xfdae05b9,4));
+    for(unsigned i=0;i<sizeof lid_output;i++){
+        dsdt.body[48+i]^=1;
+        assert(pcr_layout(&boot) && !uacpi_kernel_map(0xfdae05b8,4));
+        dsdt.body[48+i]^=1;
+    }
+    bare_laptop_power_sample(true);
+    bare_laptop_lid_sample(true);
+    assert(!uacpi_kernel_map(0xfedf1000,255) && !uacpi_kernel_map(0xfdae0508,4));
+    assert(!uacpi_kernel_map(0xfdaf04e0,4) && !uacpi_kernel_map(0xfdef2778,8));
+    pcr_reg=456; r=uacpi_kernel_map(0xfdef2778,4);
+    assert(r && *r==456 && r!=&pcr_reg);
+    *r=0; assert(pcr_reg==456);
+    loading_pcr=false; assert(!uacpi_kernel_map(0xfdef2778,4));
+    for(unsigned i=0;i<48;i++){
+        dsdt.body[i]^=1; assert(!pcr_layout(&boot)); dsdt.body[i]^=1;
+    }
+    ((uint8_t*)&dsdt.h)[19]^=1; assert(!pcr_layout(&boot));
     assert(!refs);
+    puts("CBX3 PCR snapshot and isolation PASS");
     puts("Power snapshot scope, retry and isolation PASS");
     puts("PCR and event-driven lid snapshots PASS");
     puts("LPSS layout, board, bounds, snapshot isolation PASS");

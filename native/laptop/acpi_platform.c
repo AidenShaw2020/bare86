@@ -23,6 +23,13 @@ static const BareBoot *platform_boot;
  * load time. Reject unknown layouts. Never hand AML a pointer into this
  * PCI configuration page: it only needs the two declared DWORDs. */
 static bool loading_lps2;
+static bool dell_lid_layout;
+static uint32_t dell_lid_shadow;
+
+bool bare_laptop_early_ec_mode(void)
+{
+    return dell_lid_layout;
+}
 static bool loading_pcr, hp_lid_layout, sampling_lid, lid_mapped;
 static uint8_t lid_snapshot[255];
 
@@ -45,7 +52,14 @@ static uint32_t pcr_snapshot;
 static bool hp_power_layout, sampling_power;
 static uint32_t power_snapshot[2];
 
-/* Only _PTS(5) on the identified HP firmware needs these GPIO samples.
+/* The identified firmware can enter S3 but has no verified wake path.
+ * Keep S5 and lid notifications independent of host suspend eligibility. */
+bool bare_laptop_s3_blocked(void)
+{
+    return hp_power_layout;
+}
+
+/* Only _PTS on the identified HP firmware needs these GPIO samples.
  * Never pass a chipset mapping to AML. Refresh on retries, not on a timer. */
 void bare_laptop_power_sample(bool start)
 {
@@ -58,7 +72,8 @@ void bare_laptop_power_sample(bool start)
 
 static bool pcr_layout(const BareBoot *boot)
 {
-    hp_power_layout = false;
+    dell_lid_layout = hp_lid_layout = hp_power_layout = false;
+    dell_lid_shadow = 0;
     if (boot->firmware != BARE_UEFI || bare_pci_read((BarePci){0x80001000u}, 0) != 0x19168086u)
         return false;
     uacpi_table table;
@@ -76,8 +91,11 @@ static bool pcr_layout(const BareBoot *boot)
     const uint8_t *p = table.ptr;
     size_t size = table.hdr->length;
     bool found = false;
-    if (size >= sizeof(*table.hdr) + sizeof(layout) && !memcmp(p + 10,"HPQOEM",6) &&
-        !memcmp(p + 16,"8079",4))
+    /* Both Skylake layouts use the same PCRR read while resolving TCBS.
+     * The MAIO lid and power GPIO snapshots belong only to the HP layout. */
+    const bool hp = size >= sizeof(*table.hdr) && !memcmp(p + 10, "HPQOEM8079", 10);
+    const bool dell = size >= sizeof(*table.hdr) && !memcmp(p + 10, "DELL  CBX3   ", 14);
+    if ((hp || dell) && size >= sizeof(*table.hdr) + sizeof(layout))
         for (size_t i = sizeof(*table.hdr); i <= size - sizeof(layout); ++i)
             if (p[i] == 'P' && !memcmp(p + i, layout, sizeof(layout))) {
                 found = true;
@@ -87,8 +105,19 @@ static bool pcr_layout(const BareBoot *boot)
         0x5b,0x80,'P','D','W','0',0,0x62,0x0a,4,
         0x5b,0x81,0x0b,'P','D','W','0',0,'T','E','M','P',0x20
     };
-    hp_lid_layout = false;
-    if (found)
+    /* CBX3 NEVT sets a single output bit before EV6 sends Notify(LID0).
+     * Keep AML's field in RAM. The display driver owns the actual panel. */
+    static const unsigned char lid_output[] = {
+        0x5b,0x80,'P','D','W','0',0,0x0c,0xb8,5,0xae,0xfd,0x0a,4,
+        0x5b,0x81,0x0d,'P','D','W','0',0,'T','E','M','P',1,0,0x1f
+    };
+    if (found && dell)
+        for (size_t i = sizeof(*table.hdr); i <= size - sizeof(lid_output); ++i)
+            if (p[i] == 0x5b && !memcmp(p + i, lid_output, sizeof(lid_output))) {
+                dell_lid_layout = true;
+                break;
+            }
+    if (found && hp)
         for (size_t i = sizeof(*table.hdr); i <= size - sizeof(lid_field); ++i)
             if (p[i] == 0x5b && !memcmp(p + i, lid_field, sizeof(lid_field))) {
                 hp_lid_layout = true;
@@ -168,6 +197,8 @@ void *uacpi_kernel_map(uacpi_phys_addr address, uacpi_size size)
         return (void *)(uintptr_t)address;
     /* During DSDT load, PCRR reads one DMI register to resolve TCBS.
      * Expose a copy only, never the chipset register or the rest of the page. */
+    if (dell_lid_layout && address == 0xfdae05b8u && size == sizeof(dell_lid_shadow))
+        return &dell_lid_shadow;
     if (sampling_power && size == sizeof(uint32_t)) {
         if (address == 0xfdae0508u) return &power_snapshot[0];
         if (address == 0xfdaf04e0u) return &power_snapshot[1];

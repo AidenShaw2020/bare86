@@ -132,6 +132,7 @@ def main():
     parser.add_argument("work", type=Path)
     parser.add_argument("--llvm", type=Path, default=Path("C:/Program Files/LLVM/bin"))
     parser.add_argument("--qemu", type=Path, default=Path("C:/Program Files/qemu"))
+    parser.add_argument("--host-s3", action="store_true", help="Suspend the QEMU host between guest SCI events")
     parser.add_argument("--seconds", type=float, help="QEMU test deadline or recording duration")
     parser.add_argument("--svm-test", action="store_true")
     parser.add_argument("--cpu")
@@ -250,6 +251,8 @@ def main():
     both_input = args.uhci_split or bool(args.mixed_usb_input) or (
         args.ohci and args.fixture == "usb_mouse" and not args.mouse_hotplug
     )
+    if args.host_s3 and args.fixture != "acpi_events":
+        parser.error("--host-s3 requires acpi_events")
     args.work.mkdir(parents=True, exist_ok=False)
     image = make_image(args.fixture, args.work, args.llvm, args.qemu, args.large_disk,
                        args.mouse_hotplug, both_input, args.ehci_companion, args.storage_model,
@@ -271,7 +274,9 @@ def main():
         "voodoo2": "--voodoo2", "render_rect": "--render-rectangles",
     }
     python = sys.executable
-    if args.fixture == "chs255":
+    if args.host_s3:
+        run(python, NATIVE / "payload.py", payload, "--hdd", image)
+    elif args.fixture == "chs255":
         original = hashlib.sha256(image.read_bytes()).digest()
         run(python, NATIVE / "payload.py", payload, "--ide-companions")
     elif args.fixture == "overlay_capacity":
@@ -325,6 +330,8 @@ def main():
     elif args.fixture == "acpi_events":
         extra = ["--acpi-button-test", "--expect", "Fenix86: ACPI SCI events armed",
                  "--expect", "guest host SCI delivery OK"]
+        if args.host_s3:
+            extra.append("--host-s3")
     elif args.fixture == "fpu_rounding":
         extra = ["--wait-for", "guest x87 integral rounding ", "--expect", "guest x87 integral rounding OK"]
     elif args.fixture == "fpu_i64":

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "boot.h"
 #include "pc.h"
+#include "vmx_guest.h"
 #include "../efi/src/vm.h"
 #include "x86.h"
 #include "../efi/src/vmx_session.h"
@@ -33,7 +34,9 @@ static void write_cr4(uintptr_t value)
 }
 
 static struct {
-    uint64_t cr0, cr4, vmcs;
+    uint64_t cr0, cr4, vmcs, basic;
+    uint32_t signature, apic;
+    BareVmxControls controls;
     bool active;
 } session;
 
@@ -57,7 +60,7 @@ const char *bare_vmx_close(void)
     return clear_failed ? "VMCS clear failed" : NULL;
 }
 
-const char *bare_vmx_open(BareVmxControls *selected)
+static const char *open_session(BareVmxControls *selected, bool restore)
 {
     if (session.active)
         return "VMX session already active";
@@ -104,14 +107,26 @@ const char *bare_vmx_open(BareVmxControls *selected)
         return "incompatible host control registers";
 
     memset(vmxon_region, 0, sizeof(vmxon_region));
-    memset(vmcs_region, 0, sizeof(vmcs_region));
-    vmxon_region[0] = vmcs_region[0] = (uint32_t)basic & 0x7fffffff;
+    vmxon_region[0] = (uint32_t)basic & 0x7fffffff;
+    if (restore) {
+        const BareVmxControls *old = &session.controls;
+        if (cpu[0] != session.signature || (cpu[1] >> 24) != session.apic ||
+            basic != session.basic || vmcs != session.vmcs ||
+            vmcs_region[0] != vmxon_region[0] || vmcs_region[1] ||
+            controls.pin != old->pin || controls.primary != old->primary ||
+            controls.secondary != old->secondary || controls.entry != old->entry ||
+            controls.exit != old->exit || controls.interrupt_window != old->interrupt_window)
+            return "incompatible VMX resume state";
+    } else {
+        memset(vmcs_region, 0, sizeof(vmcs_region));
+        vmcs_region[0] = vmxon_region[0];
+    }
     write_cr0(vmx_cr0);
     write_cr4(vmx_cr4);
     const char *error = NULL;
     if (vmx_vmxon(&vmxon))
         error = "VMXON failed";
-    else if (vmx_vmclear(&vmcs) || vmx_vmptrld(&vmcs)) {
+    else if ((!restore && vmx_vmclear(&vmcs)) || vmx_vmptrld(&vmcs)) {
         error = "VMCS initialization failed";
         leave_vmx();
     }
@@ -124,10 +139,19 @@ const char *bare_vmx_open(BareVmxControls *selected)
     session.cr0 = cr0;
     session.cr4 = cr4;
     session.vmcs = vmcs;
+    session.signature = cpu[0];
+    session.apic = cpu[1] >> 24;
+    session.basic = basic;
+    session.controls = controls;
     session.active = true;
     if (selected)
         *selected = controls;
     return NULL;
+}
+
+const char *bare_vmx_open(BareVmxControls *selected)
+{
+    return open_session(selected, false);
 }
 
 static const char *probe_vmx(void)
@@ -155,7 +179,7 @@ static struct {
     PC *pc;
     vm_t vm;
     uint32_t slice_ticks;
-    bool stopped;
+    bool stopped, parked;
 } live_vmx;
 
 static uint64_t vmx_tsc(void)
@@ -213,11 +237,51 @@ bool bare_vmx_start(PC *pc)
     return true;
 }
 
+bool bare_vmx_s3_ready(PC *pc)
+{
+    return pc && pc == live_vmx.pc && session.active && !live_vmx.parked &&
+           !live_vmx.stopped && !live_vmx.vm.blocked && bare_vmx_host_irq_ready();
+}
+
+/* BSP only, between slices. VMCLEAR commits any CPU-cached VMCS fields to
+ * the original region. On failure keep VMX active and cancel the request. */
+bool bare_vmx_s3_park(PC *pc)
+{
+    if (!bare_vmx_s3_ready(pc) || vmx_vmclear(&session.vmcs))
+        return false;
+    live_vmx.vm.launched = false;
+    live_vmx.parked = true;
+    leave_vmx();
+    write_cr4(session.cr4);
+    write_cr0(session.cr0);
+    session.active = false;
+    return true;
+}
+
+bool bare_vmx_s3_restore(PC *pc)
+{
+    if (!pc || pc != live_vmx.pc || !live_vmx.parked || session.active)
+        return false;
+    const char *error = open_session(NULL, true);
+    if (error) {
+        bare_serial(error);
+        return false;
+    }
+    const uint32_t ticks = vmx_slice_ticks();
+    if (!ticks || !bare_vmx_rebind_host(&live_vmx.vm)) {
+        (void)bare_vmx_close();
+        return false;
+    }
+    live_vmx.slice_ticks = ticks;
+    live_vmx.parked = false;
+    return true;
+}
+
 bool bare_vmx_step(PC *pc)
 {
     if (!pc || pc != live_vmx.pc)
         return false;
-    if (live_vmx.stopped || pc->reset_request)
+    if (live_vmx.parked || live_vmx.stopped || pc->reset_request)
         return true;
     vm_t *vm = &live_vmx.vm;
     const BareVmxSliceResult result = bare_vmx_run_slice(vm, pc, live_vmx.slice_ticks);

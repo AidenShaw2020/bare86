@@ -214,14 +214,24 @@ uacpi_status uacpi_object_get_integer(uacpi_object *o, uacpi_u64 *out)
 }
 uacpi_object *uacpi_object_create_integer(uacpi_u64 v) { (void)v; return dummy_obj(); }
 void uacpi_object_unref(uacpi_object *o) { (void)o; }
+static bool blocked;
+bool bare_laptop_s3_blocked(void) { return blocked; }
+static bool sampling;
+void bare_laptop_power_sample(bool start)
+{
+    if (sampling == start) abort();
+    sampling = start;
+}
 uacpi_status uacpi_execute(uacpi_namespace_node *p, const uacpi_char *path, const uacpi_object_array *args)
 {
     (void)p; (void)args;
     if (strcmp(path, "\\_PTS") == 0) {
+        if (!sampling) abort();
         rec(EV_PTS);
         return g.fail_pts ? UACPI_STATUS_INTERNAL_ERROR : UACPI_STATUS_OK;
     }
     if (strcmp(path, "\\_WAK") == 0) {
+        if (sampling) abort();
         rec(EV_WAK);
         return UACPI_STATUS_OK;
     }
@@ -244,6 +254,13 @@ int main(void)
     boot.flags = BARE_ETHERNET;
     boot.wake_page.base = 0x8000u;
     boot.wake_page.size = 4096u;
+
+    /* Reject both the menu probe and direct requests before parking devices. */
+    reset_s3();
+    blocked = true;
+    if (bare_s3_available(&boot, &fb) || bare_s3_suspend(&boot, &fb) || g.n_events)
+        return 8;
+    blocked = false;
 
     /* No S3 restore path for the firmware-initialized SDHCI controller. */
     reset_s3();
@@ -323,6 +340,15 @@ int main(void)
         find_ev(EV_PATA_OPT_RES, 0u) > find_ev(EV_RESTART_WORKERS, 0u))
         return 92;
 
+    if (sampling) abort();
     printf("PASS S3 SUSPEND/ROLLBACK BEHAVIORAL SUITE (10/10 scenarios on real native/laptop/suspend.c)\n");
     return 0;
 }
+
+/* The linked translation unit also implements S5. None of these shutdown
+ * operations may run while suspending or rolling back an S3 transition. */
+bool bare_s5_audio_stop(unsigned port) { (void)port; abort(); }
+bool bare_s5_ethernet_suspend(bool *usb) { (void)usb; abort(); }
+bool bare_s3_xhci_network_suspended(void) { abort(); }
+bool bare_events_off_mode(uint16_t port, bool enable) { (void)port; (void)enable; abort(); }
+bool bare_s5_audio_restart(void) { abort(); }

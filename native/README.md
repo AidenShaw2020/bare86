@@ -1363,12 +1363,13 @@ identified ACPI video panel or the verified Intel mobile 945 LVDS scanout,
 and reopening restores the previous brightness.
 
 On a supported host, **Laptop power** also offers **Enter — Suspend host**.
-Press **L** in the same panel to enable or disable sleep on lid close for the
-current session. It starts off. A reopen followed by a close is required for
-another lid-triggered sleep. Power or a firmware-supported wake source resumes
-the same guest.
+Press **L** in the same panel to toggle sleep on lid close. It defaults to off.
+Saving settings also saves this preference. On hosts where suspend is unavailable,
+Fenix86 hides both sleep controls and ignores any saved lid sleep preference.
+Lid events can still switch displays. To trigger sleep again after resume, open
+the lid and close it again.
 
-The current host S3 implementation requires validated legacy ACPI wake
+In standard builds, host S3 requires validated legacy ACPI wake
 registers, a reserved wake page, and the software guest CPU. On QEMU Bochs
 Standard VGA it restores the active linear framebuffer mode, including native
 800x600. With native display enabled, a verified Intel 945 LVDS-only panel can

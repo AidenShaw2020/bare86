@@ -6,6 +6,9 @@
 
 bool bare_vmx_start(PC *pc);
 bool bare_vmx_host_irq_ready(void);
+bool bare_vmx_s3_ready(PC *pc);
+bool bare_vmx_s3_park(PC *pc);
+bool bare_vmx_s3_restore(PC *pc);
 bool bare_vmx_step(PC *pc);
 bool bare_vmx_reset_pc(PC *pc);
 

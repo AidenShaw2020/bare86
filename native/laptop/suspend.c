@@ -77,6 +77,14 @@ static bool firmware_method(const char *method, unsigned sleep_state)
     return true;
 }
 
+static bool prepare_sleep(unsigned state)
+{
+    bare_laptop_power_sample(true);
+    const bool prepared = firmware_method("\\_PTS", state);
+    bare_laptop_power_sample(false);
+    return prepared;
+}
+
 /* Returning means firmware declined the transition. Only use the single
  * PM1a system-I/O bank handled by the host SCI path. Never guess SLP_TYP. */
 const char *bare_host_power_off(const BareBoot *boot)
@@ -119,9 +127,7 @@ const char *bare_host_power_off(const BareBoot *boot)
         error = "Cannot enter ACPI mode for shutdown.";
         goto nvme;
     }
-    bare_laptop_power_sample(true);
-    const bool prepared = firmware_method("\\_PTS", 5);
-    bare_laptop_power_sample(false);
+    const bool prepared = prepare_sleep(5);
     if (!prepared) {
         error = "ACPI _PTS failed during shutdown.";
         goto restore_mode;
@@ -359,10 +365,9 @@ static bool platform_plan(const BareBoot *boot, const BareFramebuffer *framebuff
 {
     /* The portable Voodoo2 and CPU WGPU keep state in RAM. The display
        worker parks between jobs, and the supported framebuffer is restored. */
-    const uint32_t unsupported = BARE_EXPERIMENTAL_GEN8;
     /* eMMC relies on the bus setup inherited from UEFI. The controller
      * may lose its mapping and card selection during host sleep. */
-    if (boot->emmc_guest || (boot->flags & unsupported) ||
+    if (bare_laptop_s3_blocked() || boot->emmc_guest ||
         ((boot->flags & BARE_ETHERNET) && !bare_s3_ethernet_ready()) ||
         boot->wake_page.size != 4096 || !bare_laptop_acpi_has_global_lock())
         return false;
@@ -463,7 +468,7 @@ bool bare_s3_suspend(const BareBoot *boot, const BareFramebuffer *framebuffer)
         goto cancelled;
     }
     if (((boot->flags & BARE_ETHERNET) && !bare_s3_ethernet_suspend()) ||
-        !firmware_method("\\_PTS", 3)) {
+        !prepare_sleep(3)) {
         if (!restore_devices())
             bare_halt();
         goto cancelled;

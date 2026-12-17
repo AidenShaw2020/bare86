@@ -30,7 +30,7 @@ typedef struct {
 enum { AP_WAITING, AP_ONLINE, AP_REJECTED };
 
 typedef struct {
-    uint32_t gdt_base, gdt, far32, start32, far64, start64, root, stack, entry, slot;
+    uint32_t gdt_base, gdt, far32, start32, far64, start64, root, stack, entry, slot, segment;
 } TrampolineOffsets;
 
 extern const uint8_t bare_ap_begin[], bare_ap_end[];
@@ -425,6 +425,7 @@ bool bare_prepare_trampoline(uintptr_t page, uintptr_t stack, void (*entry)(void
 
     void *code = (void *)page;
     memcpy(code, bare_ap_begin, size);
+    patch(code, o->segment, page >> 4, 2);
     patch(code, o->gdt_base, page + o->gdt, 4);
     patch(code, o->far32, page + o->start32, 4);
     patch(code, o->far64, page + o->start64, 4);

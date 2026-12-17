@@ -40,8 +40,14 @@ static uacpi_status notify(uacpi_handle context, uacpi_namespace_node *node, uac
     (void)node;
     ++counters.notifications;
     /* Do not reenter AML from a Notify callback. Coalesce duplicate events. */
-    if (value == 0x80 || value == 0x81 || value <= 1)
-        changes |= (uint8_t)(uintptr_t)context;
+    if (value == 0x80 || value == 0x81 || value <= 1) {
+        const uint8_t event = (uint8_t)(uintptr_t)context;
+        changes |= event;
+        /* Battery 0x80 only changes status. Information or bus changes
+         * invalidate the pack metadata even if a status event follows. */
+        if (event == EVENT_BATTERY && value != 0x80)
+            changes |= EVENT_BATTERY_INFO;
+    }
     return UACPI_STATUS_OK;
 }
 
@@ -117,6 +123,24 @@ static bool io_matches(struct acpi_gas gas, uint32_t port, unsigned bytes)
                              !gas.register_bit_offset && gas.address == port));
 }
 
+/* Some UEFI handoffs leave a free-running performance counter with an
+ * invalid fixed vector. Keep counting, but mask delivery with a valid vector.
+ * Never claim a usable timer, an in-flight interrupt or a deadline timer. */
+static bool sci_timer_ready(volatile uint32_t *apic, bool handoff)
+{
+    const uint32_t timer = apic[0x320/4];
+    if (timer & 0x10000)
+        return true;
+    if (!handoff || timer != 0x20005 || apic[0x380/4] != UINT32_MAX ||
+        !(apic[0x370/4] & 0x10000))
+        return false;
+    for (unsigned i = 0; i < 8; ++i)
+        if (apic[0x200/4 + 4*i] || apic[0x100/4 + 4*i])
+            return false;
+    apic[0x320/4] = 0x30000 | 0xfe;
+    return apic[0x320/4] == (0x30000 | 0xfe);
+}
+
 static bool legacy_route(void)
 {
     /* Only use PC/AT virtual wire mode. Do not steal a live APIC timer,
@@ -128,7 +152,7 @@ static bool legacy_route(void)
         return false;
     volatile uint32_t *apic = (void *)(uintptr_t)0xfee00000u;
     return (apic[0xf0/4] & 0x100) && !(apic[0x80/4] & 0xff) &&
-           (apic[0x350/4] & 0x10700) == 0x700 && (apic[0x320/4] & 0x10000) &&
+           (apic[0x350/4] & 0x10700) == 0x700 &&
            in8(0x4d1) != 0xff;
 }
 
@@ -147,6 +171,26 @@ static void route_sci(void)
     out8(0x4d1, in8(0x4d1) | 2);
     bare_sci_pending = 0;
     out8(0xa1, 0xfd); out8(0x21, 0xfb);
+}
+
+static bool select_ec_source(void)
+{
+    /* The EC namespace resolver has already excluded duplicate and
+     * out-of-bank _GPE resources. Require one unambiguous source. */
+    unsigned selected = width;
+    for (unsigned i = 0; i < width; ++i) {
+        const unsigned bits = ec_mask[i];
+        if (!bits)
+            continue;
+        if (selected != width || (bits & (bits - 1)))
+            return false;
+        selected = i;
+    }
+    if (selected == width)
+        return false;
+    for (unsigned i = 0; i < width; ++i)
+        enabled[i] = ec_mask[i];
+    return true;
 }
 
 static void enable_bank(bool on)
@@ -184,10 +228,9 @@ bool bare_events_off_mode(uint16_t port, bool enable)
     return switch_mode(f, port, enable);
 }
 
-static bool setup_route(void)
+static bool supported_route(struct acpi_fadt *f)
 {
-    struct acpi_fadt *f;
-    if (uacpi_table_fadt(&f) != UACPI_STATUS_OK || f->sci_int != 9 ||
+    if (f->sci_int != 9 ||
         (f->flags & ACPI_HW_REDUCED_ACPI) || !legacy_route() ||
         f->pm1b_evt_blk || f->pm1b_cnt_blk || f->x_pm1b_evt_blk.address ||
         f->x_pm1b_cnt_blk.address || f->gpe1_blk_len || f->gpe1_blk || f->x_gpe1_blk.address ||
@@ -196,6 +239,38 @@ static bool setup_route(void)
         !io_matches(f->x_pm1a_evt_blk, f->pm1a_evt_blk, 4) ||
         !io_matches(f->x_pm1a_cnt_blk, f->pm1a_cnt_blk, 2) ||
         !io_matches(f->x_gpe0_blk, f->gpe0_blk, f->gpe0_blk_len))
+        return false;
+    return true;
+}
+
+/* CBX3 needs ACPI mode before the EC _REG handler initializes events.
+ * Do not change IRQ routing here or adopt a pre-existing SCI. */
+static bool early_mode;
+void bare_events_prepare_ec(void)
+{
+    struct acpi_fadt *f;
+    if (active || early_mode || !bare_laptop_early_ec_mode() ||
+        uacpi_table_fadt(&f) != UACPI_STATUS_OK || !supported_route(f) ||
+        !f->acpi_disable || f->pm1a_evt_blk != 0x1800 || f->pm1a_cnt_blk != 0x1804 ||
+        f->gpe0_blk != 0x1880 || f->gpe0_blk_len != 32 ||
+        (in16(f->pm1a_cnt_blk) & 1) || (in16(f->pm1a_evt_blk + 2) & ~BUTTON))
+        return;
+    early_mode = switch_mode(f, f->pm1a_cnt_blk, true);
+}
+
+void bare_events_cancel_ec(void)
+{
+    if (!early_mode)
+        return;
+    if (!bare_events_off_mode(0x1804, false))
+        bare_serial("Fenix86: cannot restore firmware ACPI mode\n");
+    early_mode = false;
+}
+
+static bool setup_route(bool uefi_handoff)
+{
+    struct acpi_fadt *f;
+    if (uacpi_table_fadt(&f) != UACPI_STATUS_OK || !supported_route(f))
         return false;
     status_port = f->pm1a_evt_blk;
     control_port = f->pm1a_cnt_blk;
@@ -208,12 +283,12 @@ static bool setup_route(void)
      * Only own the verified EC source in this case. Never take over
      * an existing SCI, or clear unrelated status bits. */
     if (ec_only) {
-        if ((in16(control_port) & 1) || width != 16 || gpe_port != 0x1880 ||
-            status_port != 0x1800 || control_port != 0x1804 || ec_mask[13] != 0x40)
+        if (((in16(control_port) & 1) && !early_mode) || width != 16 || gpe_port != 0x1880 ||
+            status_port != 0x1800 || control_port != 0x1804 || !select_ec_source())
             return false;
-        for (unsigned i = 0; i < width; ++i)
-            enabled[i] = i == 13 ? 0x40 : 0;
     }
+    if (!sci_timer_ready((volatile uint32_t *)(uintptr_t)0xfee00000u, ec_only && uefi_handoff))
+        return false;
     bool any = ec_only;
     for (unsigned i = 0; !ec_only && i < width; ++i) {
         uint8_t level = 0, edge = 0;
@@ -245,10 +320,14 @@ static bool setup_route(void)
     return true;
 }
 
-void bare_events_start(bool hardware_guest, bool vmx_irq_ready)
+void bare_events_start(bool hardware_guest, bool vmx_irq_ready, bool uefi_handoff)
 {
-    ec_only = hardware_guest && vmx_irq_ready && bare_laptop_has_maio_lid();
-    active = (!hardware_guest || ec_only) && setup_route();
+    ec_only = hardware_guest && vmx_irq_ready;
+    active = (!hardware_guest || ec_only) && setup_route(uefi_handoff);
+    if (active)
+        early_mode = false;
+    else
+        bare_events_cancel_ec();
     bare_serial(active ? "Fenix86: ACPI SCI events armed\n" :
                          "Fenix86: no supported host SCI route, initial power snapshot only\n");
 }
@@ -256,8 +335,8 @@ void bare_events_start(bool hardware_guest, bool vmx_irq_ready)
 void bare_events_resume(void)
 {
     if (active)
-        active = setup_route();
-    changes |= EVENT_LID | EVENT_POWER;
+        active = setup_route(false);
+    changes |= EVENT_LID | EVENT_POWER | EVENT_BATTERY_INFO;
 }
 
 void bare_events_prepare_off(void)
@@ -276,7 +355,7 @@ void bare_events_cancel_off(void)
 {
     if (!active) return;
     enable_bank(true);
-    changes |= EVENT_LID | EVENT_POWER;
+    changes |= EVENT_LID | EVENT_POWER | EVENT_BATTERY_INFO;
 }
 
 static void dispatch(void)

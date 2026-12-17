@@ -41,10 +41,11 @@ int memcmp(const void *a, const void *b, size_t n)
 }
 
 /* Stubs for native/smp.c */
+bool bare_timer_fast(void) { return false; }
 const uint8_t bare_ap_begin[64] = {0};
 const uint8_t bare_ap_end[1] = {0};
-const struct { uint32_t gdt_base, gdt, far32, start32, far64, start64, root, stack, entry, slot; }
-bare_ap_offsets = {0, 4, 8, 12, 16, 20, 24, 28, 36, 44};
+const struct { uint32_t gdt_base, gdt, far32, start32, far64, start64, root, stack, entry, slot, segment; }
+bare_ap_offsets = {0, 4, 8, 12, 16, 20, 24, 28, 36, 44, 52};
 
 void bare_serial(const char *s) { (void)s; }
 void bare_serial_hex(uint64_t v) { (void)v; }
@@ -72,6 +73,8 @@ const char *vm_create(vm_t *vm, void *m, uint64_t s) { (void)vm; (void)m; (void)
 void bare_vmx_bind_pc_cpu(vm_t *vm, CPUI386 *cpu) { (void)vm; (void)cpu; }
 BareVmxSliceResult bare_vmx_run_slice(vm_t *vm, const struct PC *pc, uint32_t t)
 { (void)vm; (void)pc; (void)t; return BARE_VMX_SLICE_FAILED; }
+bool bare_vmx_host_irq_ready(void) { return false; }
+bool bare_vmx_rebind_host(vm_t *vm) { (void)vm; return false; }
 bool bare_vmx_reset_guest(vm_t *vm) { (void)vm; return false; }
 
 bool bare_vmx_start(PC *pc);

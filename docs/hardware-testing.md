@@ -21,3 +21,21 @@ installation and remove unrelated writable drives where practical.
 Keep raw logs and machine-specific findings outside Git. For a reproducible
 issue, share the commit, boot mode, relevant hardware IDs, steps, expected
 result and observed result after removing private identifiers.
+
+## Experimental host sleep
+
+The normal build keeps VT-x host sleep disabled. Developers testing S3 can
+build with `FENIX86_EXPERIMENTAL_S3=1` in the environment of `native/build.sh`.
+These binaries and their object cache go to `efi/build/native-laptop-s3`.
+The experimental flag does not override firmware exclusions. When resume
+is unavailable, both manual suspend and sleep on lid close stay hidden.
+Display switching on lid events and full shutdown remain independent.
+
+Use a disposable session with no unsaved work. Resume may require a forced
+power-off. Start with one active display and leave the dock and power connected.
+
+Open **Settings > Power > Laptop power**. If **Suspend host** is available,
+start with a manual sleep. Record sleep entry and resume separately. Confirm
+that the same guest continues, a running clock advances, and keyboard, mouse,
+display, audio and storage work. Repeat before testing lid-triggered sleep.
+A power LED or spinning fans alone do not establish a successful resume.

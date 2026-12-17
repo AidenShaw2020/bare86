@@ -60,6 +60,33 @@ class Monitor:
                 raise RuntimeError(reply)
 
 
+def exercise_host_sleep(vm, monitor, log, timeout):
+    def keys(*names):
+        for name in names:
+            monitor.call("human-monitor-command", **{"command-line": f"sendkey {name} 80"})
+            time.sleep(.35)
+
+    wait_serial(vm, log, "Fenix86: host S3 available", timeout)
+    keys("meta_l-f11")
+    wait_serial(vm, log, "Fenix86: OSD opened", timeout)
+    keys("tab", "tab", "tab", "tab", "up", "up", "ret")
+    wait_serial(vm, log, "Fenix86: power OSD opened", timeout)
+    keys("ret")
+    wait_serial(vm, log, "Fenix86: entering host S3", timeout)
+    deadline = time.monotonic() + timeout
+    while monitor.call("query-status")["status"] != "suspended":
+        if time.monotonic() >= deadline:
+            raise TimeoutError("QEMU failed to suspend")
+        time.sleep(.05)
+    monitor.call("system_wakeup")
+    wait_serial(vm, log, "Fenix86: resumed from host S3", timeout)
+    wait_serial(vm, log, "Fenix86: PS/2 reinitialized after S3", timeout)
+    keys("esc", "esc")
+    wait_serial(vm, log, "Fenix86: OSD closed", timeout)
+    if log.read_bytes().count(b"guest waiting for host SCI") != 1:
+        raise AssertionError("guest restarted during host S3")
+
+
 def regular_file(parser, path):
     path = path.resolve(strict=True)
     if not path.is_file():
@@ -246,6 +273,7 @@ def main():
     parser.add_argument("--svm-test", action="store_true", help="Require actual nested AMD-V entry in QEMU TCG")
     parser.add_argument("--legacy-off-test", action="store_true", help="Check legacy shutdown isolation and OSD power confirmation")
     parser.add_argument("--guest-s5-test", action="store_true", help="Verify guest PM1 S5 powers off the host VM")
+    parser.add_argument("--host-s3", action="store_true", help="Exercise host S3 in the ACPI button test")
     parser.add_argument("--acpi-button-test", action="store_true", help="Exercise host SCI and guest PM1 via QMP")
     parser.add_argument("--expect", action="append", default=[],
                         help="Additional required serial text. Repeatable.")
@@ -495,6 +523,11 @@ def main():
     if args.ethernet:
         command += ["-netdev", "user,id=isolated,restrict=on",
                     "-device", f"{args.nic_model},id=isolated-nic,netdev=isolated,mac=52:54:00:12:34:56"]
+    if args.host_s3:
+        if not args.acpi_button_test:
+            parser.error("--host-s3 requires --acpi-button-test")
+        # Limit the translated block trace to the low-memory trampoline range.
+        command += ["-d", "in_asm", "-dfilter", "0x10000..0x9ffff", "-D", "wake.log"]
     if args.acpi_button_test:
         (temp / "test-lid.aml").write_bytes(test_lid_ssdt())
         command += ["-acpitable", "file=test-lid.aml"]
@@ -535,6 +568,8 @@ def main():
             elif args.acpi_button_test:
                 for prompt in ("guest waiting for host SCI", "guest cleared first power event"):
                     wait_serial(vm, log, prompt, args.seconds)
+                    if args.host_s3 and prompt == "guest cleared first power event":
+                        exercise_host_sleep(vm, monitor, log, args.seconds)
                     monitor.call("system_powerdown")
                 wait_serial(vm, log, "guest host SCI delivery OK", args.seconds)
                 opened = "Fenix86: host power confirmation opened"

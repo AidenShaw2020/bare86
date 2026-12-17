@@ -478,6 +478,51 @@ static bool map_span(BareSpan span, uint64_t flags)
 
 #include "uefi_mirror.h"
 
+/* Some firmware boots at 800x600 even with a native 1080p
+ * monitor. Ask GOP for the known mode before mapping the framebuffer.
+ * Never invent timings or change an already usable high-resolution mode. */
+static bool prepare_dock_mode(EFI_BOOT_SERVICES *bs)
+{
+    const BarePci gpu = {0x80001000u};
+    EdidProtocol sink = {.bytes = boot.edid, .size = boot.edid_bytes};
+    EFI_GRAPHICS_OUTPUT_PROTOCOL *g = NULL;
+    if (boot.setup_test || boot.setup_ftp || !(boot.flags & (BARE_NATIVE_DISPLAY | BARE_DISPLAY_AUDIO)) ||
+        boot.framebuffer.width != 800 || boot.framebuffer.height != 600 ||
+        !valid_sink(&sink) ||
+        bare_pci_read(gpu, 0) != 0x19168086u || !(bare_pci_read(gpu, 4) & 2) ||
+        EFI_ERROR(bs->LocateProtocol(&gop_guid, NULL, (void **)&g)) || !g || !g->Mode ||
+        g->Mode->FrameBufferBase != boot.framebuffer.span.base || g->Mode->Mode != 2 ||
+        !g->QueryMode || !g->SetMode)
+        return true;
+    const uintptr_t base = bare_pci_mmio32(gpu, 0x10, 4u << 20);
+    if (!base) return true;
+    const uint32_t external = *(volatile uint32_t *)(base + 0x60400);
+    const uint32_t panel = *(volatile uint32_t *)(base + 0x6f400);
+    if (panel == 0x82210002 && !(external & 0x80000000u)) {
+        if (!panel_prefers_1080(&sink)) return true;
+    } else if (external != 0xa2030006 || (panel & 0x80000000u) || !edid_has_1080p60(&sink)) {
+        return true;
+    }
+    EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *m = NULL;
+    size_t bytes = 0;
+    if (EFI_ERROR(g->QueryMode(g, 0, &bytes, &m)) || !m) return true;
+    const bool match = bytes >= sizeof(*m) && m->HorizontalResolution == 1920 &&
+        m->VerticalResolution == 1080 && m->PixelsPerScanLine == 1920 &&
+        gop_format(m) == BARE_PIXELS_BGRX;
+    bs->FreePool(m);
+    if (!match || EFI_ERROR(g->SetMode(g, 0))) return true;
+    boot.framebuffer = (BareFramebuffer){0};
+    capture_gop(bs);
+    if (bare_framebuffer_valid(&boot.framebuffer) && boot.framebuffer.width == 1920 &&
+        boot.framebuffer.height == 1080 && boot.framebuffer.stride_bytes == 7680 &&
+        boot.framebuffer.format == BARE_PIXELS_BGRX)
+        return true;
+    if (EFI_ERROR(g->SetMode(g, 2))) return false;
+    boot.framebuffer = (BareFramebuffer){0};
+    capture_gop(bs);
+    return bare_framebuffer_valid(&boot.framebuffer);
+}
+
 static bool map_virgl_mmio(BareSpan span)
 {
     return map_span(span, CACHE_DISABLE);
@@ -561,6 +606,10 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
 #endif
     if (EFI_ERROR(status))
         goto release;
+    if (!prepare_dock_mode(services)) {
+        status = EFI_UNSUPPORTED;
+        goto release;
+    }
     if (boot.local_disk)
         boot.volume_id = boot_signature(services, loaded->DeviceHandle);
     (void)load_gpu_firmware(services, loaded->DeviceHandle, &gpu_fw, &gpu_fw_bytes);

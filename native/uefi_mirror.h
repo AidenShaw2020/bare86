@@ -129,6 +129,17 @@ static bool edid_has_1080p60(const EdidProtocol *edid) {
     return false;
 }
 
+/* Internal displays often use reduced blanking. Let GOP select the
+ * timing only when the preferred detailed mode is progressive 1080p. */
+static bool panel_prefers_1080(const EdidProtocol *sink)
+{
+    if (!valid_sink(sink)) return false;
+    const uint8_t *d = sink->bytes + 54;
+    return (d[0] || d[1]) && !(d[17] & 0x80) &&
+           (d[2] | ((d[4] & 0xf0) << 4)) == 1920 &&
+           (d[5] | ((d[7] & 0xf0) << 4)) == 1080;
+}
+
 /* The Cherryview firmware exposes only one GOP at a time. Both endpoint
  * addresses must lead to the same PCI controller, with B already active. */
 static EFI_HANDLE port_controller(EFI_BOOT_SERVICES *bs, EFI_HANDLE handle, uint32_t port)

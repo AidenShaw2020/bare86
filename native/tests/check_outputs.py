@@ -237,6 +237,13 @@ static void check_sink(void) {
     checksum(bytes);
     sink.size = 128;
     CHECK(valid_sink(&sink) && !edid_has_1080p60(&sink));
+    CHECK(!panel_prefers_1080(&sink));
+    bytes[54]=1; bytes[56]=128; bytes[58]=0x70; bytes[59]=56; bytes[61]=0x40;
+    checksum(bytes);
+    CHECK(panel_prefers_1080(&sink) && !edid_has_1080p60(&sink));
+    bytes[71]=128; checksum(bytes);
+    CHECK(!panel_prefers_1080(&sink));
+    bytes[71]=0; checksum(bytes);
     ++bytes[8];
     CHECK(!valid_sink(&sink));
     --bytes[8];
@@ -450,7 +457,7 @@ static uint32_t regs[0xc7208/4];
 enum { PLANE_STRIDE=0x70188, PLANE_SIZE=0x70190, TRANS_CONF=0x70008,
        TRANS_DDI=0x60400, DPLL_CTRL1=0x6c058, DPLL_CTRL2=0x6c05c };
 #define ACTIVE 0x40000000u
-''' + section('display_skl_pair.h', 'static uintptr_t trained_base;', 'static bool pair_begin(') + r'''
+''' + section('display_skl.c','static unsigned shared_port;', 'static BareFramebuffer audio_framebuffer;') + section('display_skl_pair.h', 'static uintptr_t trained_base;', 'static bool pair_begin(') + r'''
 static void check_capture(void) {
     (void)pair_receiver;
     uintptr_t base=(uintptr_t)regs;
@@ -486,6 +493,7 @@ static void check_capture(void) {
     regs[DPLL_CTRL2/4]=0xa08009;
     CHECK(!bare_pair_capture(base));
     regs[DPLL_CTRL2/4]=0xa08019;
+    CHECK(bare_pair_capture(base) && shared_port==1);
     CHECK(trained_timing[0]==0x897077f && trained_timing[3]==0x4640437);
     bare_pair_panel_ready(base);
     CHECK(!panel_ready);
@@ -493,10 +501,28 @@ static void check_capture(void) {
     regs[TRANS_DDI_EDP/4]|=ENABLE;
     bare_pair_panel_ready(base);
     CHECK(panel_ready);
+    regs[TRANS_DDI_EDP/4]&=~ENABLE;
+    regs[TRANS_DDI/4]=0xa2030006;
+    regs[0x64200/4]=0x80000006;
+    regs[0x64240/4]=0x80040300;
+    regs[DPLL_CTRL1/4]=0x45;
+    regs[DPLL_CTRL2/4]=0xa080c3;
+    regs[0x46140/4]=0x60000000;
+    CHECK(!bare_pair_capture(base) && !panel_ready);
+    regs[0xc4000/4]=1u<<22;
+    CHECK(bare_pair_capture(base) && shared_port==2 && shared_ddi()==0xa2030006);
+    regs[DPLL_CTRL1/4]=0x1045;
+    CHECK(bare_pair_capture(base));
+    regs[DPLL_CTRL1/4]=0x3045;
+    CHECK(!bare_pair_capture(base));
+    regs[DPLL_CTRL1/4]=0x45;
+    regs[DPLL_CTRL2/4]^=0x80;
+    CHECK(!bare_pair_capture(base) && !trained_base);
+    shared_port=1;
 }
 static uintptr_t audio_regs;
 typedef struct { bool answered; unsigned misses, lane_faults; } AuxLink;
-static AuxLink aux_links[1];
+static AuxLink aux_links[2];
 static bool link_good, frame_good, can_reconnect, shared_active;
 #define SURFACE_MASK 0xfffff000u
 enum { PLANE_LIVE=0x701ac, PLANE_POS=0x7018c, PLANE_OFFSET=0x701a4 };
@@ -510,7 +536,7 @@ static bool scanout_latched(unsigned off, uint32_t old) {
     CHECK(off==PIPE_STEP && !old); return frame_good;
 }
 static unsigned dp_check_lanes(unsigned channel,unsigned lanes,unsigned rate,unsigned width) {
-    CHECK(channel==1 && lanes==4 && rate==20 && width==4); return link_good?DP_LANES_READY:0;
+    CHECK(channel==shared_port && lanes==4 && rate==20 && width==4); return link_good?DP_LANES_READY:0;
 }
 ''' + section('display_skl.c','static bool pair_panel_active(', 'static bool scanout_suspend(') + section('display_skl_pair.h', 'static bool pair_present(', 'void bare_pair_bind(') + r'''
 static void check_planes(void) {
@@ -551,10 +577,58 @@ static void check_planes(void) {
     regs[0xc4000/4]=1u<<21;
     link_good=false; can_reconnect=true;
     CHECK(pair_route(OUTPUT_MIRROR) && (read32(PLANE_CTL+PIPE_STEP)&ENABLE));
+    shared_port=2;
+    regs[0x61400/4]=0xa2030006;
+    CHECK(!pair_present());
+    regs[0xc4000/4]=1u<<22;
+    link_good=true;
+    CHECK(pair_present() && pair_route(OUTPUT_SECONDARY) && !(read32(PLANE_CTL)&ENABLE));
+    CHECK(pair_route(OUTPUT_MIRROR) && (read32(PLANE_CTL)&ENABLE));
+    aux_links[1]=(AuxLink){true,2,0};
+    CHECK(!pair_present());
+    aux_links[1]=(AuxLink){0};
     regs[(PLANE_SURF+PIPE_STEP)/4]=4096;
     CHECK(!pair_route(OUTPUT_SECONDARY) && (read32(PLANE_CTL)&ENABLE));
 }
+typedef struct { unsigned rate, lanes; } DdiRecovery;
+static struct { uint8_t dp_receiver[6]; } saved_ddi;
+static uint8_t caps_mock[6] = {0x12, 20, 0x84, 0, 0, 1};
+static bool mst_mock, aux_failed, direct_ok;
+static bool recovery_read(DdiRecovery *route, unsigned reg, uint8_t *data, unsigned n)
+{
+    CHECK(route && ((reg == 0 && n == 6) || (reg == 0x111 && n == 1)));
+    if (aux_failed) return false;
+    if (reg) *data = mst_mock;
+    else for (unsigned i = 0; i < n; ++i) data[i] = caps_mock[i];
+    return true;
+}
+static bool recovery_sink_supported(DdiRecovery *route) {return route && direct_ok;}
+#define FENIX86_EXPERIMENTAL_S3 1
+#define memcpy(a,b,n) __builtin_memcpy(a,b,n)
+''' + section('display_skl.c','static bool s3_dp_receiver(', 'bool bare_display_ddi_s3_capture(') + r'''
+#undef memcpy
+static void test_sleep_receiver(void)
+{
+    DdiRecovery route = {20, 4};
+    CHECK(s3_dp_receiver(&route,true) && s3_dp_receiver(&route,false));
+    mst_mock = true;
+    CHECK(!s3_dp_receiver(&route,false) && !s3_dp_receiver(&route,true));
+    mst_mock = false;
+    caps_mock[3]++;
+    CHECK(!s3_dp_receiver(&route,false));
+    caps_mock[3]--;
+    aux_failed = true;
+    CHECK(!s3_dp_receiver(&route,true) && !s3_dp_receiver(&route,false));
+    aux_failed = false;
+    caps_mock[2] = 2;
+    CHECK(!s3_dp_receiver(&route,true));
+    caps_mock[5] = 0;
+    CHECK(!s3_dp_receiver(&route,true));
+    direct_ok = true;
+    CHECK(s3_dp_receiver(&route,true));
+}
 void start(void) {
+    test_sleep_receiver();
     check_capture();
     check_planes();
     check_load();

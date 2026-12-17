@@ -1210,6 +1210,8 @@ static void mapped_action(unsigned action)
     bare_serial(summary);
 }
 
+static uint8_t held_keys[256];
+
 static void keyboard_event(PC *pc, unsigned key, bool make, InputSource input)
 {
     if (!pc) {
@@ -1226,7 +1228,7 @@ static void keyboard_event(PC *pc, unsigned key, bool make, InputSource input)
         return;
     }
     unsigned source = 1u << input;
-    static uint8_t held[256];
+    uint8_t *held = held_keys;
     static bool forwarded[256];
     static bool shortcut_down[2];
     enum { LEFT_META = 128 | 0x5b, RIGHT_META = 128 | 0x5c };
@@ -1565,16 +1567,35 @@ static void mouse_event(PC *pc, InputSource source, int x, int y, int dz, int bu
     ps2_mouse_event(pc->mouse, x / 100, y / 100, dz, buttons);
 }
 
+static unsigned ps2_packet_used, ps2_prefix;
+static uint64_t ps2_next_poll;
+
+static void resume_ps2(PC *pc)
+{
+    /* A key-up can arrive while the controller is asleep. Release only
+     * the PS/2 contribution, preserving keys held by other sources. */
+    for (unsigned slot = 1; slot < 256; ++slot) {
+        if (held_keys[slot] & (1u << INPUT_PS2)) {
+            unsigned key = slot < 128 ? slot : 0xe000 | (slot & 0x7f);
+            keyboard_event(pc, key, false, INPUT_PS2);
+        }
+    }
+    mouse_event(pc, INPUT_PS2, 0, 0, 0, 0);
+    ps2_packet_used = ps2_prefix = 0;
+    ps2_next_poll = 0;
+    initialize_ps2();
+    bare_serial("Fenix86: PS/2 reinitialized after S3\n");
+}
+
 static void mouse_byte(PC *pc, uint8_t value)
 {
     static uint8_t packet[4];
-    static unsigned used;
-    if (!used && !(value & 8))
+    if (!ps2_packet_used && !(value & 8))
         return;
-    packet[used++] = value;
-    if (used != ps2_mouse_packet_size)
+    packet[ps2_packet_used++] = value;
+    if (ps2_packet_used != ps2_mouse_packet_size)
         return;
-    used = 0;
+    ps2_packet_used = 0;
     int x = packet[1] - ((packet[0] & 0x10) ? 256 : 0);
     int y = packet[2] - ((packet[0] & 0x20) ? 256 : 0);
     if (packet[0] & 0xc0)
@@ -1586,13 +1607,11 @@ static void mouse_byte(PC *pc, uint8_t value)
 static void poll_ps2(PC *pc)
 {
     if (bare_timer_fast()) {
-        static uint64_t next_poll;
         const uint64_t now = bare_time_us();
-        if (now < next_poll)
+        if (now < ps2_next_poll)
             return;
-        next_poll = now + 4000;
+        ps2_next_poll = now + 4000;
     }
-    static unsigned prefix;
     for (unsigned i = 0; i < 16; ++i) {
         uint8_t status = in8(0x64);
         if (!(status & 1) || status == 0xff)
@@ -1605,10 +1624,10 @@ static void poll_ps2(PC *pc)
             continue;
         }
         if (code == 0xe0) {
-            prefix = 0xe000;
+            ps2_prefix = 0xe000;
         } else {
-            keyboard_event(pc, prefix | (code & 0x7f), (code & 0x80) == 0, INPUT_PS2);
-            prefix = 0;
+            keyboard_event(pc, ps2_prefix | (code & 0x7f), (code & 0x80) == 0, INPUT_PS2);
+            ps2_prefix = 0;
         }
     }
 }
@@ -2153,7 +2172,17 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
     }
     bare_start_step("Starting keyboard and mouse");
     initialize_ps2();
-    host_suspend_available = !hardware_cpu && menu_power_available && bare_s3_available(boot, framebuffer);
+#if FENIX86_EXPERIMENTAL_S3
+    /* The profile can request Cherryview on machines where it never binds.
+     * Only the isolated engine lacks a suspend and restore sequence. */
+    host_suspend_available = menu_power_available && !isolated_gen8 &&
+                             (!hardware_cpu || bare_vmx_s3_ready(pc)) &&
+                             bare_s3_available(boot, framebuffer);
+#else
+    /* Until physical resume is qualified, preserve the original S3 profiles. */
+    host_suspend_available = !hardware_cpu && !(boot->flags & BARE_EXPERIMENTAL_GEN8) &&
+                             menu_power_available && bare_s3_available(boot, framebuffer);
+#endif
     if (host_suspend_available && bare_virgl_s3_ready())
         bare_serial("Fenix86: host S3 available\n");
 
@@ -2172,7 +2201,8 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
     bool usb_audio_clock_pending = false;
     if (have_fb) clear_framebuffer(framebuffer);
     if (menu_power_available)
-        bare_events_start(hardware_cpu, hardware_cpu && bare_vmx_host_irq_ready());
+        bare_events_start(hardware_cpu, hardware_cpu && bare_vmx_host_irq_ready(),
+                          boot->firmware == BARE_UEFI);
     bool guest_started = false;
     uint64_t physical_shutdown_deadline = 0;
     uint64_t speed_anchor = 0;
@@ -2227,11 +2257,18 @@ _Noreturn void bare_guest(const BareBoot *boot, const BareFramebuffer *framebuff
         if (host_suspend_pending && !shutdown_prompt) {
             host_suspend_pending = false;
             const uint64_t started = bare_time_us();
-            const bool resumed = bare_s3_suspend(boot, framebuffer);
+            const bool parked = !hardware_cpu || bare_vmx_s3_park(pc);
+            const bool resumed = parked && bare_s3_suspend(boot, framebuffer);
+            /* A cancelled platform transition also needs a fresh VMLAUNCH. */
+            if (hardware_cpu && parked && !bare_vmx_s3_restore(pc)) {
+                bare_serial("Fenix86: VMX restore failed\n");
+                bare_start_error("Cannot resume the virtual CPU", "Restart the computer.");
+                bare_halt();
+            }
             if (resumed) {
                 bare_events_resume();
                 usb_audio_clock_pending = audio && !workers && !bare_audio_has_worker();
-                initialize_ps2();
+                resume_ps2(pc);
                 if (g_bare_vga_worker)
                     pc_vga_request(1);
                 else {

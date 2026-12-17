@@ -37,12 +37,27 @@ static uint32_t convert_charge_units(uint32_t value, uint32_t millivolts)
     return converted <= INT32_MAX ? (uint32_t)converted : UINT32_MAX;
 }
 
-static void sample_bay(uacpi_namespace_node *node, AcpiBattery *battery, BareLaptopPower *osd)
+/* Cache raw units per bay. Converted guest values cannot be used to
+ * interpret a later _BST charge sample. Never cache an unknown unit. */
+typedef struct {
+    uacpi_namespace_node *owner;
+    uint32_t info[BARE_BATTERY_INFO_COUNT];
+} PackInfo;
+
+static PackInfo packs[ACPI_BATTERY_COUNT];
+
+static void sample_bay(uacpi_namespace_node *node, AcpiBattery *battery, BareLaptopPower *osd,
+                       PackInfo *pack_info, bool invalidate)
 {
     uint32_t status;
-    if (uacpi_eval_sta(node, &status) != UACPI_STATUS_OK)
+    if (invalidate || pack_info->owner != node)
+        pack_info->owner = NULL;
+    if (uacpi_eval_sta(node, &status) != UACPI_STATUS_OK) {
+        pack_info->owner = NULL;
         return;
+    }
     if (!(status & 0x10)) {
+        pack_info->owner = NULL;
         /* ACPI reports the bay itself as present even when its pack is out. */
         *battery = (AcpiBattery){.value = {[ACPI_BAT_STATUS] = 0x0f}};
         return;
@@ -50,8 +65,12 @@ static void sample_bay(uacpi_namespace_node *node, AcpiBattery *battery, BareLap
 
     static const uint8_t bst_indices[] = {0, 1, 2, 3};
     _Static_assert((int)BARE_BATTERY_INFO_COUNT == (int)ACPI_BAT_STATE, "battery static field order");
-    uint32_t info[BARE_BATTERY_INFO_COUNT];
-    bare_laptop_battery_static(node, info);
+    uint32_t *info = pack_info->info;
+    if (!pack_info->owner) {
+        bare_laptop_battery_static(node, info);
+        if (info[BARE_BATTERY_INFO_UNIT] <= 1)
+            pack_info->owner = node;
+    }
     AcpiBattery current = {.value = {[ACPI_BAT_STATUS] = 0x1f}};
     for (unsigned i = ACPI_BAT_DESIGN; i < ACPI_BAT_FIELDS; ++i)
         current.value[i] = UINT32_MAX;
@@ -109,7 +128,7 @@ const AcpiPower *bare_guest_power_sample(BareLaptopPower *osd, unsigned events)
             uacpi_namespace_node *node = bare_event_node(EVENT_BATTERY, i);
             if (!node)
                 break;
-            sample_bay(node, &snapshot.battery[i], osd);
+            sample_bay(node, &snapshot.battery[i], osd, &packs[i], events & EVENT_BATTERY_INFO);
         }
     }
     return &snapshot;

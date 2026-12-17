@@ -79,6 +79,7 @@ bool bare_vmx_scalar_io(vm_t *vm, const CPU_CB *bus);
 /* Bind the PC CPU model that owns the A20 gate and configured CPU profile. */
 void bare_vmx_bind_pc_cpu(vm_t *vm, CPUI386 *cpu);
 bool bare_vmx_reset_guest(vm_t *vm);
+bool bare_vmx_rebind_host(vm_t *vm);
 
 typedef enum {
     BARE_VMX_SLICE_YIELD,
