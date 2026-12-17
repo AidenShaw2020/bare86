@@ -16,6 +16,7 @@ The Windows disk images loaded from USB into RAM. The internal drive kept its ex
 Both dock DisplayPort connectors worked in separate tests. Closing and reopening the lid restored
 the mirrored image. Disconnecting the external display in external-only mode restored the LCD.
 The laptop's own DisplayPort did not report a connected display while docked.
+Choosing Shut Down in Windows 2000 powered off the entire docked notebook.
 Undocked operation, VGA and battery runtime remain unverified.
 
 ## DOS games

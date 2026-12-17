@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="#help-test-fenix86"><img src="docs/assets/badge-project.svg" alt="Experimental project"></a>
-  <a href="https://github.com/AidenShaw2020/fenix86/releases/tag/v0.1.0-alpha.3"><img src="docs/assets/badge-status.svg" alt="Active development"></a>
+  <a href="https://github.com/AidenShaw2020/fenix86/releases/tag/v0.1.0-alpha.4"><img src="docs/assets/badge-status.svg" alt="Active development"></a>
   <a href="LICENSE"><img src="docs/assets/badge-license.svg" alt="GPL-3.0"></a>
   <a href="https://github.com/AidenShaw2020/fenix86/actions/workflows/firmware.yml"><img src="https://github.com/AidenShaw2020/fenix86/actions/workflows/firmware.yml/badge.svg?branch=main" alt="Firmware build and tests"></a>
 </p>
@@ -17,7 +17,7 @@
 <p align="center">
   <a href="https://youtu.be/5JRLIPvooRY"><b>Watch the 90-second demo</b></a> &nbsp; &middot; &nbsp;
   <a href="#quick-start"><b>Try it from USB</b></a> &nbsp; &middot; &nbsp;
-  <a href="https://github.com/AidenShaw2020/fenix86/releases/tag/v0.1.0-alpha.3"><b>Download alpha.3</b></a>
+  <a href="https://github.com/AidenShaw2020/fenix86/releases/tag/v0.1.0-alpha.4"><b>Download alpha.4</b></a>
 </p>
 
 | Prince of Persia | Tomb Raider | Need for Speed III |
@@ -38,8 +38,8 @@ ran in DOS, but Doom reached only **1.91 FPS** in a sound-off timedemo.
 **Test your PC without installing Fenix86.** This is an
 experimental preview. Back up your data and use a spare USB drive of at least 2 GB.
 
-1. [Download the alpha.3 installer ZIP](https://github.com/AidenShaw2020/fenix86/releases/download/v0.1.0-alpha.3/fenix86-installer-universal.img.zip)
-   (354 MB). [Check its SHA-256](https://github.com/AidenShaw2020/fenix86/releases/download/v0.1.0-alpha.3/SHA256SUMS.txt)
+1. [Download the alpha.4 installer ZIP](https://github.com/AidenShaw2020/fenix86/releases/download/v0.1.0-alpha.4/fenix86-installer-universal.img.zip)
+   (355 MB). [Check its SHA-256](https://github.com/AidenShaw2020/fenix86/releases/download/v0.1.0-alpha.4/SHA256SUMS.txt)
    and extract `fenix86-installer-universal.img` (1.32 GB).
 2. Write the IMG to the USB drive with a raw image writer such as Rufus.
    **This erases the selected drive.** Check its model and capacity before writing.
@@ -147,11 +147,11 @@ The [unified GPU implementation](native/gpu_universal/) covers Intel, AMD and
 NVIDIA devices. Host tests exercise command generation and shader behavior
 across 35 GPU architectures. QEMU covers boot, installation and guest operation.
 
-Two [physical PCs](docs/tested-devices/) ran earlier builds via PXE. The ASUS
+Three [physical PCs](docs/tested-devices/) ran PXE test builds. The ASUS
 tested BIOS, IA-32 and software CPU emulation. The Dell tested UEFI, x64,
-Intel VT-x and Intel Gen8 graphics. These runs used test builds. They do
-not validate every GPU, every guest OS or a physical installation from the
-exact alpha.3 USB image. The release images were tested in QEMU.
+Intel VT-x and Intel Gen8 graphics. The HP tested Intel Gen9 graphics,
+docked displays, audio and built-in input. These runs do not validate
+every GPU, guest OS or installation from the exact alpha.4 USB image.
 
 ## Repository layout
 

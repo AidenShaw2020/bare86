@@ -42,9 +42,23 @@ bool bare_laptop_has_maio_lid(void)
 }
 
 static uint32_t pcr_snapshot;
+static bool hp_power_layout, sampling_power;
+static uint32_t power_snapshot[2];
+
+/* Only _PTS(5) on the identified HP firmware needs these GPIO samples.
+ * Never pass a chipset mapping to AML. Refresh on retries, not on a timer. */
+void bare_laptop_power_sample(bool start)
+{
+    sampling_power = start && hp_power_layout;
+    if (sampling_power) {
+        power_snapshot[0] = *(const volatile uint32_t *)(uintptr_t)0xfdae0508u;
+        power_snapshot[1] = *(const volatile uint32_t *)(uintptr_t)0xfdaf04e0u;
+    }
+}
 
 static bool pcr_layout(const BareBoot *boot)
 {
+    hp_power_layout = false;
     if (boot->firmware != BARE_UEFI || bare_pci_read((BarePci){0x80001000u}, 0) != 0x19168086u)
         return false;
     uacpi_table table;
@@ -69,6 +83,10 @@ static bool pcr_layout(const BareBoot *boot)
                 found = true;
                 break;
             }
+    static const unsigned char pdw[] = {
+        0x5b,0x80,'P','D','W','0',0,0x62,0x0a,4,
+        0x5b,0x81,0x0b,'P','D','W','0',0,'T','E','M','P',0x20
+    };
     hp_lid_layout = false;
     if (found)
         for (size_t i = sizeof(*table.hdr); i <= size - sizeof(lid_field); ++i)
@@ -76,6 +94,13 @@ static bool pcr_layout(const BareBoot *boot)
                 hp_lid_layout = true;
                 break;
             }
+    if (hp_lid_layout) {
+        for (size_t i = sizeof(*table.hdr); i + sizeof(pdw) <= size; ++i)
+            if (p[i] == 0x5b && !memcmp(p + i, pdw, sizeof(pdw))) {
+                hp_power_layout = true;
+                break;
+            }
+    }
     uacpi_table_unref(&table);
     return found;
 }
@@ -143,6 +168,10 @@ void *uacpi_kernel_map(uacpi_phys_addr address, uacpi_size size)
         return (void *)(uintptr_t)address;
     /* During DSDT load, PCRR reads one DMI register to resolve TCBS.
      * Expose a copy only, never the chipset register or the rest of the page. */
+    if (sampling_power && size == sizeof(uint32_t)) {
+        if (address == 0xfdae0508u) return &power_snapshot[0];
+        if (address == 0xfdaf04e0u) return &power_snapshot[1];
+    }
     if (sampling_lid && address == 0xfedf1000u && size == sizeof(lid_snapshot)) {
         lid_mapped = true;
         bare_laptop_lid_sample(true);

@@ -9,6 +9,7 @@
 bool bare_laptop_acpi_load(const BareBoot *boot);
 bool bare_laptop_has_maio_lid(void);
 void bare_laptop_lid_sample(bool start);
+void bare_laptop_power_sample(bool start);
 enum { ACPI_GPE_BYTES = 16 };
 void bare_laptop_ec_events(uint8_t *mask, unsigned width);
 bool bare_laptop_ec_dispatch(unsigned gpe);

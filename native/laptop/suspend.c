@@ -119,7 +119,10 @@ const char *bare_host_power_off(const BareBoot *boot)
         error = "Cannot enter ACPI mode for shutdown.";
         goto nvme;
     }
-    if (!firmware_method("\\_PTS", 5)) {
+    bare_laptop_power_sample(true);
+    const bool prepared = firmware_method("\\_PTS", 5);
+    bare_laptop_power_sample(false);
+    if (!prepared) {
         error = "ACPI _PTS failed during shutdown.";
         goto restore_mode;
     }

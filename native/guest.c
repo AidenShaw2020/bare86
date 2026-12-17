@@ -789,10 +789,11 @@ static void menu_draw(void)
         [MENU_BOOT_CD] = "Restart once from CD-ROM"
     };
     static const int y[MENU_ROWS] = {0,11,7,10,14,15,16,0,8,9,11,12};
-    osd_clear();
     if (stopped_menu) {
+        osd_clear_opaque();
         osd_draw_box_titled(7, 8, 66, 9, "Guest powered off", OSD_ATTR_NORMAL);
     } else {
+        osd_clear();
         osd_draw_box_titled(7, 4, 66, 17, "Disk Manager", OSD_ATTR_NORMAL);
         osd_print(11, 6, "Slot      Type        Medium", OSD_ATTR_HIGHLIGHT);
         osd_print(11, 13, "Boot once", OSD_ATTR_HIGHLIGHT);
@@ -999,7 +1000,7 @@ static const char *shutdown_error;
 
 static void shutdown_draw(void)
 {
-    osd_clear();
+    osd_clear_opaque();
     osd_draw_box_titled(15, 7, 50, 11, "Power off computer", OSD_ATTR_NORMAL);
     osd_print_center(10, "Turn off this computer?", OSD_ATTR_NORMAL);
     osd_print_center(12, shutdown_error ? shutdown_error : "Unsaved work will be lost.",

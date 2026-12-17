@@ -1685,6 +1685,8 @@ typedef struct {
 static HdaSuspendState suspend_hda_saved[16];
 static unsigned suspend_hda_count;
 static bool suspend_audio_prepared;
+static bool suspend_digital;
+static bool stop_hda(unsigned display_port, bool power_off);
 static unsigned suspend_display_port;
 static BareDisplayLink suspend_display_link;
 
@@ -1702,7 +1704,7 @@ extern bool lpe_power_gate(bool enable);
 bool bare_s5_audio_stop(unsigned display_port)
 {
     if (!use_lpe && !use_ssp)
-        return bare_s3_audio_suspend(display_port);
+        return stop_hda(display_port, true);
     if (pcm_handoff_uncertain) return false;
     if (use_lpe && !lpe_power_gate(false)) return false;
     if (use_ssp && !analog_power_gate(false)) {
@@ -1798,11 +1800,11 @@ bool bare_s3_audio_resume(void)
             ok = false;
             continue;
         }
-        if (suspend_display_port && command == display.intel_display_controller) {
+        if (suspend_digital && command == display.intel_display_controller) {
             command->route = (HdaRoute){0};
             read_display_codecs(dev);
         }
-        if (command == output && !suspend_display_port) {
+        if (command == output && !suspend_digital) {
             if (restore_codec_output()) {
                 if (!(configure_pcm() && set_pcm_running(true))) {
                     ok = false;
@@ -1835,7 +1837,7 @@ bool bare_s3_audio_resume(void)
         }
     }
     command = NULL;
-    if (suspend_display_port) {
+    if (suspend_digital) {
         /* Restart from a newly qualified sink after display and HDA restoration. */
         output = NULL;
         display.s3_port = suspend_display_port;
@@ -1846,6 +1848,7 @@ bool bare_s3_audio_resume(void)
         bare_serial(suspend_display_link == BARE_DISPLAY_LINK_HDMI ? "Fenix86: S3 HDMI HDA waiting for qualified sink\n" :
                                                                      "Fenix86: S3 DisplayPort HDA waiting for qualified sink\n");
     }
+    suspend_digital = false;
     suspend_display_port = 0;
     const unsigned staged = __atomic_load_n(&staged_write, __ATOMIC_RELAXED);
     __atomic_store_n(&staged_read, staged, __ATOMIC_RELEASE);
@@ -1857,8 +1860,21 @@ bool bare_s3_audio_resume(void)
 
 bool bare_s3_audio_suspend(unsigned display_port)
 {
-    if (!bare_s3_audio_ready(display_port) || !output_try_lock())
+    return stop_hda(display_port, false);
+}
+
+static bool stop_hda(unsigned display_port, bool power_off)
+{
+    /* A dock can drive a live audio pin without a saved S3 display route.
+     * S5 needs verified DMA shutdown, not a restorable sleep topology.
+     * On rollback, use live sink discovery instead of a stale port number. */
+    if ((!power_off && !bare_s3_audio_ready(display_port)) || !output_try_lock())
         return false;
+    if (pcm_handoff_uncertain || suspend_audio_prepared || use_lpe || use_ssp ||
+        (output && output->route.link != HDA_NO_DISPLAY && output->route.length < 2)) {
+        output_unlock();
+        return false;
+    }
     suspend_hda_count = 0;
     for (command = controllers; command; command = command->next) {
         if (suspend_hda_count == sizeof(suspend_hda_saved) / sizeof(*suspend_hda_saved)) {
@@ -1873,11 +1889,15 @@ bool bare_s3_audio_suspend(unsigned display_port)
         };
     }
 
-    suspend_display_port = display_audio_active() ? display_port : 0;
+    suspend_digital = power_off && output ? output->route.link != HDA_NO_DISPLAY : display_audio_active();
+    suspend_display_port = suspend_digital && !power_off ? display_port : 0;
     suspend_display_link = bare_display_ddi_s3_link(suspend_display_port);
     suspend_audio_prepared = true;
     __atomic_store_n(&output_handoff, true, __ATOMIC_RELEASE);
     bool ok = bare_s3_ac97_suspend();
+    /* AC97 can refuse before any HDA state has changed. In that case
+     * rollback must keep the original live display stream and its owner. */
+    if (!ok) suspend_digital = false;
     command = output;
     if (ok && command) {
         for (unsigned i = 0; i < suspend_hda_count; ++i) {
@@ -1885,7 +1905,7 @@ bool bare_s3_audio_suspend(unsigned display_port)
                 suspend_hda_saved[i].stopped = true;
         }
         ok = set_pcm_running(false);
-        if (ok && suspend_display_port)
+        if (ok && suspend_digital)
             ok = quiet_display_output();
     }
     for (unsigned i = 0; i < suspend_hda_count && ok; ++i) {

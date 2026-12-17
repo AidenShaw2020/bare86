@@ -73,6 +73,7 @@ void osd_hide(void);
 bool osd_is_visible(void);
 
 void osd_clear(void);
+void osd_clear_opaque(void);
 void osd_putchar(int x, int y, char ch, uint8_t attr);
 void osd_print(int x, int y, const char *str, uint8_t attr);
 void osd_print_center(int y, const char *str, uint8_t attr);

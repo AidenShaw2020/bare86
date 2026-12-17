@@ -1,5 +1,14 @@
 # Fenix86 changelog
 
+## v0.1.0-alpha.4 (pre-release)
+
+- Added [HP EliteBook 840 G3 measurements and eight videos](docs/tested-devices/hp-elitebook-840-g3/).
+- Improved Direct3D command submission on supported Intel Gen9 hardware and texture perspective in the Windows 98 driver.
+- Added laptop display switching, dock hotplug handling, audio routing and built-in keyboard and pointing device fixes.
+- Moved machine controls to Settings > Power and hid unavailable lid sleep. Host S3 remains unavailable with hardware virtualization.
+- Separated HDA shutdown from sleep eligibility and fixed the power dialog background after the guest stops.
+- Fixed ACPI preparation for power-off on the HP EliteBook 840 G3.
+
 ## v0.1.0-alpha.3 (pre-release)
 
 - Fenix86 branding across firmware, installer, diagnostics, driver media and documentation. Older disk identifiers remain readable.

@@ -186,6 +186,7 @@ static const Row templates[] = {
     { ROW_CHOICE,  "Power button",         config_get_power_button, config_set_power_button,
                                            power_button_options, 2, EFFECT_NOW },
 #else
+    { ROW_HEADING, "Power behaviour", 0, 0, 0, 0, EFFECT_NOW },
     { ROW_TOGGLE,  "Restart after guest shutdown", bare_restart_get, bare_restart_set, 0, 0, EFFECT_NOW },
     { ROW_TOGGLE,  "Sleep when lid closes", bare_lid_get, bare_lid_set, 0, 0, EFFECT_NOW },
     { ROW_HEADING, "Machine", 0, 0, 0, 0, EFFECT_NOW },
@@ -218,6 +219,7 @@ static void prepare_pages(void)
     row_count = 0;
     for (int i = 0; i < ALL_ROWS; ++i) {
         const Row *r = templates + i;
+        if (r->get == bare_lid_get && !bare_lid_available()) continue;
         if (r->kind == ROW_ACTION && r->option_count == SETTINGS_LAPTOP && !laptop_power) continue;
         if (!bare_settings_machine()) {
             if (r->kind == ROW_TAB && !strcmp(r->label, "SOUND")) {

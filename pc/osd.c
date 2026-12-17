@@ -33,6 +33,7 @@ static int panel_count;
  * then, so nothing will change underneath.
  */
 static uint32_t *backdrop;
+static bool opaque_backdrop;
 static uint32_t backdrop_w, backdrop_h;
 
 /* ------------------------------------------------------------------------ */
@@ -83,12 +84,21 @@ void osd_init(void)
 
 void osd_clear(void)
 {
+    opaque_backdrop = false;
     for (int i = 0; i < OSD_COLS * OSD_ROWS; i++) {
         osd_buffer[i * 2] = ' ';
         osd_buffer[i * 2 + 1] = OSD_ATTR_BACKDROP;
     }
     panel_count = 0;
     osd_dirty = true;
+}
+
+/* A departing guest can leave an invalid scanout. Preserve the cached
+ * backdrop for Cancel, but never sample it behind the power prompt. */
+void osd_clear_opaque(void)
+{
+    osd_clear();
+    opaque_backdrop = true;
 }
 
 void osd_putchar(int x, int y, char ch, uint8_t attr)
@@ -214,7 +224,7 @@ static void paint_backdrop(uint8_t *surface, uint32_t pitch,
 {
     for (uint32_t y = 0; y < height; y++) {
         uint32_t *dst = (uint32_t *)(surface + (size_t)y * pitch);
-        const uint32_t *src = backdrop ? backdrop + (size_t)y * width : 0;
+        const uint32_t *src = backdrop && !opaque_backdrop ? backdrop + (size_t)y * width : 0;
         /* 0 at the top, 40/256 at the bottom. */
         const unsigned shade = (unsigned)((y * 40u) / (height ? height : 1u));
         for (uint32_t x = 0; x < width; x++) {

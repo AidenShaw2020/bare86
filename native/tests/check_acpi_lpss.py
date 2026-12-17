@@ -28,7 +28,7 @@ typedef struct { uint32_t length; uint8_t pad[32]; } Header;
 static struct { Header h; unsigned char body[128]; } dsdt;
 typedef union { Header *hdr; const void *ptr; } uacpi_table;
 typedef struct { uint32_t addr; } BarePci;
-static uint32_t gpu, pcr_reg;
+static uint32_t gpu, pcr_reg, power_reg;
 static uint8_t lid_reg;
 static uint32_t bare_pci_read(BarePci pci,unsigned off){
     assert(pci.addr==0x80001000u && off==0); return gpu;
@@ -45,6 +45,8 @@ static int uacpi_table_find_by_signature(const char *sig,uacpi_table *t){
 static void uacpi_table_unref(uacpi_table *t){assert(t->hdr==&dsdt.h); refs--;}
 ''' + extract('native/laptop/acpi_platform.c', 'static const BareBoot *platform_boot;',
               'bool bare_laptop_acpi_load(').replace(
+    '*(const volatile uint32_t *)(uintptr_t)0xfdaf04e0u', 'power_reg+1').replace(
+    '*(const volatile uint32_t *)(uintptr_t)0xfdae0508u', 'power_reg').replace(
     '*(const volatile uint8_t *)(uintptr_t)0xfedf100au', 'lid_reg') + extract(
     'native/laptop/acpi_platform.c','void *uacpi_kernel_map(', 'void uacpi_kernel_unmap('
 ).replace('config = (const volatile uint32_t *)(uintptr_t)address;', 'config = regs;').replace(
@@ -109,6 +111,31 @@ int main(void){
     lid_reg=0; assert(m[0x0a]==128);
     bare_laptop_lid_sample(true); assert(!m[0x0a]);
     bare_laptop_lid_sample(false);
+    const unsigned char pdw[]={0x5b,0x80,'P','D','W','0',0,0x62,10,4,
+                               0x5b,0x81,11,'P','D','W','0',0,'T','E','M','P',32};
+    assert(!hp_power_layout);
+    memcpy(dsdt.body+sizeof hp,pdw,sizeof pdw);
+    dsdt.h.length+=sizeof pdw;
+    assert(pcr_layout(&boot) && hp_power_layout);
+    assert(!uacpi_kernel_map(0xfdae0508,4));
+    power_reg=0x1234; bare_laptop_power_sample(true);
+    uint32_t *snapshot=uacpi_kernel_map(0xfdae0508,4);
+    uint32_t *other=uacpi_kernel_map(0xfdaf04e0,4);
+    assert(other && other!=snapshot && *other==power_reg+1);
+    assert(!uacpi_kernel_map(0xfdaf04e8,4));
+    assert(snapshot && *snapshot==power_reg && snapshot!=&power_reg);
+    assert(!uacpi_kernel_map(0xfdae0509,4) && !uacpi_kernel_map(0xfdae0508,8));
+    *snapshot=0; assert(power_reg==0x1234);
+    bare_laptop_power_sample(false);
+    assert(!uacpi_kernel_map(0xfdae0508,4));
+    power_reg=99; bare_laptop_power_sample(true); assert(*snapshot==99);
+    bare_laptop_power_sample(false);
+    for(unsigned i=0;i<sizeof pdw;i++){
+        dsdt.body[sizeof hp+i]^=1; assert(pcr_layout(&boot) && !hp_power_layout);
+        dsdt.body[sizeof hp+i]^=1;
+    }
+    assert(!refs);
+    puts("Power snapshot scope, retry and isolation PASS");
     puts("PCR and event-driven lid snapshots PASS");
     puts("LPSS layout, board, bounds, snapshot isolation PASS");
 }

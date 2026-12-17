@@ -333,6 +333,19 @@ void start(void)
     if (!bare_audio_start(NULL, true, BARE_HDA_AUDIO, BARE_HDA_ANALOG_AUTO)) fail(30);
     if (g_dma_enable_calls != 1u || !(g_pci_cmd & 4u)) fail(31);
 
+    if (has_arg("s5_dock")) {
+        extern void mock_dock_sink(void);
+        extern int mock_sink_pending(void);
+        mock_dock_sink();
+        if (bare_s3_audio_suspend(0) || !(g_pci_cmd & 4u)) fail(50);
+        g_ac97_suspend_ok = false;
+        if (bare_s5_audio_stop(0) || mock_sink_pending() || !(g_pci_cmd & 4u)) fail(53);
+        g_ac97_suspend_ok = true;
+        if (!bare_s5_audio_stop(0) || (g_pci_cmd & 4u) || (*mmio32(0x70) & 1u)) fail(51);
+        if (!bare_s5_audio_restart() || !(g_pci_cmd & 4u) || !mock_sink_pending()) fail(52);
+        ExitProcess(0);
+    }
+
     /* 3a. AC97 suspend failure -> bare_s3_audio_suspend() returns false AND does NOT
      * reset/re-initialize the untouched HDA controller during rollback! */
     unsigned resets_before = g_gctl_reset_count;

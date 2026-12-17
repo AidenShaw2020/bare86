@@ -31,7 +31,7 @@ static uint32_t ard(unsigned r) { assert(!r); ++touches; return digital; }
 static uint32_t r32(unsigned r) { assert(!r); ++touches; return analog; }
 static void awr(unsigned r,uint32_t v) { assert(!r); if (!(block&1)) digital=v; }
 static void w32(unsigned r,uint32_t v) { assert(!r); if (!(block&2)) analog=v; }
-static bool bare_s3_audio_suspend(unsigned port) { ++stops; return port==7; }
+static bool stop_hda(unsigned port, bool power_off) { assert(power_off); ++stops; return port==7; }
 static bool bare_s3_audio_resume(void) { ++starts; return true; }
 static void bare_serial(const char *s) { (void)s; assert(0); }
 ''' + extract('efi/platform/lpe.c','bool lpe_power_gate(', '#endif') + extract(

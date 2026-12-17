@@ -36,6 +36,20 @@ def main():
         hda_copy = temp / "hda.c"
         hda_copy.write_bytes((ROOT / "native/hda.c").read_bytes())
 
+        # Test-only fixture access in the same translation unit, after the unmodified driver.
+        with hda_copy.open("a") as f:
+            f.write("""
+void mock_dock_sink(void) {
+    output->route.link = HDA_DISPLAYPORT;
+    output->route.length = 2;
+    output->route.path[0].node = 6;
+    output->route.path[1].node = 2;
+}
+int mock_sink_pending(void) {
+    return !output && !display.s3_port && display.next_poll && display_muted && !output_handoff;
+}
+""")
+
         for width, (machine, *arch) in prior.ARCHES.items():
             o_hda = temp / f"{width}-hda.obj"
             prior.compile(hda_copy, o_hda, *arch, "-O2", "-ffreestanding",
@@ -48,7 +62,7 @@ def main():
             prior.run("lld-link.exe", f"-machine:{machine}", "-entry:start", "-subsystem:console",
                       "-nodefaultlib", *opts, f"-out:{exe}", o_hda, o_test,
                       prior.SDK / machine / "kernel32.lib")
-            for mode in ("init_stuck_gctl", "init_no_codecs", "s3_lifecycle"):
+            for mode in ("init_stuck_gctl", "init_no_codecs", "s3_lifecycle", "s5_dock"):
                 subprocess.run([exe, mode], cwd=temp, check=True, timeout=10)
             results[width] = {"executed": True, "executable_sha256": digest(exe)}
 
@@ -58,6 +72,7 @@ def main():
         "scenarios_tested": [
             "init_stuck_gctl: prepare_controller() fails without enabling PCI Bus Mastering",
             "init_no_codecs: STATESTS==0 fails without enabling PCI Bus Mastering",
+            "s5_dock: digital output without saved S3 port stops DMA and rolls back to live sink discovery",
             "s3_lifecycle: AC97 suspend fail skips untouched HDA reset; valid S3 suspend clears BME; failed S3 resume (stuck GCTL) keeps BME==0 and clears output (zero pump MMIO)",
         ],
         "targets": results,
